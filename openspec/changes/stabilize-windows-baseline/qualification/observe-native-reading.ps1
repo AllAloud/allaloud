@@ -59,8 +59,10 @@ try {
  $ownParent=Get-CimInstance Win32_Process -Filter ('ProcessId='+$PID)
  if ($ownParent.ParentProcessId -ne $launcher.Id -or $launcher.HasExited) { throw 'Original observer parent relationship unestablished' }
  Record-ObserverPhase 'observer-parent-verified'
- if ($intent.case -notin @('completion','interruption','preview')) { throw 'Unexpected private test case' }
- $preview=$intent.case -ceq 'preview'
+ if ($intent.case -notin @('completion','interruption','preview','settings-only')) { throw 'Unexpected private test case' }
+ $settingsOnly=$intent.case -ceq 'settings-only'
+ if ($settingsOnly -and ($m.settings_only_qualification -cne 'supervised-modal-v1' -or $intent.settings_only_qualification -cne 'supervised-modal-v1')) { throw 'Settings-only observer contract refused' }
+ $preview=$intent.case -in @('preview','settings-only')
  $uiExe=Join-Path $PSScriptRoot 'okur-ui.exe'
  if ($preview -and (!$intent.ui_executable_sha256 -or $intent.ui_executable_sha256 -ne $m.ui_executable_sha256 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $uiExe).Hash -ne $intent.ui_executable_sha256)) { throw 'Observer UI helper digest mismatch' }
  $result.phase='launcher-preflight'
@@ -102,6 +104,7 @@ try {
  # from the original reader and its verified executable/parent.
  $uiReceiptPath=Join-Path $evidence 'ui-launch.json'
  $wait=[Diagnostics.Stopwatch]::StartNew()
+ $modalPublished=$false
  while (!$child.WaitForExit(50)) {
   if ($preview -and $null -eq $ui -and (Test-Path -LiteralPath $uiReceiptPath)) {
    $file=Get-Item -LiteralPath $uiReceiptPath
@@ -124,6 +127,37 @@ try {
     Publish-PrivateReceipt ([ordered]@{pid=$ui.Id;reader_pid=$child.Id;creation_filetime=$uiLaunch.creation_filetime;retained_original_handle=$true}) 'ui-ready.json'
    } finally { if ($null -ne $candidate) { $candidate.Dispose() } }
   }
+  # Only the exact original redirected log, after independent original
+  # UI retention, can grant a single additional human-interaction period.
+  # Preserve the original startup deadline and never renew the allowance.
+  if ($settingsOnly -and !$modalPublished -and $null -ne $ui -and !$ui.HasExited -and !$child.HasExited -and !$launcher.HasExited -and $wait.ElapsedMilliseconds -lt $remaining) {
+   $logPath=Join-Path $evidence 'stderr.txt'
+   $logFile=Get-Item -LiteralPath $logPath
+   if ($logFile.PSIsContainer -or ($logFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $logFile.Length -gt 2097152) { throw 'Settings-only original log identity refused' }
+   $stream=[IO.File]::Open($logPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+   try {
+    if ($stream.Length -gt 2097152) { throw 'Settings-only original log too large' }
+    $size=[int]$stream.Length
+    $text=''
+    if ($size -gt 0) {
+     $bytes=New-Object byte[] $size
+     $count=$stream.Read($bytes,0,$size)
+     $text=[Text.Encoding]::ASCII.GetString($bytes,0,$count)
+    }
+   } finally { $stream.Dispose() }
+   $markers=[regex]::Matches($text,'(?m)^private settings-only actual Settings Center DialogShown\r?\n')
+   if ($markers.Count -gt 1) { throw 'Duplicate Settings Center opening receipt' }
+   if ($markers.Count -eq 1) {
+    $seen=[int][Math]::Ceiling($slotElapsed+$wait.ElapsedMilliseconds)
+    if ($seen -lt 0 -or $seen -ge 90000 -or $wait.ElapsedMilliseconds -ge $remaining -or $ui.HasExited -or $child.HasExited -or $launcher.HasExited) { throw 'Settings-only modal arrived outside original startup slot' }
+    $deadline=$seen+300000
+    Publish-PrivateReceipt ([ordered]@{reader_pid=$child.Id;reader_creation_utc=$launch.creation_utc;observer_pid=$PID;ui_pid=$ui.Id;ui_creation_filetime=$uiLaunch.creation_filetime;slot_start_utc=$intent.slot_start_utc;slot_elapsed_ms=$seen;deadline_slot_ms=$deadline}) 'settings-modal-ready.json'
+    $result.modal_slot_elapsed_ms=$seen
+    $result.modal_deadline_slot_ms=$deadline
+    $remaining=[Math]::Min($remaining+300000,$wait.ElapsedMilliseconds+300000)
+    $modalPublished=$true
+   }
+  }
   if ($wait.ElapsedMilliseconds -ge $remaining) {
    $result.status='deadline-unestablished-drain'
    $result.forced=$true
@@ -131,6 +165,11 @@ try {
    if (!$child.WaitForExit(2000)) { throw 'Independent original-child termination unestablished' }
    throw 'Independent observer deadline; no native drain proof'
   }
+ }
+ if ($settingsOnly) {
+  if (!$modalPublished) { throw 'Original settings-only DialogShown never independently observed' }
+  $result.modal_exit_slot_ms=[int][Math]::Ceiling($slotElapsed+$wait.ElapsedMilliseconds)
+  if ($result.modal_exit_slot_ms -lt $result.modal_slot_elapsed_ms -or $result.modal_exit_slot_ms -gt $result.modal_deadline_slot_ms) { throw 'Original settings-only exit outside bounded modal slot' }
  }
  if ($preview) {
   if ($null -eq $ui) { throw 'Original UI helper was never independently retained' }

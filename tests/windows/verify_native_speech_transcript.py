@@ -140,7 +140,7 @@ def read_bounded(path):
     return path.read_text(encoding="utf-8-sig")
 
 
-def verify_run(directory, expected_source, expected_exe, expected_profile=None, expected_ui=None, expected_foreground_test=None):
+def verify_run(directory, expected_source, expected_exe, expected_profile=None, expected_ui=None, expected_foreground_test=None, expected_case=None):
     """Verify captured receipts; not a substitute for native stop or hearing."""
     require(re.fullmatch(r"[a-f0-9]{40}", expected_source or "") is not None
             and re.fullmatch(r"[a-fA-F0-9]{64}", expected_exe or "") is not None,
@@ -221,10 +221,30 @@ def verify_run(directory, expected_source, expected_exe, expected_profile=None, 
                 "private fixture cleanup not established: " + name)
     log = read_bounded(directory / "stderr.txt")
     read_bounded(directory / "stdout.txt")
-    expected, offsets = fixture_expectation(log, launch.get("pid"))
     case = manifest.get("case")
-    require(case in ("completion", "interruption", "preview")
-            and intent.get("case") == case, "sealed case mismatch")
+    require(case in ("completion", "interruption", "preview", "settings-only")
+            and intent.get("case") == case
+            and (expected_case is None or case == expected_case)
+            and (case != "settings-only" or expected_case == "settings-only"),
+            "sealed case mismatch or settings-only not independently requested")
+    settings_only = case == "settings-only"
+    if settings_only:
+        require(isinstance(expected_profile, dict)
+                and set(expected_profile) == {"voice_id", "rate", "volume"}
+                and isinstance(expected_profile["voice_id"], str) and bool(expected_profile["voice_id"])
+                and type(expected_profile["rate"]) is int and -10 <= expected_profile["rate"] <= 10
+                and type(expected_profile["volume"]) is int and 0 <= expected_profile["volume"] <= 100
+                and all(key in manifest and key in intent for key in
+                        ("selected_natural_voice", "selected_rate", "selected_volume", "restart_saved_profile_sha256"))
+                and manifest.get("settings_only_qualification") ==
+                intent.get("settings_only_qualification") == "supervised-modal-v1",
+                "explicit settings-only contract and profile required")
+        require(not any(line.startswith((PREFIX, PROFILE_PREFIX, ORIGIN_PREFIX, ANCHOR_PREFIX,
+                                         "private preview ")) for line in log.splitlines()),
+                "settings-only cannot contain integrated reading receipts")
+        expected, offsets = [], []
+    else:
+        expected, offsets = fixture_expectation(log, launch.get("pid"))
     if expected_profile is not None:
         require(manifest.get("selected_natural_voice") == expected_profile.get("voice_id"),
                 "requested sealed voice mismatch")
@@ -244,7 +264,19 @@ def verify_run(directory, expected_source, expected_exe, expected_profile=None, 
         require(not manifest.get("selected_natural_voice")
                 and not any(line.startswith(PROFILE_PREFIX) for line in log.split("\n")),
                 "selected-profile run requires independent expected voice")
-    result = verify(log, expected, "completion" if case == "preview" else case, expected_profile)
+    if settings_only:
+        lines = log.splitlines()
+        initial_prefix = "private_settings_initial_profile_json "
+        initial = [decode_json(line[len(initial_prefix):]) for line in lines
+                   if line.startswith(initial_prefix)]
+        require(len(initial) == 1 and isinstance(initial[0], dict)
+                and set(initial[0]) == {"voice_id", "rate", "volume"}
+                and type(initial[0]["rate"]) is int and type(initial[0]["volume"]) is int
+                and initial[0] == expected_profile, "settings-only original native readback mismatch")
+        result = {"selected_profile": "passed", "transcript": "not-applicable-settings-only",
+                  "operations": 0, "receipts": 0, "acoustic": "not-established-by-receipts"}
+    else:
+        result = verify(log, expected, "completion" if case == "preview" else case, expected_profile)
     result["case"] = case
     foreground_hash = manifest.get("guest_foreground_sha256")
     if expected_foreground_test is not None:
@@ -270,13 +302,16 @@ def verify_run(directory, expected_source, expected_exe, expected_profile=None, 
                 and all(guest.get(k) is True for k in ("shown", "clean_exit", "stdout_eof", "stderr_eof"))
                 and guest.get("forced") is False and type(guest.get("exit_code")) is int and guest["exit_code"] == 0,
                 "actual fresh guest foreground and clean exit not established")
+        if settings_only:
+            require(guest.get("identity_check") == "retained-original-handle-image-verified",
+                    "settings-only guest retained helper identity missing")
         result["guest_foreground"] = "passed"
     else:
         require(not foreground_hash and not intent.get("guest_foreground_sha256")
                 and not manifest.get("guest_foreground_test_sha256")
                 and not intent.get("guest_foreground_test_sha256"),
                 "pending guest run requires independently approved foreground test digest")
-    if case == "preview":
+    if case in ("preview", "settings-only"):
         require(expected_profile is not None
                 and re.fullmatch(r"[a-fA-F0-9]{64}", expected_ui or "") is not None,
                 "independently approved UI and selected voice required")
@@ -303,18 +338,53 @@ def verify_run(directory, expected_source, expected_exe, expected_profile=None, 
                 and finish.get("ui_forced") is False
                 and type(finish.get("ui_exit_code")) is int and finish["ui_exit_code"] == 0,
                 "independent original helper receipt mismatch")
-        markers = (
-            "private preview original reading owner released; original selected manager retained",
-            "private preview original document/browser released and selected endpoint ready",
-            "private preview actual Settings Center DialogShown terminal",
-            "private preview original selected modal owner drained; no ordinary input rearm",
-        )
+        if settings_only:
+            modal = decode_json(read_bounded(directory / "settings-modal-ready.json"))
+            require(isinstance(modal, dict) and set(modal) == {
+                "reader_pid", "reader_creation_utc", "observer_pid", "ui_pid",
+                "ui_creation_filetime", "slot_start_utc", "slot_elapsed_ms", "deadline_slot_ms"
+            } and modal["reader_pid"] == launch["pid"]
+                and modal["reader_creation_utc"] == launch["creation_utc"]
+                and modal["observer_pid"] == ready["observer_pid"]
+                and modal["ui_pid"] == ui["pid"]
+                and modal["ui_creation_filetime"] == ui["creation_filetime"]
+                and modal["slot_start_utc"] == intent["slot_start_utc"]
+                and type(modal["slot_elapsed_ms"]) is int
+                and 0 <= modal["slot_elapsed_ms"] < 90000
+                and type(modal["deadline_slot_ms"]) is int
+                and modal["deadline_slot_ms"] == modal["slot_elapsed_ms"] + 300000
+                and modal["deadline_slot_ms"] <= 390000
+                and manifest.get("modal_slot_elapsed_ms") == finish.get("modal_slot_elapsed_ms") == modal["slot_elapsed_ms"]
+                and manifest.get("modal_deadline_slot_ms") == finish.get("modal_deadline_slot_ms") == modal["deadline_slot_ms"]
+                and type(finish.get("modal_exit_slot_ms")) is int
+                and manifest.get("modal_exit_slot_ms") == finish["modal_exit_slot_ms"]
+                and modal["slot_elapsed_ms"] <= finish["modal_exit_slot_ms"] <= modal["deadline_slot_ms"],
+                "original bounded settings-only modal receipt mismatch")
+            markers = (
+                "private settings-only actual Settings Center DialogShown",
+                "private settings-only original modal owner drained after Command",
+            )
+            require(markers[0] in lines and
+                    next(i for i, line in enumerate(lines) if line.startswith(initial_prefix))
+                    < lines.index(markers[0]),
+                    "original selected profile must precede modal opening")
+        else:
+            markers = (
+                "private preview original reading owner released; original selected manager retained",
+                "private preview original document/browser released and selected endpoint ready",
+                "private preview actual Settings Center DialogShown terminal",
+                "private preview original selected modal owner drained; no ordinary input rearm",
+            )
         lines = log.split("\n")
         require(all(lines.count(marker) == 1 for marker in markers)
                 and [lines.index(marker) for marker in markers]
                     == sorted(lines.index(marker) for marker in markers),
                 "original modal transition receipt absent or out of order")
-        result["private_modal_transition"] = "passed"
+        if settings_only:
+            result["settings_only_modal"] = "passed"
+            result["modal_deadline_slot_ms"] = modal["deadline_slot_ms"]
+        else:
+            result["private_modal_transition"] = "passed"
         result["ui_cleanup"] = "passed"
         result["settings_apply_and_restart"] = "not-established-by-transition"
     else:
@@ -328,7 +398,7 @@ def verify_run(directory, expected_source, expected_exe, expected_profile=None, 
             anchors.append(tuple(map(int, anchor.groups())))
     required_anchors = list(enumerate(offsets)) if case != "interruption" else []
     require(anchors == required_anchors, "missing, extra or incorrect terminal anchors")
-    return {**result, "fixture_origin": "passed", "terminal_anchors": len(anchors),
+    return {**result, "fixture_origin": "not-applicable-settings-only" if settings_only else "passed", "terminal_anchors": len(anchors),
             "sealed_run_receipts": "passed", "native_cleanup_receipts": "passed",
             "physical_input": "not-established-by-receipts",
             "coexistence": "not-established-by-receipts"}
@@ -337,6 +407,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--log", type=Path)
     parser.add_argument("--run-directory", type=Path, help="sealed reader evidence directory")
+    parser.add_argument("--expected-run-case", choices=("completion", "interruption", "preview", "settings-only"))
     parser.add_argument("--expected-source")
     parser.add_argument("--expected-exe")
     parser.add_argument("--expected-ui", help="independently approved UI helper SHA256")
@@ -354,7 +425,7 @@ def main():
         if args.run_directory:
             require(args.log is None and args.expected is None,
                     "sealed run and raw transcript modes are mutually exclusive")
-            result = verify_run(args.run_directory, args.expected_source, args.expected_exe, profile, args.expected_ui, args.expected_foreground_test)
+            result = verify_run(args.run_directory, args.expected_source, args.expected_exe, profile, args.expected_ui, args.expected_foreground_test, args.expected_run_case)
         else:
             require(args.log is not None and args.expected is not None,
                     "raw mode needs both log and independent expected array")

@@ -6,7 +6,7 @@ param(
  [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedRunnerSha256,
  [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedObserverSha256,
  [Parameter(Mandatory)][ValidateSet('x64','arm64')][string]$Architecture,
- [Parameter(Mandatory)][ValidateSet('completion','interruption','preview')][string]$Case,
+ [Parameter(Mandatory)][ValidateSet('completion','interruption','preview','settings-only')][string]$Case,
  [Parameter(Mandatory)][ValidateSet('edge')][string]$Browser,
  [Parameter(Mandatory)][string]$EvidenceDirectory,
  [ValidatePattern('^HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech\\Voices\\TokenEnums\\NaturalVoiceEnumerator\\MicrosoftWindows\.Voice\.[A-Za-z0-9.-]+$')][string]$NaturalVoiceId,
@@ -81,7 +81,10 @@ $exeHash=(Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
 $runnerHash=(Get-FileHash -Algorithm SHA256 -LiteralPath $PSCommandPath).Hash
 if ($m.source -cne $ExpectedSource -or $m.target -cne $target -or $m.architecture -cne $Architecture -or $m.build -cne 'passed' -or $m.source_gates -cne 'passed' -or $m.native_execution -cne 'not-run' -or $m.browser -cne $Browser -or $m.browser_native_tests -cne 'passed' -or $exeHash -ne $ExpectedExeSha256 -or $exeHash -ne $m.executable_sha256 -or $runnerHash -ne $ExpectedRunnerSha256 -or $runnerHash -ne $m.runner_sha256 -or $observerHash -ne $ExpectedObserverSha256 -or $observerHash -ne $m.observer_sha256) { throw 'Artifact identity mismatch' }
 $uiExe=Join-Path $PSScriptRoot 'okur-ui.exe'
-if ($Case -ceq 'preview') {
+$settingsOnly=$Case -ceq 'settings-only'
+$modalCase=$Case -in @('preview','settings-only')
+if ($settingsOnly -and $m.settings_only_qualification -cne 'supervised-modal-v1') { throw 'Settings-only qualification contract required' }
+if ($modalCase) {
  if (!$NaturalVoiceId -or !$ExpectedUiSha256 -or !$m.ui_executable_sha256 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $uiExe).Hash -ne $ExpectedUiSha256 -or $m.ui_executable_sha256 -ne $ExpectedUiSha256) { throw 'Private preview requires exact selected natural voice and sealed UI helper' }
 }
 # A separate build-only ARM64 staging artifact may lack only the hosted
@@ -98,7 +101,7 @@ if ($guestForeground) {
  $wrapperReceipt=Join-Path $PSScriptRoot 'ps51-receipt.json'
  if ($m.foreground_gate_controls -cne 'v1' -or $m.profile_restart_parameters -cne 'exact-private-restart-v1' -or $m.wrapper_qualification -cne 'native PS5.1 supervised benign child and native idle UI helper; actual reader gate refusal only' -or (Get-FileHash -Algorithm SHA256 -LiteralPath $wrapperReceipt).Hash -ne $m.wrapper_receipt_sha256) { throw 'Original hosted supervisor qualification required for pending build' }
  $wrapper=Get-Content -Raw -LiteralPath $wrapperReceipt | ConvertFrom-Json
- if ($wrapper.source -cne $ExpectedSource -or $wrapper.architecture -cne 'arm64' -or $wrapper.sealed_exe_sha256 -ne $ExpectedExeSha256 -or $wrapper.runner_sha256 -ne $ExpectedRunnerSha256 -or $wrapper.observer_sha256 -ne $ExpectedObserverSha256 -or $wrapper.actual_executable_gate_refusal -cne 'passed' -or $wrapper.cases.Count -ne 25 -or $m.private_scratch_retirement -cne 'v1' -or @($wrapper.cases | Where-Object {$_.case -ceq 'sqlite-scratch' -and $_.expected -ceq 'passed-process-pending-independent-review'}).Count -ne 1 -or @($wrapper.cases | Where-Object {$_.case -ceq 'invalid-sqlite-scratch' -and $_.expected -ceq 'fixture-cleanup-unestablished'}).Count -ne 1 -or $m.private_job_containment -cne 'v1' -or @($wrapper.cases | Where-Object {$_.case -ceq 'crash-residual' -and $_.expected -ceq 'fixture-process-drain-unestablished'}).Count -ne 1 -or @($wrapper.cases | Where-Object {$_.result -cne 'PASS'}).Count -ne 0) { throw 'Original hosted supervisor receipt incomplete' }
+ if ($wrapper.source -cne $ExpectedSource -or $wrapper.architecture -cne 'arm64' -or $wrapper.sealed_exe_sha256 -ne $ExpectedExeSha256 -or $wrapper.runner_sha256 -ne $ExpectedRunnerSha256 -or $wrapper.observer_sha256 -ne $ExpectedObserverSha256 -or $wrapper.actual_executable_gate_refusal -cne 'passed' -or $wrapper.cases.Count -ne 33 -or $m.private_scratch_retirement -cne 'v1' -or @($wrapper.cases | Where-Object {$_.case -ceq 'sqlite-scratch' -and $_.expected -ceq 'passed-process-pending-independent-review'}).Count -ne 1 -or @($wrapper.cases | Where-Object {$_.case -ceq 'invalid-sqlite-scratch' -and $_.expected -ceq 'fixture-cleanup-unestablished'}).Count -ne 1 -or $m.private_job_containment -cne 'v1' -or @($wrapper.cases | Where-Object {$_.case -ceq 'crash-residual' -and $_.expected -ceq 'fixture-process-drain-unestablished'}).Count -ne 1 -or @($wrapper.cases | Where-Object {$_.result -cne 'PASS'}).Count -ne 0) { throw 'Original hosted supervisor receipt incomplete' }
  $hosted=Get-Content -Raw -LiteralPath $hostedReceipt | ConvertFrom-Json
  if ($hosted.source -cne $ExpectedSource -or $hosted.architecture -cne 'arm64' -or $hosted.ui_executable_sha256 -ne $ExpectedUiSha256 -or $hosted.test_sha256 -ne $ExpectedForegroundTestSha256 -or $hosted.shown -ne $false -or $hosted.forced -ne $false -or $hosted.original_window_present_at_failure -ne $true -or $null -eq $hosted.observed_exit_code -or $hosted.observed_exit_code -ne 0 -or $hosted.helper_diagnostic.Trim() -cne 'okur-ui: original dialog foreground confirmation expired') { throw 'Hosted failure is not the isolated clean foreground refusal' }
 } elseif ($AuthorizeGuestForegroundCheck -or $ExpectedForegroundTestSha256) { throw 'Guest foreground check is only for a separately sealed pending artifact' }
@@ -118,7 +121,7 @@ try {
 if (!$NaturalVoiceId -and ($PSBoundParameters.ContainsKey('ProfileRate') -or $PSBoundParameters.ContainsKey('ProfileVolume'))) { throw 'Explicit voice required for rate/volume' }
 $restartBytes=$null
 if ($PreviousPreviewEvidence -or $ExpectedSavedProfileSha256) {
- if ($Case -cne 'preview' -or !$PreviousPreviewEvidence -or !$ExpectedSavedProfileSha256 -or !$NaturalVoiceId) { throw 'Restart requires a prior private preview, exact saved digest and selected voice' }
+ if (!$modalCase -or !$PreviousPreviewEvidence -or !$ExpectedSavedProfileSha256 -or !$NaturalVoiceId) { throw 'Restart requires a prior private preview, exact saved digest and selected voice' }
  $prior=[IO.Path]::GetFullPath($PreviousPreviewEvidence)
  $priorRoot=Get-Item -LiteralPath $prior
  $priorSettings=Get-Item -LiteralPath (Join-Path $prior 'preview-settings')
@@ -128,7 +131,7 @@ if ($PreviousPreviewEvidence -or $ExpectedSavedProfileSha256) {
  if (!$priorRoot.PSIsContainer -or !$priorSettings.PSIsContainer -or $priorManifest.PSIsContainer -or $priorMarker.PSIsContainer -or $priorFile.PSIsContainer -or @($priorRoot,$priorSettings,$priorManifest,$priorMarker,$priorFile | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count -ne 0 -or $priorManifest.Length -gt 16384 -or $priorMarker.Length -gt 128 -or $priorFile.Length -gt 65536) { throw 'Original marked private restart evidence unavailable' }
  if ([IO.File]::ReadAllText($priorMarker.FullName) -cne ("allaloud-private-selected-settings-v1"+[char]10)) { throw 'Original private marker mismatch' }
  $previous=Get-Content -Raw -LiteralPath $priorManifest.FullName | ConvertFrom-Json
- if ($previous.source -cne $ExpectedSource -or $previous.executable_sha256 -ne $ExpectedExeSha256 -or $previous.case -cne 'preview' -or $previous.native_protocol -cne 'passed-process-pending-independent-review' -or $previous.ui_cleanup -cne 'original-clean-exit-observed' -or $previous.independent_observer -cne 'original-exit-observed' -or $previous.log_drain -cne 'passed' -or $null -eq $previous.exit_code -or $previous.exit_code -ne 0) { throw 'Original private preview not completed' }
+ if ($previous.source -cne $ExpectedSource -or $previous.executable_sha256 -ne $ExpectedExeSha256 -or $previous.case -cne $Case -or $previous.native_protocol -cne 'passed-process-pending-independent-review' -or $previous.ui_cleanup -cne 'original-clean-exit-observed' -or $previous.independent_observer -cne 'original-exit-observed' -or $previous.log_drain -cne 'passed' -or $null -eq $previous.exit_code -or $previous.exit_code -ne 0) { throw 'Original private preview not completed' }
  # Hash the exact bytes retained for the new private file, not a second
  # read of a file that might have changed. The Rust private loader checks
  # the requested profile before any native initialization.
@@ -153,7 +156,7 @@ if ($guestForeground) {
 $fixtureRoot=Join-Path $evidence 'fixture-temp'
 [void](New-Item -ItemType Directory -Path $fixtureRoot)
 $fixtureCreated=(Get-Item -LiteralPath $fixtureRoot).CreationTimeUtc
-if ($Case -ceq 'preview') {
+if ($modalCase) {
  $settings=Join-Path $evidence 'preview-settings'
  [void](New-Item -ItemType Directory -Path $settings)
  [IO.File]::WriteAllText((Join-Path $settings 'allaloud-private-selected-settings.marker'),"allaloud-private-selected-settings-v1"+[char]10,[Text.UTF8Encoding]::new($false))
@@ -260,6 +263,10 @@ public static class AllAloudPrivateFixtureJobV1 {
 
  $job=[AllAloudPrivateFixtureJobV1]::Create()
  $result.private_job_contract='v1'
+ if ($settingsOnly) {
+  $arguments=@('qualify-native-settings','--render-endpoint','--await-supervisor','--private-settings',('"'+$settings+'"'),'--profile-voice',$NaturalVoiceId,'--profile-rate',$ProfileRate.ToString([Globalization.CultureInfo]::InvariantCulture),'--profile-volume',$ProfileVolume.ToString([Globalization.CultureInfo]::InvariantCulture))
+  $result.settings_only_qualification='supervised-modal-v1'
+ } else {
  $arguments=@('qualify-native-reading','--render-endpoint','--edge','--await-supervisor')
  if ($NaturalVoiceId) {
   $arguments+=@('--selected-profile','--profile-voice',$NaturalVoiceId)
@@ -268,12 +275,19 @@ public static class AllAloudPrivateFixtureJobV1 {
  }
  if ($Case -eq 'interruption') {$arguments+='--interrupt-after-start'}
  if ($Case -ceq 'preview') { $arguments+=@('--private-preview-settings',('"'+$settings+'"')) }
+ }
  Write-Host 'Private synthetic test. Ctrl+C in this console requests cooperative stop after host attachment. Speech is held until the independent observer retains the live original process.'
  # Own the native process handle from creation. Windows PowerShell
  # 5.1 Start-Process -PassThru can return a null ExitCode even after
  # WaitForExit; opening a handle later races a fast child exit.
  $stdoutFile=[IO.File]::Open((Join-Path $evidence 'stdout.txt'),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
- $stderrFile=[IO.File]::Open((Join-Path $evidence 'stderr.txt'),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+ # Settings-only readiness is observed while the pipe is live. Do not
+ # hide a short original DialogShown line in a buffered destination.
+ if ($settingsOnly) {
+  $stderrFile=[IO.FileStream]::new((Join-Path $evidence 'stderr.txt'),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read,1,$true)
+ } else {
+  $stderrFile=[IO.File]::Open((Join-Path $evidence 'stderr.txt'),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+ }
  $info=[Diagnostics.ProcessStartInfo]::new()
  $info.FileName=$exe
  # Arguments are the fixed synthetic flags above, not user-supplied text.
@@ -296,6 +310,7 @@ public static class AllAloudPrivateFixtureJobV1 {
  $launcher=[Diagnostics.Process]::GetCurrentProcess()
  try {
   $intent=[ordered]@{launcher_pid=$launcher.Id;launcher_creation_utc=$launcher.StartTime.ToUniversalTime().ToString('o');launcher_session=$launcher.SessionId;source=$ExpectedSource;image_path=$exe;exe_sha256=$exeHash;observer_sha256=$observerHash;case=$Case;guest_foreground_sha256=$guestForegroundHash;guest_foreground_test_sha256=$ExpectedForegroundTestSha256;selected_natural_voice=$NaturalVoiceId;selected_rate=$ProfileRate;selected_volume=$ProfileVolume;restart_saved_profile_sha256=$ExpectedSavedProfileSha256;ui_executable_sha256=$ExpectedUiSha256;slot_start_utc=[DateTimeOffset]::UtcNow.ToString('o')}
+  if ($settingsOnly) { $intent.settings_only_qualification='supervised-modal-v1' }
   $intent | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath (Join-Path $evidence 'launch-intent.json')
  } finally { $launcher.Dispose() }
  $observerInfo=[Diagnostics.ProcessStartInfo]::new()
@@ -367,12 +382,28 @@ public static class AllAloudPrivateFixtureJobV1 {
  $gate.BaseStream.Flush()
  $gate.Close()
  $result.supervisor_release_utc=[DateTime]::UtcNow.ToString('o')
+ $modalDeadline=90000
+ $modalReceipt=$null
+ $modalPath=Join-Path $evidence 'settings-modal-ready.json'
+ function Read-ModalReceipt {
+  $file=Get-Item -LiteralPath $modalPath
+  if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Length -gt 4096) { throw 'Settings-only modal receipt identity refused' }
+  $r=Get-Content -Raw -LiteralPath $file.FullName | ConvertFrom-Json
+  $u=Get-Content -Raw -LiteralPath (Join-Path $evidence 'ui-ready.json') | ConvertFrom-Json
+  if ($r.reader_pid -ne $launch.pid -or $r.reader_creation_utc -cne $launch.creation_utc -or $r.observer_pid -ne $observer.Id -or $r.ui_pid -ne $u.pid -or $r.ui_creation_filetime -cne $u.creation_filetime -or $u.reader_pid -ne $launch.pid -or !$u.retained_original_handle -or $r.slot_start_utc -cne $intent.slot_start_utc -or ($r.slot_elapsed_ms -isnot [int] -and $r.slot_elapsed_ms -isnot [long]) -or $r.slot_elapsed_ms -lt 0 -or $r.slot_elapsed_ms -ge 90000 -or $r.deadline_slot_ms -ne ($r.slot_elapsed_ms+300000) -or $r.deadline_slot_ms -gt 390000) { throw 'Settings-only modal receipt mismatch' }
+  return $r
+ }
  while (!$process.WaitForExit(100)) {
   if ($observer.HasExited -and !$process.HasExited) {
    $result.native_protocol='observer-lost-unestablished-drain'
    throw 'Independent observer exited before original child; retire exact child'
   }
-  if ($clock.ElapsedMilliseconds -ge 90000) {
+  if ($settingsOnly -and $null -eq $modalReceipt -and (Test-Path -LiteralPath $modalPath)) {
+   $modalReceipt=Read-ModalReceipt
+   $modalDeadline=$modalReceipt.deadline_slot_ms
+   Write-Host 'Settings Center confirmed. A separate five-minute interaction allowance is active.'
+  }
+  if ($clock.ElapsedMilliseconds -ge $modalDeadline) {
    $result.native_protocol='deadline-unestablished-drain'
    $process.Kill()
    if (!$process.WaitForExit(2000)) { throw 'Emergency termination unestablished; stop test slot' }
@@ -386,11 +417,21 @@ public static class AllAloudPrivateFixtureJobV1 {
   throw 'Independent observer forced termination; no native drain proof'
  }
  if ($observer.ExitCode -ne 0 -or $observed.status -cne 'observed-original-exit' -or $observed.pid -ne $launch.pid -or $observed.creation_utc -cne $launch.creation_utc -or $observed.image_path -cne $exe -or $observed.exe_sha256 -ne $exeHash -or $observed.observer_pid -ne $observer.Id -or $observed.exit_code -ne $process.ExitCode) { throw 'Independent original exit observation mismatch' }
- if ($Case -ceq 'preview') {
+ if ($modalCase) {
   $uiLaunch=Get-Content -Raw -LiteralPath (Join-Path $evidence 'ui-launch.json') | ConvertFrom-Json
   $uiReady=Get-Content -Raw -LiteralPath (Join-Path $evidence 'ui-ready.json') | ConvertFrom-Json
   if ($uiLaunch.reader_pid -ne $launch.pid -or $uiReady.reader_pid -ne $launch.pid -or $uiLaunch.pid -ne $uiReady.pid -or $uiLaunch.creation_filetime -cne $uiReady.creation_filetime -or !$uiReady.retained_original_handle -or $observed.ui_pid -ne $uiLaunch.pid -or $observed.ui_creation_filetime -cne $uiLaunch.creation_filetime -or $observed.ui_exit_code -ne 0 -or $observed.ui_forced -or $observed.ui_executable_sha256 -ne $ExpectedUiSha256) { throw 'Original UI helper independent exit unestablished' }
   $result.ui_cleanup='original-clean-exit-observed'
+ }
+ if ($settingsOnly) {
+  $finalModal=Read-ModalReceipt
+  if ($null -ne $modalReceipt -and ($finalModal.slot_elapsed_ms -ne $modalReceipt.slot_elapsed_ms -or $finalModal.deadline_slot_ms -ne $modalReceipt.deadline_slot_ms)) { throw 'Original modal receipt changed' }
+  $modalReceipt=$finalModal
+  if ($observed.modal_deadline_slot_ms -ne $modalReceipt.deadline_slot_ms -or $observed.modal_slot_elapsed_ms -ne $modalReceipt.slot_elapsed_ms) { throw 'Independent modal deadline receipt mismatch' }
+  $result.modal_deadline_slot_ms=$modalReceipt.deadline_slot_ms
+  if (($observed.modal_exit_slot_ms -isnot [int] -and $observed.modal_exit_slot_ms -isnot [long]) -or $observed.modal_exit_slot_ms -lt $modalReceipt.slot_elapsed_ms -or $observed.modal_exit_slot_ms -gt $modalReceipt.deadline_slot_ms) { throw 'Original settings-only exit outside bounded modal slot' }
+  $result.modal_slot_elapsed_ms=$modalReceipt.slot_elapsed_ms
+  $result.modal_exit_slot_ms=$observed.modal_exit_slot_ms
  }
  $result.independent_observer='original-exit-observed'
  $exitCode=$process.ExitCode

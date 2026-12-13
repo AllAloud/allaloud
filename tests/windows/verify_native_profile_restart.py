@@ -53,10 +53,35 @@ def saved_and_initial(directory):
             private_bytes(directory / "initial-private-settings.toml"))
 
 
-def verify_saved(directory, source, exe, ui, before, after, foreground_test=None):
+def verify_saved(directory, source, exe, ui, before, after, foreground_test=None, settings_only=False):
     require(before != after, "a different independent profile is required to qualify persistence")
-    result = verify_run(directory, source, exe, before, ui, foreground_test)
-    require(result["case"] == "preview", "first private modal run required")
+    case = "settings-only" if settings_only else "preview"
+    result = verify_run(directory, source, exe, before, ui, foreground_test, case)
+    require(result["case"] == case, "first private modal run required")
+    if settings_only:
+        lines = read_bounded(directory / "stderr.txt").splitlines()
+        applied_prefix = "private_settings_applied_profile_json "
+        save_prefix = "private_settings_save_result_json "
+        applied = [(i, decode_json(line[len(applied_prefix):])) for i, line in enumerate(lines)
+                   if line.startswith(applied_prefix)]
+        saves = [(i, decode_json(line[len(save_prefix):])) for i, line in enumerate(lines)
+                 if line.startswith(save_prefix)]
+        require(len(applied) == len(saves) == 1
+                and isinstance(applied[0][1], dict)
+                and type(applied[0][1].get("rate")) is int
+                and type(applied[0][1].get("volume")) is int
+                and applied[0][1] == after,
+                "exact original native Applied receipt missing")
+        report = saves[0][1]
+        require(isinstance(report, dict)
+                and set(report) == {"saved", "failed", "recovery_copy_failed", "original_preservation_failed"}
+                and all(type(v) is int for v in report.values())
+                and report["saved"] > 0
+                and all(report[k] == 0 for k in ("failed", "recovery_copy_failed", "original_preservation_failed"))
+                and lines.index("private settings-only actual Settings Center DialogShown")
+                < applied[0][0] < saves[0][0]
+                < lines.index("private settings-only original modal owner drained after Command"),
+                "original successful save report missing or out of order")
     manifest = decode_json(read_bounded(directory / "run-manifest.json"))
     require(type(manifest.get("selected_rate")) is int and type(manifest.get("selected_volume")) is int
             and manifest["selected_rate"] == before["rate"]
@@ -71,14 +96,20 @@ def verify_saved(directory, source, exe, ui, before, after, foreground_test=None
                    "restart": "not-yet-established"}
 
 
-def verify_restart(previous, restarted, source, exe, ui, before, after, expected_saved_hash, foreground_test=None):
+def verify_restart(previous, restarted, source, exe, ui, before, after, expected_saved_hash, foreground_test=None, settings_only=False):
     require(previous.resolve() != restarted.resolve(), "distinct original test directories required")
-    saved, result = verify_saved(previous, source, exe, ui, before, after, foreground_test)
+    saved, result = verify_saved(previous, source, exe, ui, before, after, foreground_test, settings_only)
     require(re.fullmatch(r"[a-fA-F0-9]{64}", expected_saved_hash or "") is not None
             and expected_saved_hash.lower() == result["saved_profile_sha256"],
             "independently reviewed persisted digest mismatch")
-    second = verify_run(restarted, source, exe, after, ui, foreground_test)
-    require(second["case"] == "preview", "new private modal restart required")
+    case = "settings-only" if settings_only else "preview"
+    second = verify_run(restarted, source, exe, after, ui, foreground_test, case)
+    require(second["case"] == case, "new private modal restart required")
+    if settings_only:
+        require(not any(line.startswith(("private_settings_applied_profile_json ",
+                                         "private_settings_save_result_json "))
+                        for line in read_bounded(restarted / "stderr.txt").splitlines()),
+                "settings-only restart must not apply or save a new profile")
     manifest = decode_json(read_bounded(restarted / "run-manifest.json"))
     require(type(manifest.get("selected_rate")) is int and type(manifest.get("selected_volume")) is int
             and manifest["selected_rate"] == after["rate"]
@@ -112,6 +143,7 @@ def main():
     parser.add_argument("--after-voice", required=True)
     parser.add_argument("--after-rate", type=int, required=True)
     parser.add_argument("--after-volume", type=int, required=True)
+    parser.add_argument("--settings-only", action="store_true")
     parser.add_argument("--expected-saved-hash")
     parser.add_argument("--expected-foreground-test")
     args = parser.parse_args()
@@ -121,10 +153,10 @@ def main():
         if args.restarted:
             result = verify_restart(args.previous, args.restarted, args.expected_source,
                                     args.expected_exe, args.expected_ui, before, after,
-                                    args.expected_saved_hash, args.expected_foreground_test)
+                                    args.expected_saved_hash, args.expected_foreground_test, args.settings_only)
         else:
             _, result = verify_saved(args.previous, args.expected_source, args.expected_exe,
-                                     args.expected_ui, before, after, args.expected_foreground_test)
+                                     args.expected_ui, before, after, args.expected_foreground_test, args.settings_only)
         print(json.dumps(result, sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError) as error:
         parser.exit(1, f"private settings persistence refused: {error}\n")

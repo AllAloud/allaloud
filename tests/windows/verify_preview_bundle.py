@@ -215,6 +215,8 @@ def verify_archive(path, expected_source, expected_arch, expected_run, expected_
             require(valid_hash(wrapper.get(key)) and wrapper[key].lower() == manifest[manifest_key].lower(),
                     "original wrapper seal mismatch: " + key)
         cases = wrapper.get("cases")
+        settings_contract = manifest.get("settings_only_qualification")
+        require(settings_contract in (None, "supervised-modal-v1"), "unknown settings-only contract")
         restart_version = manifest.get("profile_restart_parameters")
         require(restart_version in (None, "exact-private-restart-v1"), "unknown restart qualification contract")
         required_cases = CASES if restart_version is None else {**CASES, **RESTART_CASES}
@@ -236,6 +238,19 @@ def verify_archive(path, expected_source, expected_arch, expected_run, expected_
             required_cases = {**required_cases,
                               "sqlite-scratch": "passed-process-pending-independent-review",
                               "invalid-sqlite-scratch": "fixture-cleanup-unestablished"}
+        if settings_contract == "supervised-modal-v1":
+            require(scratch_contract == "v1" and restart_version == "exact-private-restart-v1",
+                    "settings-only requires full custody and restart contract")
+            required_cases = {**required_cases,
+                "settings-only": "passed-process-pending-independent-review",
+                "settings-only-restart": "passed-process-pending-independent-review",
+                "settings-cross-case": "prelaunch-refused",
+                "settings-no-voice": "prelaunch-refused",
+                "settings-wrong-ui": "prelaunch-refused",
+                "settings-no-marker": "failed-or-blocked",
+                "settings-pre-modal-deadline": "deadline-unestablished-drain",
+                "settings-modal-deadline": "deadline-unestablished-drain",
+            }
         require(isinstance(cases, list) and len(cases) == len(required_cases)
                 and all(isinstance(c, dict) and c.get("result") == "PASS"
                         and c.get("case") in required_cases and c.get("expected") == required_cases[c["case"]] for c in cases)

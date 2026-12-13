@@ -22,6 +22,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         expected.push("--private-preview-settings".into());
         expected.push(std::env::current_dir()?.join("preview-settings").to_string_lossy().into_owned());
     }
+    if matches!(mode.as_str(), "settings-only" | "settings-only-restart" | "settings-no-marker" | "settings-pre-modal-deadline" | "settings-modal-deadline") {
+        let (rate, volume) = if mode == "settings-only-restart" { ("-2", "73") } else { ("0", "100") };
+        expected = vec!["qualify-native-settings".into(), "--render-endpoint".into(),
+            "--await-supervisor".into(), "--private-settings".into(),
+            std::env::current_dir()?.join("preview-settings").to_string_lossy().into_owned(),
+            "--profile-voice".into(), r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices\TokenEnums\NaturalVoiceEnumerator\MicrosoftWindows.Voice.en-US.Aria.2".into(),
+            "--profile-rate".into(), rate.into(), "--profile-volume".into(), volume.into()];
+    }
     if !std::env::args().skip(1).eq(expected) {
         return Err("unexpected benign child arguments".into());
     }
@@ -42,7 +50,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("benign process fixture stderr");
     match mode.as_str() {
         "completion" | "interruption" | "selected" | "selected-custom" => {}
-        "preview" | "preview-restart" => benign_preview_helper()?,
+        "preview" | "preview-restart" => benign_preview_helper("")?,
+        "settings-only" | "settings-only-restart" | "settings-no-marker" | "settings-pre-modal-deadline" | "settings-modal-deadline" => benign_preview_helper(&mode)?,
         "failure" => std::process::exit(23),
         "crash-residual" => {
             let child = std::process::Command::new(std::env::current_exe()?)
@@ -79,7 +88,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 // Standalone rustc fixture (no crate dependencies). The actual UI helper
 // receives only EOF after the observer independently retains its handle.
 #[cfg(windows)]
-fn benign_preview_helper() -> Result<(), Box<dyn std::error::Error>> {
+fn benign_preview_helper(mode: &str) -> Result<(), Box<dyn std::error::Error>> {
     use std::{fs, os::windows::io::AsRawHandle, process::{Command, Stdio}, thread, time::{Duration, Instant}};
     #[repr(C)]
     #[derive(Default)]
@@ -115,6 +124,27 @@ fn benign_preview_helper() -> Result<(), Box<dyn std::error::Error>> {
             }
             thread::sleep(Duration::from_millis(20));
         }
+        if mode == "settings-pre-modal-deadline" {
+            thread::sleep(Duration::from_secs(120));
+        } else if matches!(mode, "settings-only" | "settings-only-restart" | "settings-modal-deadline") {
+            // Synthetic marker: test only the observer's slot contract.
+            eprintln!("private settings-only actual Settings Center DialogShown");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !dir.join("settings-modal-ready.json").is_file() {
+                if helper.try_wait()?.is_some() || Instant::now() >= deadline {
+                    return Err("benign settings modal receipt unavailable".into());
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            if mode == "settings-only" {
+                // Prove the old 90s total does not kill a verified modal.
+                thread::sleep(Duration::from_secs(92));
+            } else if mode == "settings-modal-deadline" {
+                // Neither observer nor supervisor may extend the original
+                // five-minute allowance, even with an idle live helper.
+                thread::sleep(Duration::from_secs(310));
+            }
+        }
         drop(helper.stdin.take());
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
@@ -135,6 +165,6 @@ fn benign_preview_helper() -> Result<(), Box<dyn std::error::Error>> {
     result
 }
 #[cfg(not(windows))]
-fn benign_preview_helper() -> Result<(), Box<dyn std::error::Error>> {
+fn benign_preview_helper(_mode: &str) -> Result<(), Box<dyn std::error::Error>> {
     Err("native Windows UI required".into())
 }

@@ -715,3 +715,42 @@ interruption and integrated preview. Separate supervised settings-only
 case, bounded post-dialog human interaction allowance, receipt
 verification and positive/negative wrapper controls are still required
 before founder execution. Do not invoke the CLI directly.
+
+
+### Dedicated supervised human settings slot (successor)
+
+The same sealed runner now has an explicit settings-only case. It uses
+the private marked folder and exact independently expected token/rate/
+volume, no browser or document acquisition and no global keyboard hook.
+The bundle still carries the independently qualified Edge build receipts;
+the -Browser edge flag identifies the sealed bundle, not a browser launch
+in this case. The 90-second reading/integrated-preview bounds are unchanged.
+
+The independent observer retains the original child and UI, then sees
+the exact original redirected DialogShown line before the original 90s
+slot expires. It publishes one identity-bound modal receipt. The launcher
+and observer enforce one nonrenewable 300s interaction allowance, at most
+390s total from original slot start. No extension for a missing, foreign,
+late or duplicate opening receipt. The observer records the original
+exit inside the approved modal window. Only normal Command completion,
+exact native owner drain, original UI exit, both EOFs, empty job and
+scratch roots qualify. Forced/timeout/interrupt results remain failures.
+
+The settings-only independent verifier requires explicit expected case;
+it rejects document or integrated preview receipts. For a changed
+profile, verify exact original native initial readback, actual modal,
+exact native Applied receipt, successful save result, changed exact
+private bytes and clean exit. Restart requires a fresh original process
+of the same source/executable/UI, exact saved digest and byte-identical
+initial/final settings, native readback of the expected changed profile,
+and no new apply/save. Use verify_native_profile_restart.py
+--settings-only, with independently fixed before/after profiles.
+Do not treat a successful modal-only exit as persistence.
+
+Hosted wrapper controls now exercise the benign modal past the old
+90s limit, exact restart copy, cross-case refusal, missing voice,
+wrong UI, absent opening, actual premodal and extended modal deadlines.
+The benign controls never establish native settings application.
+No founder slot until both hosted custody/supervisor qualifications
+and independent package review pass (ARM64 hosted foreground refusal
+remains separately classified, requires fresh actual guest helper).

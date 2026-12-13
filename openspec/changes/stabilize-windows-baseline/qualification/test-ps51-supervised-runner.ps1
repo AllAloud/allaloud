@@ -73,6 +73,7 @@ if ($dummyHash -eq $exeHash) { throw 'Fixture must not be actual reader' }
 $manifest.executable_sha256=$dummyHash
 $manifest.runner_sha256=$runnerHash
 $manifest.observer_sha256=$observerHash
+$manifest | Add-Member -NotePropertyName settings_only_qualification -NotePropertyValue 'supervised-modal-v1'
 $manifest | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $dummy 'build-manifest.json')
 $mockRunner=Join-Path $dummy 'run-prebuilt-native-reading.ps1'
 $results=@()
@@ -83,14 +84,15 @@ function Invoke-Case([string]$Name,[string]$Case,[string]$Mode,[string]$Expected
  $env:ALLALOUD_PS51_FIXTURE_MODE=$Mode
  $caught=$null
  $parameters=@{ExpectedSource=$source;ExpectedExeSha256=$Hash;ExpectedRunnerSha256=$runnerHash;ExpectedObserverSha256=$ObserverDigest;Architecture=$RequestedArchitecture;Case=$Case;Browser='edge';EvidenceDirectory=$dir;AuthorizedTestSlot=$Authorized}
- if ($Mode -in @('selected','preview','selected-custom','preview-restart','wrong-restart-digest','invalid-rate','invalid-volume')) { $parameters.NaturalVoiceId='HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices\TokenEnums\NaturalVoiceEnumerator\MicrosoftWindows.Voice.en-US.Aria.2' }
- if ($Case -ceq 'preview') { $parameters.ExpectedUiSha256=$UiDigest }
- if ($Mode -in @('selected-custom','preview-restart')) { $parameters.ProfileRate=-2; $parameters.ProfileVolume=73 }
+ if ($Mode -in @('selected','preview','selected-custom','preview-restart','wrong-restart-digest','invalid-rate','invalid-volume','settings-only','settings-only-restart','settings-no-marker','settings-pre-modal-deadline','settings-modal-deadline','settings-cross-case')) { $parameters.NaturalVoiceId='HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices\TokenEnums\NaturalVoiceEnumerator\MicrosoftWindows.Voice.en-US.Aria.2' }
+ if ($Case -in @('preview','settings-only')) { $parameters.ExpectedUiSha256=$UiDigest }
+ if ($Mode -in @('selected-custom','preview-restart','settings-only-restart')) { $parameters.ProfileRate=-2; $parameters.ProfileVolume=73 }
  if ($Mode -eq 'invalid-rate') { $parameters.ProfileRate=-11 }
  if ($Mode -eq 'invalid-volume') { $parameters.ProfileVolume=101 }
  if ($Mode -eq 'profile-without-voice') { $parameters.ProfileRate=1 }
- if ($Mode -in @('preview-restart','wrong-restart-digest')) {
-  $parameters.PreviousPreviewEvidence=Join-Path $root 'preview-helper'
+ if ($Mode -in @('preview-restart','wrong-restart-digest','settings-only-restart','settings-cross-case')) {
+  $priorName=if ($Mode -ceq 'settings-only-restart') {'settings-only'} else {'preview-helper'}
+  $parameters.PreviousPreviewEvidence=Join-Path $root $priorName
   $saved=Join-Path $parameters.PreviousPreviewEvidence 'preview-settings/settings.toml'
   $parameters.ExpectedSavedProfileSha256=if ($Mode -eq 'wrong-restart-digest') { '0'*64 } else { (Get-FileHash -Algorithm SHA256 -LiteralPath $saved).Hash }
  }
@@ -121,6 +123,28 @@ function Invoke-Case([string]$Name,[string]$Case,[string]$Mode,[string]$Expected
    throw "$Name unexpected evidence: $($r.native_protocol)"
   }
   if (($Expected -eq 'passed-process-pending-independent-review') -eq [bool]$caught) { throw "$Name unexpected exit classification" }
+  if ($Mode -ceq 'settings-no-marker') {
+   if (!$caught -or (Test-Path -LiteralPath (Join-Path $dir 'settings-modal-ready.json'))) { throw 'Missing real modal marker was accepted' }
+   $f=Get-Content -Raw -LiteralPath (Join-Path $dir 'observer-finish.json') | ConvertFrom-Json
+   if ($f.error -notmatch 'DialogShown never independently observed') { throw 'Wrong missing modal refusal boundary' }
+   return [pscustomobject]@{case=$Name;result='PASS';expected=$Expected}
+  }
+  if ($Mode -in @('settings-pre-modal-deadline','settings-modal-deadline')) {
+   if (!$caught) { throw 'Expired settings slot was accepted' }
+   $modalPath=Join-Path $dir 'settings-modal-ready.json'
+   if ($Mode -ceq 'settings-pre-modal-deadline') {
+    if (Test-Path -LiteralPath $modalPath) { throw 'Unshown modal received an extension' }
+   } else {
+    $modal=Get-Content -Raw -LiteralPath $modalPath | ConvertFrom-Json
+    $duration=([DateTimeOffset]::Parse($r.end_utc)-[DateTimeOffset]::Parse($r.start_utc)).TotalMilliseconds
+    if ($modal.deadline_slot_ms -ne ($modal.slot_elapsed_ms+300000) -or $duration -lt 300000 -or $duration -gt 410000) { throw 'Real extended modal deadline not exercised' }
+   }
+   foreach ($receiptName in @('launch-receipt.json','ui-launch.json')) {
+    $owned=Get-Content -Raw -LiteralPath (Join-Path $dir $receiptName) | ConvertFrom-Json
+    if (Get-Process -Id $owned.pid -ErrorAction SilentlyContinue) { throw 'Original deadline process remains or PID reused; not a pass' }
+   }
+   return [pscustomobject]@{case=$Name;result='PASS';expected=$Expected}
+  }
   if ($Expected -ceq 'observer-preflight-unestablished') {
    if (!$caught -or $r.supervisor_release_utc -or (Test-Path -LiteralPath (Join-Path $dir 'launch-receipt.json'))) { throw 'Child launched or released without independent preflight' }
    return [pscustomobject]@{case=$Name;result='PASS';expected=$Expected}
@@ -158,7 +182,13 @@ function Invoke-Case([string]$Name,[string]$Case,[string]$Mode,[string]$Expected
    $copy=(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $dir 'initial-private-settings.toml')).Hash
    if ($copy -ne $parameters.ExpectedSavedProfileSha256 -or $r.restart_saved_profile_sha256 -ne $copy) { throw 'Exact original saved private bytes not used on restart' }
   }
-  if ($Case -ceq 'preview' -and ($r.ui_cleanup -cne 'original-clean-exit-observed' -or $out -notmatch 'benign original UI helper observed and cleanly exited')) { throw 'Benign exact UI custody/exit evidence missing' }
+  if ($Case -in @('preview','settings-only') -and ($r.ui_cleanup -cne 'original-clean-exit-observed' -or $out -notmatch 'benign original UI helper observed and cleanly exited')) { throw 'Benign exact UI custody/exit evidence missing' }
+  if ($Case -ceq 'settings-only') {
+   $modal=Get-Content -Raw -LiteralPath (Join-Path $dir 'settings-modal-ready.json') | ConvertFrom-Json
+   if ($r.modal_deadline_slot_ms -ne ($modal.slot_elapsed_ms+300000) -or $r.modal_deadline_slot_ms -gt 390000 -or $modal.slot_elapsed_ms -ge 90000) { throw 'Settings-only bounded modal receipt mismatch' }
+   if ($Mode -ceq 'settings-only' -and ([DateTimeOffset]::Parse($r.end_utc)-[DateTimeOffset]::Parse($r.start_utc)).TotalSeconds -lt 90) { throw 'Longer modal slot was not exercised' }
+   if ($Mode -ceq 'settings-only-restart' -and (Get-FileHash -LiteralPath (Join-Path $dir 'initial-private-settings.toml')).Hash -ne $parameters.ExpectedSavedProfileSha256) { throw 'Settings-only exact restart copy missing' }
+  }
   if ($Mode -eq 'deadline' -and (Get-Process -Id $launch.pid -ErrorAction SilentlyContinue)) { throw 'Original benign deadline process remains (or PID reused; not a pass)' }
  }
  return [pscustomobject]@{case=$Name;result='PASS';expected=$Expected}
@@ -180,6 +210,17 @@ $results+=Invoke-Case 'profile-without-voice' 'completion' 'profile-without-voic
 $results+=Invoke-Case 'invalid-rate' 'completion' 'invalid-rate' 'prelaunch-refused'
 $results+=Invoke-Case 'invalid-volume' 'completion' 'invalid-volume' 'prelaunch-refused'
 $results+=Invoke-Case 'wrong-ui-digest' 'preview' 'preview' 'prelaunch-refused' $dummyHash $true $Architecture $observerHash ('0'*64)
+$results+=Invoke-Case 'settings-only' 'settings-only' 'settings-only' 'passed-process-pending-independent-review'
+$settingsSaved=Join-Path $root 'settings-only/preview-settings/settings.toml'
+$settingsUpdated=[IO.File]::ReadAllText($settingsSaved).Replace('rate = 0','rate = -2').Replace('volume = 100','volume = 73')
+[IO.File]::WriteAllText($settingsSaved,$settingsUpdated,[Text.UTF8Encoding]::new($false))
+$results+=Invoke-Case 'settings-only-restart' 'settings-only' 'settings-only-restart' 'passed-process-pending-independent-review'
+$results+=Invoke-Case 'settings-cross-case' 'settings-only' 'settings-cross-case' 'prelaunch-refused'
+$results+=Invoke-Case 'settings-no-voice' 'settings-only' 'completion' 'prelaunch-refused'
+$results+=Invoke-Case 'settings-wrong-ui' 'settings-only' 'settings-only' 'prelaunch-refused' $dummyHash $true $Architecture $observerHash ('0'*64)
+$results+=Invoke-Case 'settings-no-marker' 'settings-only' 'settings-no-marker' 'failed-or-blocked'
+$results+=Invoke-Case 'settings-pre-modal-deadline' 'settings-only' 'settings-pre-modal-deadline' 'deadline-unestablished-drain'
+$results+=Invoke-Case 'settings-modal-deadline' 'settings-only' 'settings-modal-deadline' 'deadline-unestablished-drain'
 $results+=Invoke-Case 'interruption' 'interruption' 'interruption' 'passed-process-pending-independent-review'
 $results+=Invoke-Case 'nonzero' 'completion' 'failure' 'failed-or-blocked'
 $results+=Invoke-Case 'crash-residual' 'completion' 'crash-residual' 'fixture-process-drain-unestablished'

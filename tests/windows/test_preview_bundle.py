@@ -190,6 +190,24 @@ class BundleTests(unittest.TestCase):
                 verify_archive(path, SOURCE, "arm64", RUN, seal())
             wrapper["cases"].append({"case": "invalid-sqlite-scratch", "expected": "fixture-cleanup-unestablished", "result": "PASS"})
             self.assertEqual(verify_archive(path, SOURCE, "arm64", RUN, seal())["wrapper_cases"], 25)
+            manifest["settings_only_qualification"] = "supervised-modal-v1"
+            new_cases = {
+                "settings-only": "passed-process-pending-independent-review",
+                "settings-only-restart": "passed-process-pending-independent-review",
+                "settings-cross-case": "prelaunch-refused",
+                "settings-no-voice": "prelaunch-refused",
+                "settings-wrong-ui": "prelaunch-refused",
+                "settings-no-marker": "failed-or-blocked",
+                "settings-pre-modal-deadline": "deadline-unestablished-drain",
+                "settings-modal-deadline": "deadline-unestablished-drain",
+            }
+            with self.assertRaisesRegex(ValueError, "supervised cases"):
+                verify_archive(path, SOURCE, "arm64", RUN, seal())
+            wrapper["cases"].extend({"case": n, "expected": e, "result": "PASS"} for n,e in new_cases.items())
+            self.assertEqual(verify_archive(path, SOURCE, "arm64", RUN, seal())["wrapper_cases"], 33)
+            wrapper["cases"][-1]["expected"] = "passed-process-pending-independent-review"
+            with self.assertRaisesRegex(ValueError, "supervised cases"):
+                verify_archive(path, SOURCE, "arm64", RUN, seal())
 
     def test_new_restart_seal_requires_all_twenty_cases(self):
         with TemporaryDirectory() as root:
