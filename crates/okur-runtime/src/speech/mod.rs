@@ -97,6 +97,30 @@ impl TtsManager {
         Ok(Self::with_engine(synthesizers, engine, engine_type))
     }
 
+    /// The portable launcher never substitutes a different selected provider
+    /// or treats a queued Configure as startup success. The actual factory
+    /// owns the native verification, including the initial cursor context.
+    pub(crate) fn verified_startup(
+        synthesizers: Arc<dyn SynthesizerFactory>,
+        settings: &okur_core::settings::VoiceSettings,
+    ) -> Result<Self, TtsError> {
+        let effective = settings.in_context(okur_core::settings::VoiceContext::PcCursor);
+        let engine = synthesizers.make_verified_startup(&effective)?;
+        if engine.name() == "No Speech" || !engine.worker_healthy() {
+            return Err(TtsError::InitFailed("portable speech unavailable".into()));
+        }
+        let mut manager = Self::with_engine(synthesizers, engine, settings.synthesizer);
+        manager.voice = effective.voice.clone();
+        manager.pitch = effective.pitch;
+        manager.punctuation = effective.punctuation;
+        manager.indicate_caps = effective.indicate_caps;
+        manager.say_all_caps = effective.say_all_caps;
+        manager.text = effective.text;
+        manager.applied = Some(effective);
+        manager.settings = Some(settings.clone());
+        Ok(manager)
+    }
+
     /// A manager whose synthesizers are all silent.
     pub fn silent() -> Self {
         Self::with_engine(
@@ -1078,6 +1102,49 @@ mod tests {
             }
             Ok(Box::new(NoSpeechEngine::new()))
         }
+    }
+
+    #[test]
+    fn portable_verified_startup_refuses_compatibility_fallback_and_preserves_profile() {
+        use okur_core::settings::{VoiceContext, VoiceSettings};
+        let mut voice = VoiceSettings::default();
+        voice.synthesizer = Synthesizer::Sapi5;
+        voice.voice = Some("exact-saved-id".into());
+        voice.rate = 2;
+        voice.volume = 76;
+        voice.contexts.get_mut(VoiceContext::PcCursor).rate = Some(3);
+        let original = voice.clone();
+        let legacy = Arc::new(Trying {
+            failing: Synthesizer::Sapi5,
+            tries: Mutex::default(),
+        });
+        assert!(TtsManager::verified_startup(legacy.clone(), &voice).is_err());
+        assert!(legacy.tries.lock().unwrap().is_empty());
+
+        #[derive(Default)]
+        struct Refusing {
+            requested: Mutex<Vec<VoiceSettings>>,
+        }
+        impl SynthesizerFactory for Refusing {
+            fn make(&self, _: Synthesizer) -> Result<Box<dyn TtsEngine>, TtsError> {
+                panic!("portable startup must not call legacy fallback")
+            }
+            fn make_verified_startup(
+                &self,
+                voice: &VoiceSettings,
+            ) -> Result<Box<dyn TtsEngine>, TtsError> {
+                self.requested.lock().unwrap().push(voice.clone());
+                // Even a returned silent engine must not grant input readiness.
+                Ok(Box::new(NoSpeechEngine::new()))
+            }
+        }
+        let refusing = Arc::new(Refusing::default());
+        assert!(TtsManager::verified_startup(refusing.clone(), &voice).is_err());
+        assert_eq!(
+            *refusing.requested.lock().unwrap(),
+            vec![voice.in_context(VoiceContext::PcCursor)]
+        );
+        assert_eq!(voice, original);
     }
 
     /// A synthesizer chosen that does not start: the first that does speaks instead, and the

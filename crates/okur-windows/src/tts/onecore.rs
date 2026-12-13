@@ -170,6 +170,7 @@ mod engine {
         audio_pitch, parse_wav, speaking_rate, speech_chunks, trim_leading_silence, WavFormat,
     };
     use crate::tts::{TtsEngine, TtsError, VoiceInfo};
+    use okur_core::settings::VoiceSettings;
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
     use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
     use std::sync::{Arc, Mutex};
@@ -350,13 +351,23 @@ mod engine {
         }
 
         pub fn new() -> Result<Self, TtsError> {
+            Self::start_worker(None)
+        }
+
+        pub(crate) fn verified_startup(settings: &VoiceSettings) -> Result<Self, TtsError> {
+            Self::start_worker(Some(settings.clone()))
+        }
+
+        fn start_worker(settings: Option<VoiceSettings>) -> Result<Self, TtsError> {
+            let rate = settings.as_ref().map_or(0, |voice| voice.rate);
+            let volume = settings.as_ref().map_or(100, |voice| voice.volume);
             let (tx, rx) = sync_channel::<Command>(512);
             let (ready_tx, ready_rx) = channel::<Result<Started, TtsError>>();
             let shared = Arc::new(Shared::default());
             let worker_shared = shared.clone();
             std::thread::Builder::new()
                 .name("onecore-speech".into())
-                .spawn(move || worker(rx, worker_shared, ready_tx))
+                .spawn(move || worker(rx, worker_shared, ready_tx, settings))
                 .map_err(|e| TtsError::InitFailed(format!("OneCore worker: {e}")))?;
             let (voices, default_voice) = ready_rx
                 .recv_timeout(Duration::from_secs(5))
@@ -366,8 +377,8 @@ mod engine {
                 shared,
                 voices,
                 default_voice,
-                rate: 0,
-                volume: 100,
+                rate,
+                volume,
             })
         }
 
@@ -711,10 +722,70 @@ mod engine {
         }
     }
 
+    // This is executed by the original OneCore worker before it announces
+    // readiness. It does not play speech or alter Windows defaults.
+    fn prepare_startup(
+        synth: &SpeechSynthesizer,
+        default: Option<&str>,
+        settings: &VoiceSettings,
+    ) -> Result<Output, TtsError> {
+        let fail =
+            || TtsError::InitFailed("OneCore exact startup profile or output unavailable".into());
+        if !(-10..=10).contains(&settings.rate) || settings.volume > 100 {
+            return Err(fail());
+        }
+        let id = settings.voice.as_deref().or(default).ok_or_else(fail)?;
+        if id.is_empty() || id.len() > 4096 || id.contains('\0') {
+            return Err(fail());
+        }
+        let mut matched = None;
+        for token in SpeechSynthesizer::AllVoices().map_err(|_| fail())? {
+            let actual = token.Id().map_err(|_| fail())?.to_string();
+            if actual == id {
+                if matched.replace(token).is_some() {
+                    return Err(fail());
+                }
+            }
+        }
+        let token = matched.ok_or_else(fail)?;
+        synth.SetVoice(&token).map_err(|_| fail())?;
+        let options = synth.Options().map_err(|_| fail())?;
+        let rate = speaking_rate(settings.rate);
+        let volume = f64::from(settings.volume) / 100.0;
+        options.SetSpeakingRate(rate).map_err(|_| fail())?;
+        options.SetAudioVolume(volume).map_err(|_| fail())?;
+        let actual_rate = options.SpeakingRate().map_err(|_| fail())?;
+        let actual_volume = options.AudioVolume().map_err(|_| fail())?;
+        if synth
+            .Voice()
+            .and_then(|v| v.Id())
+            .map_err(|_| fail())?
+            .to_string()
+            != id
+            || !actual_rate.is_finite()
+            || !actual_volume.is_finite()
+            || (actual_rate - rate).abs() > 1e-6
+            || (actual_volume - volume).abs() > 1e-6
+        {
+            return Err(fail());
+        }
+        // Establish an actual usable stream format and initialize the
+        // default WASAPI client without submitting any sample audio.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let sample = start(synth, "AllAloud").ok_or_else(fail)?;
+        let bytes = finish(&sample, &|| Instant::now() >= deadline).ok_or_else(fail)?;
+        let (format, _) = parse_wav(&bytes).ok_or_else(fail)?;
+        if Instant::now() >= deadline {
+            return Err(fail());
+        }
+        Output::open(format).map_err(|_| fail())
+    }
+
     fn worker(
         commands: Receiver<Command>,
         shared: Arc<Shared>,
         ready: Sender<Result<Started, TtsError>>,
+        settings: Option<VoiceSettings>,
     ) {
         let _exit = WorkerExit(shared.clone());
         let startup_work = NativeWork::begin(&shared);
@@ -729,6 +800,7 @@ mod engine {
             let voices = voice_list(SpeechSynthesizer::AllVoices()?);
             Ok((synth, voices))
         });
+        let mut output: Option<Output> = None;
         let synth = match started {
             Ok((synth, voices)) if !voices.is_empty() => {
                 // No silence padded after each utterance or at punctuation, as NVDA sets it:
@@ -742,7 +814,18 @@ mod engine {
                     .and_then(|v| v.Id())
                     .ok()
                     .map(|id| id.to_string());
-                let _ = ready.send(Ok((voices, default)));
+                if let Some(settings) = settings.as_ref() {
+                    match prepare_startup(&synth, default.as_deref(), settings) {
+                        Ok(prepared) => output = Some(prepared),
+                        Err(error) => {
+                            let _ = ready.send(Err(error));
+                            return;
+                        }
+                    }
+                }
+                if ready.send(Ok((voices, default))).is_err() {
+                    return;
+                }
                 synth
             }
             Ok(_) => {
@@ -754,7 +837,6 @@ mod engine {
                 return;
             }
         };
-        let mut output: Option<Output> = None;
         // SAFETY: COM calls on this thread's apartment; the watch is removed below.
         let watch: IMMNotificationClient = DeviceWatch(shared.clone()).into();
         let devices: Option<IMMDeviceEnumerator> =

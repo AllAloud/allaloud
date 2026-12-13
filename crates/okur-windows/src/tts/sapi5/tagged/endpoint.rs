@@ -1,8 +1,14 @@
-//! Explicit fixture-only default render endpoint qualification.
+//! Explicit default render endpoint prerequisites on the original native owner.
 //! Device existence is a prerequisite, not a health or playback receipt.
 //! The exact SAPI audio object and token are checked independently from
 //! Core Audio's default endpoint; no claim of a proven mapping between them.
-use super::{failure, stage, Sapi5Engine, TtsError};
+use super::{Sapi5Engine, TtsError};
+fn failure(message: impl std::fmt::Display) -> TtsError {
+    TtsError::SynthesisFailed(message.to_string())
+}
+fn stage(operation: &str, error: impl std::fmt::Display) -> TtsError {
+    failure(format!("{operation}: {error}"))
+}
 use windows::{
     core::{IUnknown, Interface},
     Win32::{
@@ -44,7 +50,7 @@ fn default_endpoint_id(inventory: bool) -> Result<String, TtsError> {
         return Err(failure("default render endpoint is not active"));
     }
     let id = unsafe { device.GetId() }.map_err(|e| stage("render endpoint identity", e))?;
-    bounded_id(super::super::owned(id))
+    bounded_id(super::owned(id))
 }
 
 fn output_identity(engine: &Sapi5Engine) -> Result<(usize, String), TtsError> {
@@ -62,7 +68,7 @@ fn output_identity(engine: &Sapi5Engine) -> Result<(usize, String), TtsError> {
     let token_id = unsafe { token.GetId() }.map_err(|e| stage("SAPI audio token identity", e))?;
     Ok((
         identity.as_raw() as usize,
-        bounded_id(super::super::owned(token_id))?,
+        bounded_id(super::owned(token_id))?,
     ))
 }
 

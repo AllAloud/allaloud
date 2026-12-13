@@ -56,6 +56,24 @@ impl SynthesizerFactory for WindowsSynthesizers {
         Ok(engine)
     }
 
+    fn make_verified_startup(
+        &self,
+        voice: &okur_core::settings::VoiceSettings,
+    ) -> Result<Box<dyn TtsEngine>, TtsError> {
+        match voice.synthesizer {
+            Synthesizer::Sapi5 => Ok(Box::new(Sapi5Engine::verified_startup(voice)?)),
+            Synthesizer::OneCore => Ok(Box::new(OneCoreEngine::verified_startup(voice)?)),
+            // Auto without a selected ID may choose its standard first
+            // provider. Never search another provider for a saved ID.
+            Synthesizer::Auto if voice.voice.is_none() => {
+                Ok(Box::new(OneCoreEngine::verified_startup(voice)?))
+            }
+            _ => Err(TtsError::Unsupported(
+                "portable startup requires an audible exact provider".into(),
+            )),
+        }
+    }
+
     fn supports_voice_catalog(&self) -> bool {
         true
     }

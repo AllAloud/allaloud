@@ -3,8 +3,7 @@
 //! from Speak return, GetStatus alone, or a latest untagged stream.
 //! All native methods are called by the one original MTA worker.
 mod controlled_stream;
-mod endpoint;
-mod profile;
+use super::{endpoint, profile};
 #[cfg(test)]
 mod profile_owner_tests;
 pub(crate) mod selected_owner;

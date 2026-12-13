@@ -235,6 +235,18 @@ pub trait SynthesizerFactory: Send + Sync {
     /// A synthesizer of `kind`; `Auto` is the system's first that starts.
     fn make(&self, kind: Synthesizer) -> Result<Box<dyn TtsEngine>, TtsError>;
 
+    /// Explicit portable startup: construct and verify the requested native
+    /// profile on the original speech owner, before keyboard admission.
+    /// A compatibility factory cannot certify cached values or queued writes.
+    fn make_verified_startup(
+        &self,
+        _voice: &okur_core::settings::VoiceSettings,
+    ) -> Result<Box<dyn TtsEngine>, TtsError> {
+        Err(TtsError::Unsupported(
+            "verified portable speech startup".into(),
+        ))
+    }
+
     /// Optional discovery without starting the active playback engine. Called
     /// only from a separate catalog worker, after an explicit UI request.
     fn supports_voice_catalog(&self) -> bool {

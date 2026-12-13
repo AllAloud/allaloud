@@ -643,5 +643,31 @@ mod catalog_tests {
     }
 }
 
+#[path = "tagged/endpoint.rs"]
+mod endpoint;
+#[path = "tagged/profile.rs"]
+mod profile;
+
 #[cfg(feature = "native-preview-qualification")]
 pub(crate) mod tagged;
+
+impl Sapi5Engine {
+    pub(crate) fn verified_startup(
+        settings: &okur_core::settings::VoiceSettings,
+    ) -> Result<Self, TtsError> {
+        crate::com::init_mta();
+        let engine =
+            profile::select_exact(settings.voice.as_deref(), settings.rate, settings.volume)?;
+        // Check the actual selected audio route, not only a cached engine name.
+        let _endpoint = endpoint::EndpointIdentity::open(&engine)?;
+        profile::observed(
+            &engine,
+            &okur_core::settings::selected_profile::SelectedProfile {
+                voice_id: settings.voice.clone(),
+                rate: settings.rate,
+                volume: settings.volume,
+            },
+        )?;
+        Ok(engine)
+    }
+}

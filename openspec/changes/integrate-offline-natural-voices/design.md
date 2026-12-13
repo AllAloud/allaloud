@@ -158,3 +158,26 @@ separate launcher folders remain intact. Actual native voice readback,
 provider recovery and safe-mode audio remain separately unqualified.
 No change to the previously approved pinned provisioning implementation,
 ordinary runtime activation gates or independent stop.
+
+## Portable alpha startup owner readiness
+
+The explicit portable entry constructs its speech manager on the existing
+speech thread before keyboard admission. SAPI reuses complete exact native
+token enumeration and COM rate/volume readback and independently checks
+the actual audio stream/token and active default render endpoint. OneCore
+uses its existing worker before readiness: exact installed token, actual
+WinRT option readback, bounded synthetic in-memory WAV and initialized
+WASAPI stream, without audible playback. The first PC cursor context is
+the effective startup profile. No silent engine, saved-ID cross-provider
+fallback, or asynchronous queued configuration is accepted as startup
+proof. Auto without an explicit ID requests OneCore; an explicit ID with
+Auto is refused rather than guessed. Failure preserves disk preferences
+and emits a content-free recovery instruction before ordinary hook
+admission. Legacy nonportable entry remains unchanged.
+
+This is a candidate startup prerequisite, not actual audible proof.
+Global settings differing from the initial cursor context, later context
+and application/site transitions, runtime provider recovery and
+independent stop throughout startup still need qualification. Native
+compilation, actual both-architecture startup, real audio and recovery
+remain open. No production activation or release.

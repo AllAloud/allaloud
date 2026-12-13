@@ -1190,6 +1190,24 @@ pub async fn run(
     .await
 }
 
+/// Portable product entry with native selected-profile startup readiness.
+pub async fn run_portable(
+    platform: Platform,
+    config: Config,
+    exits: Exits,
+) -> Result<ExitReason, RuntimeError> {
+    run_inner(
+        platform,
+        config,
+        exits,
+        None,
+        None,
+        HostLane::Portable,
+        spawn_worker_event,
+    )
+    .await
+}
+
 /// Explicit shared pilot entry for the native and W2 integration owners.
 /// This enables only the bounded scalar native-focus route, explicitly
 /// bound and attested activation, and local bypass; other gestures pass. It does not qualify native providers, OS hooks,
@@ -2233,6 +2251,7 @@ async fn stop_startup<O: SharedReadingOwner + ?Sized>(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HostLane {
     Ordinary,
+    Portable,
     SelectedSettings,
     SelectedPreview,
 }
@@ -2252,6 +2271,7 @@ where
 {
     let settings_only = lane == HostLane::SelectedSettings;
     let preview = lane == HostLane::SelectedPreview;
+    let portable = lane == HostLane::Portable;
     let Platform {
         keyboard_hook: mut hook,
         event_source: mut event_listener,
@@ -2284,12 +2304,25 @@ where
         // Existing compatibility engine only, with no physical speech
         // backend and no speech log. The native owner uses only W2.
         SpeechThread::start_shared_compatibility()
+    } else if portable {
+        let voice = settings.voice.clone();
+        SpeechThread::start(speech_log, move || {
+            match TtsManager::verified_startup(synthesizers, &voice) {
+                Ok(manager) => manager,
+                Err(_) => {
+                    // Do not expose private IDs or start a fallback owner.
+                    tracing::error!("verified portable speech startup refused");
+                    TtsManager::silent()
+                }
+            }
+        })
     } else {
         SpeechThread::start(speech_log, move || {
             TtsManager::starting(synthesizers, synthesizer)
         })
     };
     if !speech.is_healthy()
+        || (portable && speech.engine_name() == "No Speech")
         || (!reading_pilot
             && synthesizer != okur_core::settings::Synthesizer::NoSpeech
             && speech.engine_name() == "No Speech")
@@ -2298,7 +2331,9 @@ where
             "No usable synthesizer; keyboard hook not installed".into(),
         ));
     }
-    okur_core::speech::SpeechOutput::configure(&mut speech, &settings.voice);
+    if !portable {
+        okur_core::speech::SpeechOutput::configure(&mut speech, &settings.voice);
+    }
 
     if console {
         println!("============================================================");

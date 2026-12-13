@@ -256,6 +256,7 @@ pub async fn run(config: RunConfig) {
         .as_ref()
         .map(|folder| folder.load())
         .unwrap_or_default();
+    let portable = portable_startup.is_some();
     if let Some(policy) = portable_startup {
         // Only discover an existing local voice after owning the desktop
         // instance and confirming that no saved configuration was loaded.
@@ -352,10 +353,18 @@ pub async fn run(config: RunConfig) {
         is_fixture,
         console,
     };
-    let reason = match okur_runtime::host::run(platform, config, exits).await {
+    let result = if portable {
+        okur_runtime::host::run_portable(platform, config, exits).await
+    } else {
+        okur_runtime::host::run(platform, config, exits).await
+    };
+    let reason = match result {
         Ok(reason) => reason,
         Err(e) => {
             tracing::error!(%e, "reader startup failed");
+            if portable {
+                eprintln!("AllAloud could not verify startup. Keep your usual reader available; try START-SAFE.cmd. Saved preferences were not replaced.");
+            }
             system.stop();
             fail(console, &format!("Failed to start screen reader: {e}"));
         }

@@ -94,6 +94,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $log=Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/shared-compatibility.txt"
           if ($log -notmatch 'test result: ok. 3 passed; 0 failed; 0 ignored' -or $log -notmatch 'shared_compatibility_keeps_silent_worker_separate_from_selected_voice.*ok' -or $log -notmatch 'shared_compatibility_does_not_relax_ordinary_provider_failure.*ok' -or $log -notmatch 'shared_compatibility_actual_host_with_sapi_profile_drains.*ok') { throw 'Exact shared compatibility startup regression evidence missing' }
+      - name: Portable exact startup refusal and native SAPI profile controls
+        shell: pwsh
+        run: |
+          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-runtime --lib portable_verified_startup_refuses_compatibility_fallback_and_preserves_profile -- --nocapture --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-windows --lib native_exact_profile_ -- --nocapture --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Original live context renewal contention and expiry controls
         shell: pwsh
         run: |
@@ -486,6 +493,7 @@ jobs:
             ${{ runner.temp }}/native-dialog-foreground.txt
             ${{ runner.temp }}/native-startup-finalization.txt
             ${{ runner.temp }}/shared-compatibility.txt
+            ${{ runner.temp }}/native-settings-host.txt
             ${{ runner.temp }}/foreground-preflight.txt
             ${{ runner.temp }}/sapi-fresh-queue.txt
             ${{ runner.temp }}/sapi-fresh-queue-native.txt

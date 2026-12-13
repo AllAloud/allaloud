@@ -1,7 +1,15 @@
 //! Native selected-profile preparation on the original initialized MTA.
 //! Only an exact installed token (or the actual SAPI default) is permitted.
-//! No synthesis, system setting change, voice installation or fallback here.
-use super::{failure, stage, Sapi5Engine, TtsEngine, TtsError};
+//! Shared by private qualification and explicit portable startup. No
+//! synthesis, system setting change, voice installation or fallback here.
+use super::{Sapi5Engine, TtsEngine, TtsError};
+
+fn failure(message: impl std::fmt::Display) -> TtsError {
+    TtsError::SynthesisFailed(message.to_string())
+}
+fn stage(operation: &str, error: impl std::fmt::Display) -> TtsError {
+    failure(format!("{operation}: {error}"))
+}
 
 const MAX_TOKEN_BYTES: usize = 4096;
 
@@ -12,7 +20,7 @@ fn valid_token(id: &str) -> bool {
 fn actual_token(engine: &Sapi5Engine) -> Result<String, TtsError> {
     let id = unsafe { engine.voice.GetVoice() }
         .and_then(|token| unsafe { token.GetId() })
-        .map(super::super::owned)
+        .map(super::owned)
         .map_err(|error| stage("read actual selected SAPI token", error))?;
     if !valid_token(&id) {
         return Err(failure("actual selected SAPI token unavailable"));
@@ -81,7 +89,7 @@ fn visit_installed_tokens(
             (0, None) => return Ok(()),
             (1, Some(token)) if index < 4096 => {
                 let id = unsafe { token.GetId() }
-                    .map(super::super::owned)
+                    .map(super::owned)
                     .map_err(|error| stage("exact installed SAPI token identity", error))?;
                 if !valid_token(&id) {
                     return Err(failure("invalid installed SAPI token identity"));
@@ -121,7 +129,7 @@ pub(super) fn installed_catalog() -> Result<Vec<okur_core::speech::InstalledVoic
     let mut bytes = 0usize;
     visit_installed_tokens(|id, token| {
         let name = unsafe { token.GetStringValue(windows::core::PCWSTR::null()) }
-            .map(super::super::owned)
+            .map(super::owned)
             .map_err(|error| stage("read installed SAPI display name", error))?;
         if name.is_empty()
             || name.len() > MAX_TOKEN_BYTES
@@ -243,7 +251,7 @@ mod tests {
         // Independent native readbacks, not the cached TtsEngine getters.
         let token = unsafe { engine.voice.GetVoice() }
             .and_then(|token| unsafe { token.GetId() })
-            .map(super::super::super::owned)
+            .map(super::super::owned)
             .map_err(|_| "native token readback failed")?;
         assert!(token == expected, "exact native token differed");
         let (mut actual_rate, mut actual_volume) = (0, 0);
@@ -270,7 +278,7 @@ mod tests {
         let _mta = crate::com::Mta::enter().map_err(|_| "native MTA unavailable")?;
         let baseline = Sapi5Engine::new_on_initialized_mta().map_err(err)?;
         let default = actual_token(&baseline).map_err(err)?;
-        let catalog = super::super::super::voice_tokens();
+        let catalog = super::super::voice_tokens();
         assert!(!catalog.is_empty());
         let other = catalog
             .iter()
@@ -295,7 +303,7 @@ mod tests {
             .lock()
             .map_err(|_| "audio fixture lock")?;
         let _mta = crate::com::Mta::enter().map_err(|_| "native MTA unavailable")?;
-        let catalog = super::super::super::voice_tokens();
+        let catalog = super::super::voice_tokens();
         assert!(!catalog.is_empty());
         let missing = "AllAloud-private-nonexistent-SAPI-token";
         assert!(!catalog.iter().any(|(id, _, _)| id == missing));
