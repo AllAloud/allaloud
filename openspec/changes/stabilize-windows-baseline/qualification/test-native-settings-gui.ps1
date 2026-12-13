@@ -20,6 +20,7 @@ if ((Get-Item -LiteralPath $GuiFixture).Length -gt 262144) { throw 'Synthetic mo
 $fixture=Get-Content -Raw -LiteralPath $GuiFixture | ConvertFrom-Json
 if ($fixture.show.type -cne 'dialog_show' -or $fixture.pane.type -cne 'dialog_pane' -or $fixture.focus.type -cne 'dialog_focus' -or $fixture.show.dialog.id -ne $fixture.pane.id -or $fixture.show.dialog.id -ne $fixture.focus.id -or $fixture.focus.control -cnotin @('tree','results')) { throw 'Unexpected synthetic settings model' }
 Add-Type -AssemblyName System.Drawing
+if (-not ('AllAloudGui' -as [type])) {
 Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
@@ -86,6 +87,7 @@ public static class AllAloudGui {
  }
 }
 '@
+}
 
 if (!$AuthorizedDiagnostic) { throw 'Explicit exact helper diagnostic slot required' }
 if (![Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) { throw 'Interactive native helper session required' }
