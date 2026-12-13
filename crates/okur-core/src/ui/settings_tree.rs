@@ -1764,7 +1764,7 @@ impl SettingsTree {
             return Outcome::Nothing;
         };
         if self.private_profile_only && self.group_of(spec).is_none() {
-            return Outcome::Nothing;
+            return Outcome::Changed(Vec::new(), msg::settings_value_rejected().to_string());
         }
         let restore = |dialog: &Self| {
             let messages = dialog.pane_control(spec).and_then(|control| {

@@ -90,8 +90,12 @@ impl ScreenReaderEngine {
             return true;
         }
         if before.voice == after.voice {
-            if self.selected_settings_only && before != after {
-                self.unsupported_profile_change();
+            if self.selected_settings_only {
+                if before != after || *scope != Scope::Global || !temporary.is_empty() {
+                    self.unsupported_profile_change();
+                }
+                // Closing an unchanged private draft must not invoke the
+                // ordinary save path, including on an exact-byte restart.
                 return true;
             }
             return false;
@@ -447,6 +451,47 @@ mod tests {
             id: status,
             control: "ok".into()
         }));
+        assert!(engine.selected_settings_tick());
+        Ok(())
+    }
+
+    #[test]
+    fn selected_profile_private_unchanged_ok_does_not_save() -> Result<(), ErrorCode> {
+        use crate::ui::{FromUi, ToUi};
+        let mut engine = ScreenReaderEngine::new(
+            VirtualCursor::new(VirtualBuffer::from_aom(&AomNode::new(0, Role::Document))),
+            Box::new(MockSpeechOutput::new()),
+        );
+        let mut before = Settings::default();
+        before.voice.synthesizer = Synthesizer::Sapi5;
+        engine.set_settings(before.clone());
+        let ui = RecordingUiHost::default();
+        engine.set_ui(Box::new(ui.clone()));
+        let store = RecordingSettingsStore::default();
+        engine.set_settings_store(Box::new(store.clone()));
+        let requests = Arc::new(AtomicUsize::new(0));
+        engine.set_selected_profile_control(Box::new(Control {
+            initial: SelectedProfile::from_voice(&before.voice)?,
+            busy: Arc::new(AtomicBool::new(false)),
+            requests: requests.clone(),
+        }))?;
+        engine.open_selected_settings()?;
+        let id = ui
+            .take()
+            .into_iter()
+            .find_map(|message| match message {
+                ToUi::DialogShow { dialog } => Some(dialog.id),
+                _ => None,
+            })
+            .ok_or(ErrorCode::Fault)?;
+        assert!(engine.selected_settings_ui(&FromUi::DialogShown { id }));
+        assert!(engine.selected_settings_ui(&FromUi::DialogPressed {
+            id,
+            control: "ok".into(),
+        }));
+        assert_eq!(engine.settings, before);
+        assert_eq!(requests.load(Ordering::Relaxed), 0);
+        assert!(store.take().is_empty());
         assert!(engine.selected_settings_tick());
         Ok(())
     }
