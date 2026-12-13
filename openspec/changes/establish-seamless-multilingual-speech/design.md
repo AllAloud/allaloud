@@ -71,3 +71,38 @@ recognition P1; same-speaker multilingual neural quality P2. No broad
 language count, UI translation completeness, mandatory AI or cloud, new
 operating system activation, extension marketplace or braille prerequisite.
 A bounded internal engineering preview can continue before this feature.
+
+## Research candidate 1 — 2026-12-13 (proposed; not approved)
+
+See [research dossier](research/README.md), [shared policy](research/policy.md),
+[implementation seams](research/implementation.md), and
+[qualification matrix](research/qualification.md). The reproducible
+developer-authored synthetic baseline supports a cheap script-first
+candidate for the three target languages, not a general language detector:
+263/263 supported lexical spans, 50/50 internal single-word spans; eight
+unsupported spans misrouted. Independent holdout and actual Unicode
+grapheme segmentation remain necessary. Contextual models are optional
+only after measured benefit and licensing/footprint review.
+
+Use original revision-bound logical ranges and one immutable plan under
+the existing W2 output owner, with bounded language provenance, exact
+voice identities, original ledger reservations and fail-closed cancellation.
+Automatic mode uses compatible explicit run tags and strong script evidence
+over conflicting/coarse metadata; metadata-only trusts eligible metadata;
+off preserves existing behavior. Unknowns, neutral tokens and local
+fallback are explicit policy, not language certainty. Proposed upgrade
+default is Off until D0 approves migration and alpha defaults.
+
+Native feasibility order: (A) test exact in-band SAPI voice/rate markup
+with original stream identity, source marks and actual audio; reject if
+selection, continuity or interruption cannot be established. (B) evaluate
+serial bounded native children within the same existing owner and epoch,
+not a new scheduler, if A fails. The current selected tagged path is
+plain text with one start mark, not qualified for either strategy.
+No changes to global voice configuration per word; no independent
+OneCore worker alongside the owner. Proposed budgets must be measured,
+not assumed. All native/comparative tests remain NOT RUN.
+
+Actual selected-settings save and distinct restart acceptance, D0/W2
+architecture approval, and separately authorized native experiments
+remain prerequisites. Existing preview gates are not modified.

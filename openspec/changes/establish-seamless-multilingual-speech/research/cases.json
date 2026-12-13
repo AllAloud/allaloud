@@ -1,0 +1,1814 @@
+[
+  {
+    "id": "HE01",
+    "kind": "plain",
+    "parts": [
+      [
+        "he",
+        "אני פותח את "
+      ],
+      [
+        "en",
+        "Settings"
+      ],
+      [
+        "he",
+        " עכשיו."
+      ]
+    ]
+  },
+  {
+    "id": "HE02",
+    "kind": "plain",
+    "parts": [
+      [
+        "he",
+        "לחץ על "
+      ],
+      [
+        "en",
+        "Save"
+      ],
+      [
+        "he",
+        " כדי לשמור."
+      ]
+    ]
+  },
+  {
+    "id": "HE03",
+    "kind": "plain",
+    "parts": [
+      [
+        "he",
+        "הקובץ נמצא בתיקיית "
+      ],
+      [
+        "en",
+        "Downloads"
+      ],
+      [
+        "he",
+        " במחשב."
+      ]
+    ]
+  },
+  {
+    "id": "HE04",
+    "kind": "plain",
+    "parts": [
+      [
+        "he",
+        "היום נלמד על "
+      ],
+      [
+        "en",
+        "fork"
+      ],
+      [
+        "he",
+        " בשחמט."
+      ]
+    ]
+  },
+  {
+    "id": "HE05",
+    "kind": "plain",
+    "parts": [
+      [
+        "he",
+        "המילה "
+      ],
+      [
+        "en",
+        "yes"
+      ],
+      [
+        "he",
+        " מופיעה במסך."
+      ]
+    ]
+  },
+  {
+    "id": "HE06",
+    "kind": "plain",
+    "parts": [
+      [
+        "he",
+        "יש לבחור "
+      ],
+      [
+        "en",
+        "OK"
+      ],
+      [
+        "he",
+        " בסוף."
+      ]
+    ]
+  },
+  {
+    "id": "HE07",
+    "kind": "plain",
+    "parts": [
+      [
+        "he",
+        "הוא כתב "
+      ],
+      [
+        "en",
+        "no"
+      ],
+      [
+        "he",
+        " ולא המשיך."
+      ]
+    ]
+  },
+  {
+    "id": "HE08",
+    "kind": "plain",
+    "parts": [
+      [
+        "he",
+        "הכפתור "
+      ],
+      [
+        "en",
+        "Go"
+      ],
+      [
+        "he",
+        " מופעל."
+      ]
+    ]
+  },
+  {
+    "id": "HE09",
+    "kind": "plain",
+    "parts": [
+      [
+        "he",
+        "שָׁלוֹם "
+      ],
+      [
+        "en",
+        "world"
+      ],
+      [
+        "he",
+        " זֶה מִבְחָן."
+      ]
+    ]
+  },
+  {
+    "id": "HE10",
+    "kind": "plain",
+    "parts": [
+      [
+        "he",
+        "התקנתי "
+      ],
+      [
+        "en",
+        "Chrome"
+      ],
+      [
+        "he",
+        " אתמול."
+      ]
+    ]
+  },
+  {
+    "id": "EH01",
+    "kind": "plain",
+    "parts": [
+      [
+        "en",
+        "Please read "
+      ],
+      [
+        "he",
+        "שלום"
+      ],
+      [
+        "en",
+        " aloud."
+      ]
+    ]
+  },
+  {
+    "id": "EH02",
+    "kind": "plain",
+    "parts": [
+      [
+        "en",
+        "The next word is "
+      ],
+      [
+        "he",
+        "תודה"
+      ],
+      [
+        "en",
+        " in the message."
+      ]
+    ]
+  },
+  {
+    "id": "EH03",
+    "kind": "plain",
+    "parts": [
+      [
+        "en",
+        "Press "
+      ],
+      [
+        "he",
+        "שמור"
+      ],
+      [
+        "en",
+        " to finish."
+      ]
+    ]
+  },
+  {
+    "id": "EH04",
+    "kind": "plain",
+    "parts": [
+      [
+        "en",
+        "Translate "
+      ],
+      [
+        "he",
+        "בית"
+      ],
+      [
+        "en",
+        " into English."
+      ]
+    ]
+  },
+  {
+    "id": "EH05",
+    "kind": "plain",
+    "parts": [
+      [
+        "en",
+        "Say "
+      ],
+      [
+        "he",
+        "כן"
+      ],
+      [
+        "en",
+        " when ready."
+      ]
+    ]
+  },
+  {
+    "id": "EH06",
+    "kind": "plain",
+    "parts": [
+      [
+        "en",
+        "Read "
+      ],
+      [
+        "he",
+        "לֹא"
+      ],
+      [
+        "en",
+        " first."
+      ]
+    ]
+  },
+  {
+    "id": "EH07",
+    "kind": "plain",
+    "parts": [
+      [
+        "en",
+        "Open the folder "
+      ],
+      [
+        "he",
+        "מסמכים"
+      ],
+      [
+        "en",
+        " now."
+      ]
+    ]
+  },
+  {
+    "id": "EH08",
+    "kind": "plain",
+    "parts": [
+      [
+        "en",
+        "Write "
+      ],
+      [
+        "he",
+        "א"
+      ],
+      [
+        "en",
+        " as a character."
+      ]
+    ]
+  },
+  {
+    "id": "RE01",
+    "kind": "plain",
+    "parts": [
+      [
+        "ru",
+        "Нажмите "
+      ],
+      [
+        "en",
+        "Enter"
+      ],
+      [
+        "ru",
+        " для продолжения."
+      ]
+    ]
+  },
+  {
+    "id": "RE02",
+    "kind": "plain",
+    "parts": [
+      [
+        "ru",
+        "Откройте меню "
+      ],
+      [
+        "en",
+        "File"
+      ],
+      [
+        "ru",
+        " сейчас."
+      ]
+    ]
+  },
+  {
+    "id": "RE03",
+    "kind": "plain",
+    "parts": [
+      [
+        "ru",
+        "Слово "
+      ],
+      [
+        "en",
+        "yes"
+      ],
+      [
+        "ru",
+        " означает согласие."
+      ]
+    ]
+  },
+  {
+    "id": "RE04",
+    "kind": "plain",
+    "parts": [
+      [
+        "ru",
+        "Выберите "
+      ],
+      [
+        "en",
+        "Cancel"
+      ],
+      [
+        "ru",
+        " в диалоге."
+      ]
+    ]
+  },
+  {
+    "id": "RE05",
+    "kind": "plain",
+    "parts": [
+      [
+        "ru",
+        "Папка "
+      ],
+      [
+        "en",
+        "Music"
+      ],
+      [
+        "ru",
+        " пуста."
+      ]
+    ]
+  },
+  {
+    "id": "RE06",
+    "kind": "plain",
+    "parts": [
+      [
+        "ru",
+        "В тексте есть "
+      ],
+      [
+        "en",
+        "go"
+      ],
+      [
+        "ru",
+        " и точка."
+      ]
+    ]
+  },
+  {
+    "id": "ER01",
+    "kind": "plain",
+    "parts": [
+      [
+        "en",
+        "Please say "
+      ],
+      [
+        "ru",
+        "спасибо"
+      ],
+      [
+        "en",
+        " again."
+      ]
+    ]
+  },
+  {
+    "id": "ER02",
+    "kind": "plain",
+    "parts": [
+      [
+        "en",
+        "Choose "
+      ],
+      [
+        "ru",
+        "да"
+      ],
+      [
+        "en",
+        " in the dialog."
+      ]
+    ]
+  },
+  {
+    "id": "ER03",
+    "kind": "plain",
+    "parts": [
+      [
+        "en",
+        "Read "
+      ],
+      [
+        "ru",
+        "нет"
+      ],
+      [
+        "en",
+        " aloud."
+      ]
+    ]
+  },
+  {
+    "id": "ER04",
+    "kind": "plain",
+    "parts": [
+      [
+        "en",
+        "The Russian word "
+      ],
+      [
+        "ru",
+        "мир"
+      ],
+      [
+        "en",
+        " has two meanings."
+      ]
+    ]
+  },
+  {
+    "id": "ER05",
+    "kind": "plain",
+    "parts": [
+      [
+        "en",
+        "Type "
+      ],
+      [
+        "ru",
+        "ё"
+      ],
+      [
+        "en",
+        " in the box."
+      ]
+    ]
+  },
+  {
+    "id": "ER06",
+    "kind": "plain",
+    "parts": [
+      [
+        "en",
+        "Find "
+      ],
+      [
+        "ru",
+        "документы"
+      ],
+      [
+        "en",
+        " in the list."
+      ]
+    ]
+  },
+  {
+    "id": "HR01",
+    "kind": "plain",
+    "parts": [
+      [
+        "he",
+        "המילה "
+      ],
+      [
+        "ru",
+        "привет"
+      ],
+      [
+        "he",
+        " היא ברכה."
+      ]
+    ]
+  },
+  {
+    "id": "HR02",
+    "kind": "plain",
+    "parts": [
+      [
+        "ru",
+        "Скажите "
+      ],
+      [
+        "he",
+        "שלום"
+      ],
+      [
+        "ru",
+        " громко."
+      ]
+    ]
+  },
+  {
+    "id": "HR03",
+    "kind": "plain",
+    "parts": [
+      [
+        "he",
+        "הוא אמר "
+      ],
+      [
+        "ru",
+        "да"
+      ],
+      [
+        "he",
+        " מיד."
+      ]
+    ]
+  },
+  {
+    "id": "HR04",
+    "kind": "plain",
+    "parts": [
+      [
+        "ru",
+        "Ответьте "
+      ],
+      [
+        "he",
+        "לא"
+      ],
+      [
+        "ru",
+        " сейчас."
+      ]
+    ]
+  },
+  {
+    "id": "TR01",
+    "kind": "plain",
+    "parts": [
+      [
+        "he",
+        "פתח "
+      ],
+      [
+        "en",
+        "File"
+      ],
+      [
+        "he",
+        " ובחר "
+      ],
+      [
+        "ru",
+        "Открыть"
+      ],
+      [
+        "he",
+        " עכשיו."
+      ]
+    ]
+  },
+  {
+    "id": "TR02",
+    "kind": "plain",
+    "parts": [
+      [
+        "ru",
+        "Сначала "
+      ],
+      [
+        "he",
+        "שלום"
+      ],
+      [
+        "ru",
+        " затем "
+      ],
+      [
+        "en",
+        "hello"
+      ],
+      [
+        "ru",
+        " и конец."
+      ]
+    ]
+  },
+  {
+    "id": "TR03",
+    "kind": "plain",
+    "parts": [
+      [
+        "en",
+        "Read "
+      ],
+      [
+        "ru",
+        "мир"
+      ],
+      [
+        "en",
+        " then "
+      ],
+      [
+        "he",
+        "שלום"
+      ],
+      [
+        "en",
+        " please."
+      ]
+    ]
+  },
+  {
+    "id": "TR04",
+    "kind": "plain",
+    "parts": [
+      [
+        "he",
+        "שלום"
+      ],
+      [
+        "en",
+        "hello"
+      ],
+      [
+        "ru",
+        "привет"
+      ]
+    ]
+  },
+  {
+    "id": "TR05",
+    "kind": "plain",
+    "parts": [
+      [
+        "ru",
+        "да"
+      ],
+      [
+        "he",
+        "כן"
+      ],
+      [
+        "en",
+        "yes"
+      ]
+    ]
+  },
+  {
+    "id": "TR06",
+    "kind": "plain",
+    "parts": [
+      [
+        "en",
+        "English "
+      ],
+      [
+        "he",
+        "עברית "
+      ],
+      [
+        "ru",
+        "русский"
+      ]
+    ]
+  },
+  {
+    "id": "TR07",
+    "kind": "plain",
+    "parts": [
+      [
+        "he",
+        "כן "
+      ],
+      [
+        "en",
+        "OK "
+      ],
+      [
+        "ru",
+        "да "
+      ],
+      [
+        "he",
+        "לא "
+      ],
+      [
+        "en",
+        "no "
+      ],
+      [
+        "ru",
+        "нет"
+      ]
+    ]
+  },
+  {
+    "id": "ED01",
+    "kind": "editing",
+    "parts": [
+      [
+        "he",
+        "א"
+      ],
+      [
+        "en",
+        " A"
+      ],
+      [
+        "und",
+        "😀"
+      ],
+      [
+        "en",
+        "é "
+      ],
+      [
+        "he",
+        "בּ"
+      ],
+      [
+        "ru",
+        " ё"
+      ]
+    ]
+  },
+  {
+    "id": "ED02",
+    "kind": "editing",
+    "parts": [
+      [
+        "he",
+        "שָׁלוֹם"
+      ],
+      [
+        "und",
+        " 👩‍💻 "
+      ],
+      [
+        "en",
+        "edit"
+      ],
+      [
+        "he",
+        " כאן"
+      ]
+    ]
+  },
+  {
+    "id": "ED03",
+    "kind": "editing",
+    "parts": [
+      [
+        "en",
+        "A"
+      ],
+      [
+        "und",
+        "😀"
+      ],
+      [
+        "en",
+        "é"
+      ],
+      [
+        "he",
+        " אב"
+      ]
+    ]
+  },
+  {
+    "id": "ED04",
+    "kind": "editing",
+    "parts": [
+      [
+        "he",
+        "בדיקה "
+      ],
+      [
+        "und",
+        "🇮🇱 "
+      ],
+      [
+        "ru",
+        "тест "
+      ],
+      [
+        "en",
+        "check"
+      ]
+    ]
+  },
+  {
+    "id": "ED05",
+    "kind": "editing",
+    "parts": [
+      [
+        "he",
+        "מילה "
+      ],
+      [
+        "und",
+        "⁧"
+      ],
+      [
+        "en",
+        "word"
+      ],
+      [
+        "und",
+        "⁩ "
+      ],
+      [
+        "ru",
+        "слово"
+      ]
+    ]
+  },
+  {
+    "id": "ED06",
+    "kind": "editing",
+    "parts": [
+      [
+        "he",
+        "לפני\n"
+      ],
+      [
+        "en",
+        "line two\n"
+      ],
+      [
+        "ru",
+        "третья строка"
+      ]
+    ]
+  },
+  {
+    "id": "ED07",
+    "kind": "editing",
+    "parts": [
+      [
+        "he",
+        "בּ"
+      ],
+      [
+        "en",
+        "ä"
+      ],
+      [
+        "ru",
+        "й"
+      ]
+    ]
+  },
+  {
+    "id": "ED08",
+    "kind": "editing",
+    "parts": [
+      [
+        "he",
+        "א"
+      ],
+      [
+        "und",
+        "✈️"
+      ],
+      [
+        "en",
+        "B"
+      ],
+      [
+        "und",
+        "👨‍👩‍👧‍👦"
+      ],
+      [
+        "ru",
+        "Я"
+      ]
+    ]
+  },
+  {
+    "id": "ED09",
+    "kind": "editing",
+    "parts": [
+      [
+        "en",
+        "One\r\n"
+      ],
+      [
+        "he",
+        "שתיים\r\n"
+      ],
+      [
+        "ru",
+        "три"
+      ]
+    ]
+  },
+  {
+    "id": "UI01",
+    "kind": "browser",
+    "parts": [
+      [
+        "he",
+        "כותרת: "
+      ],
+      [
+        "en",
+        "Accessibility"
+      ],
+      [
+        "he",
+        " — קישור."
+      ]
+    ]
+  },
+  {
+    "id": "UI02",
+    "kind": "browser",
+    "parts": [
+      [
+        "ru",
+        "Ссылка "
+      ],
+      [
+        "en",
+        "Privacy policy"
+      ],
+      [
+        "ru",
+        " открыта."
+      ]
+    ]
+  },
+  {
+    "id": "UI03",
+    "kind": "browser",
+    "parts": [
+      [
+        "en",
+        "Heading: "
+      ],
+      [
+        "he",
+        "חדשות היום"
+      ],
+      [
+        "en",
+        " level two."
+      ]
+    ]
+  },
+  {
+    "id": "UI04",
+    "kind": "email",
+    "parts": [
+      [
+        "he",
+        "שלום, יש פגישה ב־"
+      ],
+      [
+        "en",
+        "Zoom"
+      ],
+      [
+        "he",
+        " מחר. תודה."
+      ]
+    ]
+  },
+  {
+    "id": "UI05",
+    "kind": "email",
+    "parts": [
+      [
+        "ru",
+        "Тема: "
+      ],
+      [
+        "en",
+        "Meeting"
+      ],
+      [
+        "ru",
+        " перенесена на завтра."
+      ]
+    ]
+  },
+  {
+    "id": "UI06",
+    "kind": "email",
+    "parts": [
+      [
+        "en",
+        "Subject: "
+      ],
+      [
+        "he",
+        "עדכון"
+      ],
+      [
+        "en",
+        ". Please review "
+      ],
+      [
+        "ru",
+        "отчёт"
+      ],
+      [
+        "en",
+        " today."
+      ]
+    ]
+  },
+  {
+    "id": "UI07",
+    "kind": "file",
+    "parts": [
+      [
+        "he",
+        "שם הקובץ "
+      ],
+      [
+        "en",
+        "notes.txt"
+      ],
+      [
+        "he",
+        " בתיקייה."
+      ]
+    ]
+  },
+  {
+    "id": "UI08",
+    "kind": "document",
+    "parts": [
+      [
+        "ru",
+        "Раздел первый.\n"
+      ],
+      [
+        "he",
+        "פרק שני.\n"
+      ],
+      [
+        "en",
+        "Third section."
+      ]
+    ]
+  },
+  {
+    "id": "UI09",
+    "kind": "document",
+    "parts": [
+      [
+        "he",
+        "הערה: "
+      ],
+      [
+        "ru",
+        "важно"
+      ],
+      [
+        "he",
+        " — "
+      ],
+      [
+        "en",
+        "read now"
+      ],
+      [
+        "he",
+        " בבקשה."
+      ]
+    ]
+  },
+  {
+    "id": "UI10",
+    "kind": "blindbase",
+    "parts": [
+      [
+        "he",
+        "המהלך "
+      ],
+      [
+        "en",
+        "Nf3"
+      ],
+      [
+        "he",
+        " חוקי."
+      ]
+    ]
+  },
+  {
+    "id": "MD01",
+    "kind": "inherited-en",
+    "parts": [
+      [
+        "he",
+        "שלום "
+      ],
+      [
+        "en",
+        "world "
+      ],
+      [
+        "ru",
+        "мир"
+      ]
+    ]
+  },
+  {
+    "id": "MD02",
+    "kind": "inherited-he",
+    "parts": [
+      [
+        "en",
+        "Open "
+      ],
+      [
+        "he",
+        "קובץ "
+      ],
+      [
+        "ru",
+        "файл"
+      ]
+    ]
+  },
+  {
+    "id": "MD03",
+    "kind": "inherited-ru",
+    "parts": [
+      [
+        "ru",
+        "Открыть "
+      ],
+      [
+        "he",
+        "קובץ "
+      ],
+      [
+        "en",
+        "file"
+      ]
+    ]
+  },
+  {
+    "id": "MD04",
+    "kind": "exact-en",
+    "parts": [
+      [
+        "en",
+        "hello"
+      ]
+    ]
+  },
+  {
+    "id": "MD05",
+    "kind": "exact-he",
+    "parts": [
+      [
+        "he",
+        "שלום"
+      ]
+    ]
+  },
+  {
+    "id": "MD06",
+    "kind": "exact-ru",
+    "parts": [
+      [
+        "ru",
+        "привет"
+      ]
+    ]
+  },
+  {
+    "id": "MD07",
+    "kind": "conflict-en",
+    "parts": [
+      [
+        "he",
+        "תודה"
+      ]
+    ]
+  },
+  {
+    "id": "MD08",
+    "kind": "conflict-he",
+    "parts": [
+      [
+        "ru",
+        "спасибо"
+      ]
+    ]
+  },
+  {
+    "id": "MD09",
+    "kind": "unsupported-fr",
+    "parts": [
+      [
+        "fr",
+        "bonjour"
+      ]
+    ]
+  },
+  {
+    "id": "MD10",
+    "kind": "unsupported-uk",
+    "parts": [
+      [
+        "uk",
+        "їжак"
+      ]
+    ]
+  },
+  {
+    "id": "MD11",
+    "kind": "manual-en",
+    "parts": [
+      [
+        "he",
+        "שלום "
+      ],
+      [
+        "ru",
+        "мир"
+      ]
+    ]
+  },
+  {
+    "id": "MD12",
+    "kind": "exact-fr",
+    "parts": [
+      [
+        "fr",
+        "merci"
+      ]
+    ]
+  },
+  {
+    "id": "AM01",
+    "kind": "ambiguous",
+    "parts": [
+      [
+        "he",
+        "פתח את "
+      ],
+      [
+        "en/und",
+        "AI"
+      ],
+      [
+        "he",
+        " עכשיו."
+      ]
+    ]
+  },
+  {
+    "id": "AM02",
+    "kind": "ambiguous",
+    "parts": [
+      [
+        "ru",
+        "Это "
+      ],
+      [
+        "en/und",
+        "IT"
+      ],
+      [
+        "ru",
+        " отдел."
+      ]
+    ]
+  },
+  {
+    "id": "AM03",
+    "kind": "ambiguous",
+    "parts": [
+      [
+        "he",
+        "השם "
+      ],
+      [
+        "en/und",
+        "Dan"
+      ],
+      [
+        "he",
+        " מופיע."
+      ]
+    ]
+  },
+  {
+    "id": "AM04",
+    "kind": "ambiguous",
+    "parts": [
+      [
+        "en",
+        "Meet "
+      ],
+      [
+        "ru/und",
+        "Анна"
+      ],
+      [
+        "en",
+        " tomorrow."
+      ]
+    ]
+  },
+  {
+    "id": "AM05",
+    "kind": "ambiguous",
+    "parts": [
+      [
+        "he",
+        "הוא כתב "
+      ],
+      [
+        "en/und",
+        "shalom"
+      ],
+      [
+        "he",
+        " באנגלית."
+      ]
+    ]
+  },
+  {
+    "id": "AM06",
+    "kind": "unsupported",
+    "parts": [
+      [
+        "he",
+        "קרא "
+      ],
+      [
+        "fr",
+        "merci"
+      ],
+      [
+        "he",
+        " בבקשה."
+      ]
+    ]
+  },
+  {
+    "id": "AM07",
+    "kind": "unsupported",
+    "parts": [
+      [
+        "ru",
+        "Слово "
+      ],
+      [
+        "uk",
+        "їжак"
+      ],
+      [
+        "ru",
+        " украинское."
+      ]
+    ]
+  },
+  {
+    "id": "AM08",
+    "kind": "unsupported",
+    "parts": [
+      [
+        "he",
+        "כתוב "
+      ],
+      [
+        "ar",
+        "مرحبا"
+      ],
+      [
+        "he",
+        " כאן."
+      ]
+    ]
+  },
+  {
+    "id": "AM09",
+    "kind": "unsupported",
+    "parts": [
+      [
+        "en",
+        "Read "
+      ],
+      [
+        "ja",
+        "日本語"
+      ],
+      [
+        "en",
+        " next."
+      ]
+    ]
+  },
+  {
+    "id": "AM10",
+    "kind": "unsupported",
+    "parts": [
+      [
+        "ru",
+        "Это "
+      ],
+      [
+        "bg",
+        "благодаря"
+      ],
+      [
+        "ru",
+        " по-болгарски."
+      ]
+    ]
+  },
+  {
+    "id": "PN01",
+    "kind": "numbers",
+    "parts": [
+      [
+        "he",
+        "הפגישה ב־"
+      ],
+      [
+        "und",
+        "12:30"
+      ],
+      [
+        "he",
+        " היום."
+      ]
+    ]
+  },
+  {
+    "id": "PN02",
+    "kind": "numbers",
+    "parts": [
+      [
+        "en",
+        "Total "
+      ],
+      [
+        "und",
+        "₪42.50"
+      ],
+      [
+        "he",
+        " כולל מע״מ."
+      ]
+    ]
+  },
+  {
+    "id": "PN03",
+    "kind": "numbers",
+    "parts": [
+      [
+        "ru",
+        "Дата "
+      ],
+      [
+        "und",
+        "13/12/2026"
+      ],
+      [
+        "ru",
+        " записана."
+      ]
+    ]
+  },
+  {
+    "id": "PN04",
+    "kind": "code",
+    "parts": [
+      [
+        "he",
+        "הפקודה "
+      ],
+      [
+        "und",
+        "git status --short"
+      ],
+      [
+        "he",
+        " מוכנה."
+      ]
+    ]
+  },
+  {
+    "id": "PN05",
+    "kind": "url",
+    "parts": [
+      [
+        "ru",
+        "Адрес "
+      ],
+      [
+        "und",
+        "https://example.invalid/a?q=1"
+      ],
+      [
+        "ru",
+        " указан."
+      ]
+    ]
+  },
+  {
+    "id": "PN06",
+    "kind": "code",
+    "parts": [
+      [
+        "en",
+        "The literal "
+      ],
+      [
+        "und",
+        "<voice>&\"x\"</voice>"
+      ],
+      [
+        "en",
+        " must be read as text."
+      ]
+    ]
+  },
+  {
+    "id": "PN07",
+    "kind": "numbers",
+    "parts": [
+      [
+        "und",
+        "12345 😀 !?"
+      ]
+    ]
+  },
+  {
+    "id": "PN08",
+    "kind": "code",
+    "parts": [
+      [
+        "he",
+        "הקלד "
+      ],
+      [
+        "und",
+        "foo_bar(42)"
+      ],
+      [
+        "he",
+        " כאן."
+      ]
+    ]
+  },
+  {
+    "id": "PN09",
+    "kind": "punctuation",
+    "parts": [
+      [
+        "he",
+        "שלום ("
+      ],
+      [
+        "en",
+        "hello"
+      ],
+      [
+        "he",
+        ") — "
+      ],
+      [
+        "ru",
+        "привет"
+      ],
+      [
+        "und",
+        "!"
+      ]
+    ]
+  },
+  {
+    "id": "PN10",
+    "kind": "punctuation",
+    "parts": [
+      [
+        "und",
+        "… "
+      ],
+      [
+        "en",
+        "Hello"
+      ],
+      [
+        "und",
+        " — "
+      ],
+      [
+        "he",
+        "שלום"
+      ],
+      [
+        "und",
+        " ?"
+      ]
+    ]
+  },
+  {
+    "id": "PN11",
+    "kind": "ambiguous",
+    "parts": [
+      [
+        "en",
+        "Say "
+      ],
+      [
+        "en/und",
+        "OK"
+      ],
+      [
+        "en",
+        " or "
+      ],
+      [
+        "he",
+        "בסדר"
+      ],
+      [
+        "en",
+        " now."
+      ]
+    ]
+  },
+  {
+    "id": "PN12",
+    "kind": "ambiguous",
+    "parts": [
+      [
+        "en",
+        "Letter "
+      ],
+      [
+        "en/und",
+        "A"
+      ],
+      [
+        "en",
+        " then "
+      ],
+      [
+        "ru/und",
+        "А"
+      ],
+      [
+        "en",
+        " then "
+      ],
+      [
+        "he",
+        "א"
+      ],
+      [
+        "en",
+        "."
+      ]
+    ]
+  },
+  {
+    "id": "PN13",
+    "kind": "unsupported",
+    "parts": [
+      [
+        "he",
+        "המילה "
+      ],
+      [
+        "yi",
+        "ייִדיש"
+      ],
+      [
+        "he",
+        " ביידיש."
+      ]
+    ]
+  },
+  {
+    "id": "PN14",
+    "kind": "unsupported",
+    "parts": [
+      [
+        "en",
+        "French "
+      ],
+      [
+        "fr",
+        "chat"
+      ],
+      [
+        "en",
+        " means cat."
+      ]
+    ]
+  },
+  {
+    "id": "PN15",
+    "kind": "ambiguous",
+    "parts": [
+      [
+        "en",
+        "Read "
+      ],
+      [
+        "ru/und",
+        "США"
+      ],
+      [
+        "en",
+        " without expanding incorrectly."
+      ]
+    ]
+  },
+  {
+    "id": "PR01",
+    "kind": "protected",
+    "parts": [
+      [
+        "und",
+        "SYNTHETIC_SECRET_CANARY_19_שלום_мир"
+      ]
+    ]
+  }
+]

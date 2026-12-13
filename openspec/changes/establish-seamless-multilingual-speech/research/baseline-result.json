@@ -1,0 +1,85 @@
+{
+  "python": "3.13.5",
+  "unicode": "15.1.0",
+  "cases": 98,
+  "processed": 97,
+  "totals": {
+    "supported/he": {
+      "letters": 478,
+      "correct": 478,
+      "spans": 97,
+      "exact": 97
+    },
+    "supported/en": {
+      "letters": 615,
+      "correct": 615,
+      "spans": 101,
+      "exact": 101
+    },
+    "supported/ru": {
+      "letters": 392,
+      "correct": 392,
+      "spans": 65,
+      "exact": 65
+    },
+    "unsupported/fr": {
+      "letters": 21,
+      "correct": 0,
+      "spans": 4,
+      "exact": 0
+    },
+    "unsupported/uk": {
+      "letters": 8,
+      "correct": 0,
+      "spans": 2,
+      "exact": 0
+    },
+    "ambiguous/en": {
+      "letters": 16,
+      "correct": 16,
+      "spans": 6,
+      "exact": 6
+    },
+    "ambiguous/ru": {
+      "letters": 8,
+      "correct": 8,
+      "spans": 3,
+      "exact": 3
+    },
+    "unsupported/ar": {
+      "letters": 5,
+      "correct": 0,
+      "spans": 1,
+      "exact": 0
+    },
+    "unsupported/ja": {
+      "letters": 3,
+      "correct": 0,
+      "spans": 1,
+      "exact": 0
+    },
+    "unsupported/bg": {
+      "letters": 9,
+      "correct": 0,
+      "spans": 1,
+      "exact": 0
+    },
+    "unsupported/yi": {
+      "letters": 6,
+      "correct": 0,
+      "spans": 1,
+      "exact": 0
+    }
+  },
+  "single_foreign_internal_span": {
+    "total": 50,
+    "exact": 50
+  },
+  "timing_ns": {
+    "samples": 9700,
+    "p50": 12900,
+    "p95": 24571,
+    "p99": 29790
+  },
+  "limitations": "warm Python classification only; includes interpreter; excludes mapping, policy, formatting, I/O, synthesis; not a release benchmark"
+}

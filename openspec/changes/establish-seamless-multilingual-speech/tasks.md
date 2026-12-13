@@ -21,3 +21,12 @@
 ## 4. Follow-ups (not initial gate)
 - [ ] 4.1 Contextual pronunciation/same-script recognition and optional neural provider proposals based on observed gaps.
 - [ ] 4.2 Later Mac/Linux native adapter qualification independent of Windows; no inferred support.
+
+## 1A. Research candidate 1 evidence and outstanding review (2026-12-13)
+- [x] Inventory read-only source seams at verified integration snapshots; document gaps and integration candidates.
+- [x] Record primary comparator/provider/library documentation and license uncertainties.
+- [x] Publish original synthetic corpus, exact scalar/UTF-8/UTF-16 coordinates, reproducible script baseline and explicit negative results.
+- [x] Draft shared policy, provisional performance gates, ML-01..11 matrix, risk register and phased W2/W1 handoff.
+- [ ] Obtain independent review and independently authored holdout, verify grapheme-aware recognition and test any justified contextual candidate; settle license/size evidence before dependency choice.
+- [ ] Obtain separate authorization for matched comparator/native voice inventory and acoustic experiments; settle exact SAPI markup vs serialized child route and empirically calibrate budgets.
+- [ ] D0/W2 review candidate, resolve policy and configuration decisions, accept actual selected-settings persistence/restart; only then release gated implementation.
