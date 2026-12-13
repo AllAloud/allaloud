@@ -74,3 +74,17 @@ installation, elevation, configuration changes or incumbent interference.
 No activation, main merge or public release without founder approval.
 The coordinator has issued work directions; no claim of terminating
 or launching separate agent sessions.
+
+
+## Dedicated multilingual research lane (2026-12-13)
+W0-ML-RESEARCH: one bounded design/evidence agent, reporting to D0 and
+coordinating with W2/W1-WINDOWS. Work only on aiserver in
+allaloud-multilingual-speech, branch openspec/establish-seamless-multilingual-speech.
+Own new change docs, synthetic language fixtures and isolated research
+prototypes; no edits to active Windows/shared runtime or their CI.
+Read-only exact source inspection allowed. Heavy experiments hosted
+after review; no Mac/VM access without new explicit owner permission.
+W2 retains shared implementation ownership and W1-WINDOWS native adapter
+ownership; D0 assigns implementation after accepted persistence and design.
+W5 independent acceptance responsibility is retained by D0's current
+allocation, not a new parallel native owner. No release or source merge.

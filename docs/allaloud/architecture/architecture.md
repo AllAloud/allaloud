@@ -47,3 +47,14 @@ ADR-10 Public evidence separate from private strategy. No raw password/keys or p
 ADR-11 Incremental virtual documents: retain buffer/index; immutable snapshots bounded by bytes/nodes and page continuation; invalidate on root changes, apply deltas only to matching revision, retain cursor anchor if still present else announce boundary and resync. No speculative full rebuild on each background event.
 
 ADR-12 Performance gates are hypotheses until measured. Optimize provider round trips and allocation hotspots based on traces, not Rust marketing. Native keyboard budgets independent of speech audible onset.
+
+
+### Multilingual speech decision (2026-12-13)
+Extend layer 11 with bounded revision-bound language spans, local
+recognition and immutable per-utterance language-to-voice preferences.
+Layer 12 remains the original tagged output owner; no new scheduler,
+global voice change per word, or silent remote provider. Preserve layer 10
+source offsets and logical RTL, layer 15 transactional settings and layer
+16 independent stop. VoiceOver-quality switching is the measured target,
+not an accepted capability. See establish-seamless-multilingual-speech.
+D0/W2 must approve the exact shared interface before native adaptation.

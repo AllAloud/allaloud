@@ -58,3 +58,15 @@ startup and cancellation. Keep the dependable local provider available
 at all times, with a bounded worker and no network calls in the keyboard
 hook. A new engine must earn acceptance for navigation; quality alone
 is insufficient. Consider separate reading and navigation profiles.
+
+
+## Founder-approved multilingual priority (2026-12-13)
+The first Israeli closed alpha must support offline English, Hebrew and
+Russian within one sentence, including unmarked single foreign words,
+per-language voice/rate and safe interruption. VoiceOver is the empirical
+quality reference, not a claim of current equivalence. See
+[change proposal](../../openspec/changes/establish-seamless-multilingual-speech/proposal.md)
+and its design/acceptance. Research native installed voices first; exact
+availability and provider support are unverified. Optional neural providers
+remain separate; recognition and rendering must not depend on cloud or
+subscription. Do not use the global profile-switch path for each word.

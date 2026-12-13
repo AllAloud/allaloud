@@ -15,3 +15,11 @@ Canonical active set retains six existing base changes (identity, BlindBase, lab
 | define-macos-native-qualification | qualify-cross-platform-native-acceptance, establish-windows-validation-lab |
 
 B2: retain all ten change IDs, refine their contract references and add executable scenarios rather than create duplicate semantic modules. Existing extension architecture is the interface/declarative foundation; evolve-extension-trust-and-lifecycle owns trust/lifecycle and not duplicate core schema. Existing Windows stabilization and lab keep their own runtime and fixture requirements; new cross-platform native acceptance specifies only additional evidence/qualification. Natural voices source branch remains existing implementation owner. Identity and foundation setup remain separate. Baseline proposal tasks not treated as completed merely because another branch has code; imported voice tasks reset unchecked in this spec-only branch; evidence remains in implementation history. No GPL reuse change imported or restricted research accessed.
+
+
+Founder follow-on (2026-12-13): establish-seamless-multilingual-speech
+adds a distinct observable multilingual acceptance capability, extending
+the existing AA-SPK-04 and locale/text requirements rather than replacing
+their historical source crosswalk. The original 129 canonical entries,
+331 source rows and all historical checked tasks remain unchanged.
+New ML acceptance IDs are independent founder requirements.

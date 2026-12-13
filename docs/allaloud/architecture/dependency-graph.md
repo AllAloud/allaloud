@@ -33,6 +33,16 @@ flowchart TD
   W5_QUALIFY_LINUX["W5-QUALIFY-LINUX Linux release evidence"]
   W5_QUALIFY_BRL["W5-QUALIFY-BRL Braille-first qualification"]
   W0_MAC_PILOT["W0-MAC-PILOT existing native pilot evidence, no port edits"]
+  W0_ML_RESEARCH["W0-ML-RESEARCH isolated design and evidence"]
+  W2_ML_WIN["W2-ML-WIN shared and Windows implementation"]
+  W5_ML_WIN["W5-ML-WIN Israeli closed alpha acceptance"]
+  W0_INTEGRATION --> W0_ML_RESEARCH
+  W0_ML_RESEARCH --> W2_ML_WIN
+  W2_OUTPUT --> W2_ML_WIN
+  W2_VOICE --> W2_ML_WIN
+  W2_CONFIG --> W2_ML_WIN
+  W2_ML_WIN --> W5_ML_WIN
+  W5_QUALIFY_WIN --> W5_ML_WIN
   W0_INTEGRATION --> W0_IDENTITY
   W0_INTEGRATION --> W0_CONTRACT
   W0_INTEGRATION --> W0_LAB
@@ -99,8 +109,21 @@ flowchart TD
   W0_INTEGRATION --> W0_MAC_PILOT
 ```
 
-Topological order: W0-INTEGRATION, W0-IDENTITY, W0-CONTRACT, W0-LAB, W0-BRL-DESIGN, W1-ARBITRATION, W1-COMMAND, W1-WINDOWS, W1-MAC, W1-LINUX, W2-OUTPUT, W2-VOICE, W2-CONFIG, W3-TEXT, W3-WEB, W1-HOST, W3-BB, W4-BRL, W3-APP-FIXTURES, W3-APP-WIN, W4-EXT-BASE, W4-EXT-TRUST, W3-APP-MAC, W3-APP-LINUX, W5-QUALIFY-WIN, W5-QUALIFY-MAC, W5-QUALIFY-LINUX, W5-QUALIFY-BRL, W0-MAC-PILOT.
+Topological order: W0-INTEGRATION, W0-IDENTITY, W0-CONTRACT, W0-LAB, W0-BRL-DESIGN, W1-ARBITRATION, W1-COMMAND, W1-WINDOWS, W1-MAC, W1-LINUX, W2-OUTPUT, W2-VOICE, W2-CONFIG, W3-TEXT, W3-WEB, W1-HOST, W3-BB, W4-BRL, W3-APP-FIXTURES, W3-APP-WIN, W4-EXT-BASE, W4-EXT-TRUST, W3-APP-MAC, W3-APP-LINUX, W5-QUALIFY-WIN, W5-QUALIFY-MAC, W5-QUALIFY-LINUX, W5-QUALIFY-BRL, W0-MAC-PILOT, W0-ML-RESEARCH, W2-ML-WIN, W5-ML-WIN.
 
 See work-packages.csv for exclusive paths and gates. Shared runtime owner serializes W1-ARBITRATION and W1-COMMAND; native owners cannot alter shared ports. Lab and native fixture edits coordinated. Heavy builds remote, one local heavy job at a time, stop below 5GiB free.
 
 Developer Preview subset: see developer-preview.md and developer-preview-acceptance.csv. The technical dependency graph is unchanged. Active staffing is consolidated per developer-preview-delivery-team.md and the active delivery owner columns in work-packages.csv: W2 serializes shared product integration, W1-WINDOWS owns Windows, W1-MAC owns Mac/Linux, W5 owns independent lab/application qualification. Existing full product gates remain normative.
+
+
+Multilingual follow-on adds only the three indicated nodes. W0-ML-RESEARCH
+can start now from W0-INTEGRATION. W2-ML-WIN additionally requires actual
+accepted settings persistence/restart and D0/W2 design approval.
+W5-ML-WIN gates the Israeli closed alpha, not the internal Developer
+Preview or other platform qualification. No cross-platform dependency added.
+
+Reconciliation note: the f33a6319 baseline already contained the three
+W1-HOST -> W5-QUALIFY-{WIN,MAC,LINUX} edges in this normative graph but
+omitted them in work-packages.csv. This documentation change restores the
+missing CSV dependencies, preserving the existing graph and gate intent.
+No native cross-platform dependency or release acceptance is added.

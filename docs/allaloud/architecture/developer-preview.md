@@ -82,3 +82,17 @@ Historical standalone lanes hand off and pause; all technical gates remain.
 Compatible isolated work may begin without repeat approval. Breaking shared
 changes, production adoption and activation require exact approval.
 No public release, main merge or production activation without founder approval.
+
+
+## Subsequent Israeli closed-alpha gate (founder decision 2026-12-13)
+This narrow engineering Developer Preview contract remains unchanged.
+Before inviting the Israeli multilingual closed-alpha cohort, D0 must
+additionally accept ML-01..09 in
+[establish-seamless-multilingual-speech](../../../openspec/changes/establish-seamless-multilingual-speech/acceptance.md).
+The new gate requires actual offline speech and independently observed
+Hebrew/English/Russian mixed-language tasks and recovery per offered
+Windows architecture. Research may proceed now; implementation follows
+accepted selected settings persistence/restart. Do not infer native or
+user acceptance from portable tests, or defer existing safety gates.
+The founder's later instruction prohibits development on the Mac and
+requires separately explicit permission before any new Mac/VM access.

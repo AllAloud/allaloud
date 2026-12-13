@@ -36,3 +36,15 @@ correlation solution, the distinct preparation and acknowledgement latency
 targets, and W4 interface/worker limits. Speech-first release readiness remains
 independent of Braille. W4 launch requires accepted shared command, text and
 output dependencies, not merely completion of this document.
+
+
+## Founder-approved multilingual closed-alpha gate — 2026-12-13
+English/Hebrew/Russian seamless automatic speech, including mixed and
+unmarked single words, RTL and ordinary navigation, per-language voices
+and rates, offline continuity and interruption/recovery, are P0 for the
+first Israeli closed alpha. VoiceOver is the behavioral quality target;
+JAWS remains the primary command/navigation reference. Research begins
+now; production integration follows accepted settings persistence and
+D0/W2 design approval. Internal engineering preview scope is unchanged.
+No native parity or release claim before independent ML-01..09 plus
+existing applicable safety/app/packaging acceptance.
