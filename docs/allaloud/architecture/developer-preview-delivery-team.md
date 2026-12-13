@@ -10,7 +10,7 @@ https://github.com/AllAloud/allaloud/issues/6#issuecomment-7658939228
 | W1-WINDOWS | End-to-end Windows implementation, packaging, fixtures, operational qualification and sole founder contact | Supervised private settings save and distinct restart; interruption and recovery; ordinary supported workflows |
 | W2 | Shared runtime, semantics, configuration and output | On-call for demonstrated integration defects; ordinary startup settings persistence; multilingual design after prerequisites |
 | W1-MAC | macOS and Linux native delivery | Park blocked work until normal platform authorization; preserve unique source; separate native gates |
-| W0-ML-RESEARCH | Bounded offline multilingual research | Independent holdout, policy and native feasibility plan; no runtime edits |
+| W0-ML-RESEARCH (parked) | Completed offline research handoff | Accepted research supplement 103997bd; no active worktree or new assignment |
 
 W5 is retired as an operational lane; W1-WINDOWS absorbs Windows testing,
 fixtures and evidence collection. D0 retains independent acceptance; platform
@@ -21,8 +21,9 @@ evidence internally but must not refer the founder to another Windows chat.
 ## Execution order
 
 1. Current Windows candidate 01bd15d6874bef79e4939e18429925210cb7952b:
-   targeted 48 tests passed; native qualification 49109101864 pending at
-   review. Keep prior successful document completion and modal open/close
+   targeted 48 tests passed; native 49109101864 audit/x64 passed, ARM64
+   mandatory foreground refused. Separate staged guest test later timed
+   out without user-visible modal or applied/save proof. Keep prior successful document completion and modal open/close
    separate from failed interruption and timed-out settings edit attempts.
 2. Qualify isolated settings-only application, exact saved bytes, distinct
    same-source native restart and unchanged close. Bounded human modal
@@ -32,7 +33,7 @@ evidence internally but must not refer the founder to another Windows chat.
    persistence, focus, text, browser, application and BlindBase tasks.
    Keep stock equal-text notification limitation visible. No full beta
    from synthetic-only or private settings evidence.
-4. Multilingual research continues independently. Shared implementation
+4. Multilingual research handoff complete; W2/W1 own remaining design and native feasibility. Shared implementation
    requires accepted settings persistence/restart and D0/W2 approved
    interface and evidence thresholds. ML-01..09 gate the closed alpha,
    not the current engineering preview. No new platform access or
