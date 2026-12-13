@@ -16,3 +16,7 @@
 - [ ] Implement only assigned scope using contract-implementation.md; preserve legacy adapters and corpus.
 - [ ] Run every applicable concrete case and distinct source obligation in acceptance.md; record exact result per provider.
 - [ ] Verify rollback, performance and privacy gates; no unsupported feature counts as pass.
+
+
+## Portable startup preference follow-up
+- [ ] Qualify saved/fresh/safe startup policy on exact native x64 and ARM64, including actual saved file, restart, scoped overrides and missing voice; preserve existing independent recovery and provisioning consent gates.

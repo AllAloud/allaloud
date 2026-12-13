@@ -147,7 +147,7 @@ enum Commands {
         await_supervisor: bool,
     },
     #[cfg(windows)]
-    /// Portable beta: prefer a qualified installed natural voice.
+    /// Portable beta: restore saved preferences, prefer local natural speech on first use.
     BetaStart {
         #[arg(long)]
         settings: String,
@@ -319,6 +319,7 @@ pub async fn main() -> i32 {
                     typing_echo,
                     set,
                 },
+                portable_startup: None,
                 fixture,
                 speech_log,
                 settings: settings_folder,
@@ -335,37 +336,36 @@ pub async fn main() -> i32 {
             debug_log: _,
             speech_log,
         }) => {
-            let voice = if safe {
-                None
-            } else {
-                bounded_natural_probe().or_else(|| {
+            use crate::run::{portable_profile_is_new, PortableStartup};
+            let policy = if safe {
+                println!("Safe start: standard Windows speech for this session.");
+                PortableStartup::Safe
+            } else if portable_profile_is_new(std::path::Path::new(&settings)) {
+                let voice = bounded_natural_probe().or_else(|| {
                     if auto_setup_natural(false, false) {
                         bounded_natural_probe()
                     } else {
                         None
                     }
-                })
-            };
-            let (engine, voice) = match voice {
-                Some((id, name)) => {
-                    println!("Experimental natural voice: {name}");
-                    ("sapi5", Some(id))
-                }
-                None => {
-                    if !safe {
-                        println!("No qualified local natural voice; using Windows speech. See SETUP-NATURAL-VOICES.cmd.");
+                });
+                let voice = match voice {
+                    Some((id, name)) => {
+                        println!("Experimental natural voice: {name}");
+                        Some(id)
                     }
-                    ("onecore", None)
-                }
+                    None => {
+                        println!("No qualified local natural voice; using Windows speech. See SETUP-NATURAL-VOICES.cmd.");
+                        None
+                    }
+                };
+                PortableStartup::Fresh { voice }
+            } else {
+                println!("Restoring saved AllAloud preferences.");
+                PortableStartup::Saved
             };
             crate::run::run(crate::run::RunConfig {
-                options: crate::run::RunOptions {
-                    engine: Some(engine.into()),
-                    voice,
-                    reset_voice_identity: true,
-                    keyboard_layout: Some("laptop".into()),
-                    ..Default::default()
-                },
+                options: crate::run::RunOptions::default(),
+                portable_startup: Some(policy),
                 fixture: None,
                 speech_log,
                 settings: Some(settings),

@@ -137,3 +137,18 @@ administrator approval or Store interaction; do not circumvent those.
 
 ## Canonical implementation boundaries
 The normative detailed interface, budget and migration decisions are in docs/allaloud/architecture/contract-implementation.md, contracts.md, safety-performance.md, work-packages.csv and qualification-protocol.md. Follow the concrete acceptance.md for this change; do not redefine shared ports or duplicate existing runtime implementation.
+
+
+## Portable preference correction — review candidate
+Initial natural-first selection applies to an absent settings directory
+only. Existing directories (even empty, unreadable or recovered) retain
+their loaded configuration; recheck after desktop instance acquisition.
+Initial defaults seed the editable in-memory global layer rather than a
+session override. Ordinary explicit save uses the existing transactional
+store; launching alone does not create or rewrite settings. Explicit safe
+mode requests OneCore/default voice and full speech using temporary
+session overrides, including scoped voice IDs; saved preferences and
+separate launcher folders remain intact. Actual native voice readback,
+provider recovery and safe-mode audio remain separately unqualified.
+No change to the previously approved pinned provisioning implementation,
+ordinary runtime activation gates or independent stop.

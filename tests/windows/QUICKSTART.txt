@@ -7,17 +7,22 @@ This is an unsigned, non-UIAccess evaluation build, not a production installer.
 It cannot read privileged/UAC/secure desktop surfaces. Do not rely on it as your
 only screen reader. Keep your usual screen reader available and know how to stop it.
 
-1. Run START-ALLALOUD.cmd (laptop layout; CapsLock or Insert is the reader key).
-   This experimental beta prefers an installed local Narrator natural SAPI voice
-   after an isolated synthetic PCM probe (up to 35 seconds). Otherwise it starts
-   with ordinary OneCore speech. START-SAFE.cmd skips the natural-voice probe.
-   The beta and safe launchers use separate settings folders.
+1. Run START-ALLALOUD.cmd. For a new settings folder, laptop layout is the
+   initial default (CapsLock or Insert); the launcher prefers a local Narrator
+   natural SAPI voice after an isolated synthetic PCM probe (up to 35 seconds),
+   otherwise requests ordinary OneCore speech. Existing settings folders
+   restore the saved preferences without repeating first-run voice discovery.
+   Choose the voice and keyboard layout in settings and save changes.
+   START-SAFE.cmd uses a separate settings folder, skips discovery and setup,
+   and temporarily requests full speech using OneCore and its default voice.
+   Safe-mode voice overrides do not replace the saved natural voice profile.
 2. Test in Notepad or a browser. Insert+T reads the window title; Insert+Tab
    reads current focus. CapsLock can substitute for Insert in laptop mode.
 3. Run STOP-ALLALOUD.cmd in another window or press Ctrl+C in the reader console.
 
-For desktop layout, run from the extracted directory:
-  okur.exe run --settings "%LOCALAPPDATA%\AllAloud\experimental-settings"
+For desktop layout, change the saved keyboard layout in Settings Center.
+Insert remains the familiar reader key in desktop mode. The ordinary
+launcher does not replace the chosen keyboard layout on restart.
 
 Settings are isolated from the upstream Okur default profile. The executable
 still identifies itself as Okur during feasibility testing. Speech uses the
@@ -25,8 +30,9 @@ system synthesizer. No installer, signing or automatic startup is included.
 BUILD.json records architecture and commit; SHA256SUMS.txt records checksums.
 See LICENSE and NOTICE for upstream and third-party attribution.
 
-NATURAL VOICES (automatically provisioned on first normal beta launch)
-START-ALLALOUD.cmd attempts to download and verify the pinned upstream
+NATURAL VOICES (first use of an absent normal beta settings folder)
+If no local natural voice passes the initial probe, START-ALLALOUD.cmd
+may attempt the previously approved pinned setup: download and verify the upstream
 adapter, register its native DLL under Program Files after Windows UAC
 approval, and acquire Jenny through Microsoft Store if needed. Existing
 adapter installations/settings are preserved. No proprietary binaries or
@@ -34,6 +40,11 @@ models are redistributed by AllAloud. Windows/Store policy may prevent
 installation or require user interaction; standard speech remains available.
 SETUP-NATURAL-VOICES.cmd explicitly retries setup, without launching the reader.
 START-SAFE.cmd never performs setup or probes the external provider.
+Existing settings folders, including empty folders, are not considered new.
+If your saved voice is unavailable, use the independent stop and safe
+launcher; the ordinary launcher does not silently replace your saved
+profile with a newly discovered natural voice. Actual provider recovery
+and acoustic usability remain separate qualification requirements.
 A provider's Local tag and PCM sample do not prove offline operation.
 Verify actual speech with network disconnected. If natural speech causes
 problems, stop AllAloud and run START-SAFE.cmd; use your usual reader if needed.

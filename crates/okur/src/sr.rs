@@ -131,6 +131,7 @@ pub async fn main() -> i32 {
             okur_windows::process::restart_when_ended();
             crate::run::run(RunConfig {
                 options: RunOptions::default(),
+                portable_startup: None,
                 fixture: None,
                 speech_log: None,
                 settings: None,

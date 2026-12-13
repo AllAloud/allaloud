@@ -16,7 +16,7 @@ The reader SHALL permit explicitly selected, compatible installed natural speech
 - **THEN** an isolated native test demonstrates attributable speech with network unavailable and records architecture, voice identity, latency and interruption evidence.
 
 ### Requirement: Consented portable beta natural voice provisioning
-The portable beta SHALL prefer a preflight-qualified installed local natural voice and MAY automatically initiate the approved pinned, integrity-verified setup when no compatible local voice works, respecting installation and elevation consent, conventional fallback, and safe-start bypass. No proprietary models or unlicensed binaries SHALL be redistributed.
+For a new portable settings profile, the portable beta SHALL prefer a preflight-qualified installed local natural voice and MAY automatically initiate the approved pinned, integrity-verified setup when no compatible local voice works, respecting installation and elevation consent, conventional fallback, and safe-start bypass. No proprietary models or unlicensed binaries SHALL be redistributed.
 
 #### Scenario: Installed local voice already qualifies
 - **WHEN** a compatible installed natural voice passes the local preflight
@@ -25,3 +25,12 @@ The portable beta SHALL prefer a preflight-qualified installed local natural voi
 #### Scenario: Setup is unavailable or declined
 - **WHEN** setup fails, times out, or required consent is declined
 - **THEN** conventional speech remains available and no cloud voice is silently selected.
+
+
+#### Scenario: Existing saved portable profile
+- **WHEN** the normal portable launcher starts with an existing settings directory
+- **THEN** it restores saved voice, rate, volume and keyboard preferences without a new natural-voice discovery or provisioning attempt or session defaults masking edits.
+
+#### Scenario: Explicit safe start
+- **WHEN** the user selects the safe launcher
+- **THEN** it skips discovery and provisioning and requests conventional full speech with temporary default-voice overrides that do not replace saved preferences, while preserving independent stop and existing provider failure handling.

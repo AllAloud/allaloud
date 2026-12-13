@@ -113,10 +113,75 @@ fn keyboard_settings(
     Ok(settings)
 }
 
+/// Portable launcher policy. Initial defaults belong to the editable
+/// global layer, not the higher-priority session layer. Recovery is
+/// explicitly temporary; ordinary saved-profile startup adds no overrides.
+#[derive(Debug, Clone)]
+pub enum PortableStartup {
+    Saved,
+    Fresh { voice: Option<String> },
+    Safe,
+}
+
+/// Only an absent profile directory is new. Existing empty, unreadable,
+/// recovered, or otherwise unusual profiles are never treated as permission
+/// to replace user preferences or initiate first-run provisioning.
+pub(crate) fn portable_profile_is_new(path: &Path) -> bool {
+    matches!(std::fs::symlink_metadata(path), Err(error)
+        if error.kind() == std::io::ErrorKind::NotFound)
+}
+
+impl PortableStartup {
+    fn apply(self, layers: &mut okur_core::settings_layers::SettingsLayers, fresh: bool) {
+        use okur_core::settings::{KeyboardLayout, KeyboardSettings, Synthesizer};
+        use okur_core::settings_layers::Scope;
+        use serde_json::{json, Value};
+        // Never overlay a loaded profile, even if directory observation
+        // raced with a newly created or removed settings file.
+        let fresh = fresh && *layers == okur_core::settings_layers::SettingsLayers::default();
+        match self {
+            Self::Fresh { voice } if fresh => {
+                let before = layers.resolve(None, None);
+                let mut initial = before.clone();
+                initial.voice.synthesizer = if voice.is_some() {
+                    Synthesizer::Sapi5
+                } else {
+                    Synthesizer::OneCore
+                };
+                initial.voice.voice = voice;
+                initial.keyboard = KeyboardSettings::for_layout(KeyboardLayout::Laptop);
+                // In-memory first-run defaults only. The normal explicit
+                // settings save may persist them; startup does not write.
+                layers.change(&Scope::Global, &before, &initial, None);
+            }
+            Self::Safe => {
+                // Force these exact recovery overrides, even when the
+                // global value is already identical: a site/application
+                // can otherwise reintroduce a different provider or ID.
+                layers.set_for_session(&["voice", "synthesizer"], json!("onecore"));
+                layers.set_for_session(&["voice", "voice"], Value::Null);
+                layers.set_for_session(&["voice", "profile"], Value::Null);
+                layers.set_for_session(&["speech_mode"], json!("full"));
+                for context in ["pc_cursor", "okur_cursor", "keyboard", "message"] {
+                    layers.set_for_session(&["voice", "contexts", context, "voice"], Value::Null);
+                }
+                if fresh {
+                    let before = layers.resolve(None, None);
+                    let mut initial = before.clone();
+                    initial.keyboard = KeyboardSettings::for_layout(KeyboardLayout::Laptop);
+                    layers.change(&Scope::Global, &before, &initial, None);
+                }
+            }
+            Self::Saved | Self::Fresh { .. } => {}
+        }
+    }
+}
+
 /// What the live screen reader runs with.
 #[derive(Debug, Clone)]
 pub struct RunConfig {
     pub options: RunOptions,
+    pub portable_startup: Option<PortableStartup>,
     /// A UIA snapshot to load instead of the active application.
     pub fixture: Option<String>,
     pub speech_log: Option<String>,
@@ -151,6 +216,7 @@ pub(crate) fn fail(console: bool, message: &str) -> ! {
 pub async fn run(config: RunConfig) {
     let RunConfig {
         options,
+        portable_startup,
         fixture,
         speech_log,
         settings: settings_folder,
@@ -175,10 +241,23 @@ pub async fn run(config: RunConfig) {
         Some(path) => Some(okur_runtime::settings_file::SettingsFolder::at(path)),
         None => crate::folders::settings().map(okur_runtime::settings_file::SettingsFolder::at),
     };
+    // Recheck after obtaining the desktop instance, before loading. A
+    // profile created since the initial probe must not receive fresh defaults.
+    let fresh = portable_startup.is_some()
+        && settings_folder
+            .as_ref()
+            .is_some_and(|folder| portable_profile_is_new(folder.folder()));
     let mut layers = settings_folder
         .as_ref()
         .map(|folder| folder.load())
         .unwrap_or_default();
+    if let Some(policy) = portable_startup {
+        let still_fresh = fresh
+            && settings_folder
+                .as_ref()
+                .is_some_and(|folder| portable_profile_is_new(folder.folder()));
+        policy.apply(&mut layers, still_fresh);
+    }
     let saved = layers.resolve(None, None);
     let mut settings = saved.clone();
     if let Err(e) = options.apply(&mut settings) {
@@ -259,6 +338,195 @@ pub async fn run(config: RunConfig) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portable_startup_saved_and_late_existing_profiles_are_unchanged() {
+        use okur_core::settings::{KeyboardLayout, Settings, Synthesizer};
+        use okur_core::settings_layers::SettingsLayers;
+        let mut saved = Settings::default();
+        saved.voice.synthesizer = Synthesizer::Sapi5;
+        saved.voice.voice = Some("saved-exact-voice".into());
+        saved.voice.rate = 4;
+        saved.voice.volume = 73;
+        saved.keyboard = okur_core::settings::KeyboardSettings::for_layout(KeyboardLayout::Desktop);
+        let original = SettingsLayers::with_global(&saved);
+        for (policy, fresh) in [
+            (PortableStartup::Saved, false),
+            (
+                PortableStartup::Fresh {
+                    voice: Some("new-voice".into()),
+                },
+                false,
+            ),
+            (
+                PortableStartup::Fresh {
+                    voice: Some("racing-voice".into()),
+                },
+                true,
+            ),
+        ] {
+            let mut layers = original.clone();
+            policy.apply(&mut layers, fresh);
+            assert_eq!(layers, original);
+            assert_eq!(layers.resolve(None, None), saved);
+        }
+    }
+
+    #[test]
+    fn portable_startup_fresh_defaults_are_editable_not_session_overrides() {
+        use okur_core::settings::{KeyboardLayout, Synthesizer};
+        use okur_core::settings_layers::{Scope, SettingsLayers};
+        let mut layers = SettingsLayers::default();
+        PortableStartup::Fresh {
+            voice: Some("initial-natural".into()),
+        }
+        .apply(&mut layers, true);
+        let initial = layers.resolve(None, None);
+        assert_eq!(initial.voice.synthesizer, Synthesizer::Sapi5);
+        assert_eq!(initial.voice.voice.as_deref(), Some("initial-natural"));
+        assert_eq!(initial.keyboard.layout, KeyboardLayout::Laptop);
+        assert!(layers.session.is_empty());
+        let mut changed = initial.clone();
+        changed.voice.voice = Some("user-choice".into());
+        changed.voice.rate = 2;
+        changed.keyboard =
+            okur_core::settings::KeyboardSettings::for_layout(KeyboardLayout::Desktop);
+        layers.change(&Scope::Global, &initial, &changed, None);
+        PortableStartup::Saved.apply(&mut layers, false);
+        assert_eq!(layers.resolve(None, None), changed);
+        let mut fallback = SettingsLayers::default();
+        PortableStartup::Fresh { voice: None }.apply(&mut fallback, true);
+        assert_eq!(
+            fallback.resolve(None, None).voice.synthesizer,
+            Synthesizer::OneCore
+        );
+        assert!(fallback.session.is_empty());
+    }
+
+    #[test]
+    fn portable_startup_safe_is_temporary_and_blocks_scoped_voice_identities() {
+        use okur_core::settings::{KeyboardLayout, Settings, Synthesizer, VoiceContext};
+        use okur_core::settings_layers::{Scope, SettingsLayers};
+        let mut saved = Settings::default();
+        saved.voice.synthesizer = Synthesizer::OneCore;
+        saved.voice.rate = 3;
+        saved.keyboard = okur_core::settings::KeyboardSettings::for_layout(KeyboardLayout::Desktop);
+        let mut layers = SettingsLayers::with_global(&saved);
+        let mut scoped = saved.clone();
+        scoped.voice.synthesizer = Synthesizer::Sapi5;
+        scoped.voice.voice = Some("other-provider".into());
+        scoped.voice.profile = Some("other-profile".into());
+        scoped.speech_mode = okur_core::settings::SpeechMode::Less;
+        for context in VoiceContext::ALL {
+            scoped.voice.contexts.get_mut(context).voice = Some("other-context".into());
+        }
+        layers.change(
+            &Scope::Application("notepad".into()),
+            &saved,
+            &scoped,
+            Some("notepad"),
+        );
+        let original = layers.clone();
+        PortableStartup::Safe.apply(&mut layers, false);
+        assert_eq!(layers.global, original.global);
+        assert_eq!(layers.applications, original.applications);
+        let effective = layers.resolve(Some("notepad"), None);
+        assert_eq!(effective.voice.synthesizer, Synthesizer::OneCore);
+        assert!(effective.voice.voice.is_none());
+        assert!(effective.voice.profile.is_none());
+        for context in VoiceContext::ALL {
+            assert!(effective.voice.contexts.get(context).voice.is_none());
+        }
+        assert_eq!(effective.voice.rate, 3);
+        assert_eq!(effective.speech_mode, okur_core::settings::SpeechMode::Full);
+        assert_eq!(effective.keyboard.layout, KeyboardLayout::Desktop);
+        layers.session.clear();
+        assert_eq!(layers, original);
+    }
+
+    #[test]
+    fn portable_startup_real_file_restart_and_safe_mode_preserve_saved_bytes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use okur_core::settings::{KeyboardLayout, KeyboardSettings, SettingsStore, Synthesizer};
+        use okur_core::settings_layers::Scope;
+        use okur_runtime::settings_file::SettingsFolder;
+        struct Temp(std::path::PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "allaloud-startup-test-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root)?;
+        let temp = Temp(root);
+        let profile = temp.0.join("profile");
+        let file = profile.join("settings.toml");
+        assert!(portable_profile_is_new(&profile));
+        let folder = SettingsFolder::at(&profile);
+        let mut layers = folder.load();
+        PortableStartup::Fresh {
+            voice: Some("initial-natural".into()),
+        }
+        .apply(&mut layers, true);
+        assert!(!profile.exists());
+        let before = layers.resolve(None, None);
+        let mut chosen = before.clone();
+        chosen.voice.synthesizer = Synthesizer::Sapi5;
+        chosen.voice.voice = Some("chosen-exact-voice".into());
+        chosen.voice.rate = 2;
+        chosen.voice.volume = 76;
+        chosen.keyboard = KeyboardSettings::for_layout(KeyboardLayout::Desktop);
+        layers.change(&Scope::Global, &before, &chosen, None);
+        folder.save(&layers);
+        let report = folder.take_save_report().ok_or("missing save report")?;
+        assert_eq!(report.saved, 1);
+        assert_eq!(report.failed, 0);
+        assert_eq!(report.recovery_copy_failed, 0);
+        assert_eq!(report.original_preservation_failed, 0);
+        let bytes = std::fs::read(&file)?;
+        assert!(!portable_profile_is_new(&profile));
+        let restarted = SettingsFolder::at(&profile);
+        let mut reloaded = restarted.load();
+        PortableStartup::Saved.apply(&mut reloaded, false);
+        assert_eq!(reloaded.resolve(None, None), chosen);
+        restarted.save(&reloaded);
+        assert_eq!(
+            restarted
+                .take_save_report()
+                .ok_or("missing unchanged-save report")?
+                .saved,
+            0
+        );
+        assert_eq!(std::fs::read(&file)?, bytes);
+        PortableStartup::Safe.apply(&mut reloaded, false);
+        assert_eq!(
+            reloaded.resolve(None, None).voice.synthesizer,
+            Synthesizer::OneCore
+        );
+        restarted.save(&reloaded);
+        assert_eq!(
+            restarted
+                .take_save_report()
+                .ok_or("missing safe-save report")?
+                .saved,
+            0
+        );
+        assert_eq!(std::fs::read(&file)?, bytes);
+        assert_eq!(
+            SettingsFolder::at(&profile).load().resolve(None, None),
+            chosen
+        );
+        let empty = temp.0.join("existing-empty");
+        std::fs::create_dir(&empty)?;
+        assert!(!portable_profile_is_new(&empty));
+        Ok(())
+    }
 
     #[test]
     fn run_options_change_the_settings_or_name_a_bad_value() {
