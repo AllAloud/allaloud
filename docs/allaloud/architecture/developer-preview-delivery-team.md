@@ -1,90 +1,53 @@
-# Consolidated Developer Preview delivery team — 2026-12-07
+# Consolidated delivery team — 2026-12-13
 
-Owner direction: fewer agents, larger end-to-end assignments.
-Binding instructions: https://github.com/AllAloud/allaloud/issues/6#issuecomment-7494700493
+This is the current staffing and ownership record. Historical work-package
+identifiers and evidence remain unchanged. Binding consolidation:
+https://github.com/AllAloud/allaloud/issues/6#issuecomment-7658939228
 
-This replaces the active staffing plan, not OpenSpec package identities,
-historical evidence, technical dependencies or any acceptance gate.
+| Role | Delivery ownership | Current milestone |
+| --- | --- | --- |
+| D0 | Integration, independent acceptance, release gates | Review original receipts and exact candidates; maintain decision and dependency records |
+| W1-WINDOWS | End-to-end Windows implementation, packaging, fixtures, operational qualification and sole founder contact | Supervised private settings save and distinct restart; interruption and recovery; ordinary supported workflows |
+| W2 | Shared runtime, semantics, configuration and output | On-call for demonstrated integration defects; ordinary startup settings persistence; multilingual design after prerequisites |
+| W1-MAC | macOS and Linux native delivery | Park blocked work until normal platform authorization; preserve unique source; separate native gates |
+| W0-ML-RESEARCH | Bounded offline multilingual research | Independent holdout, policy and native feasibility plan; no runtime edits |
 
-## Five active roles
+W5 is retired as an operational lane; W1-WINDOWS absorbs Windows testing,
+fixtures and evidence collection. D0 retains independent acceptance; platform
+owners do not independently accept their own implementation. Historical W5
+package IDs remain for traceability. Former agents may hand off existing
+evidence internally but must not refer the founder to another Windows chat.
 
-| Role | Delivery ownership | Completion milestone |
-|---|---|---|
-| D0 | Product, integration, exact adoption, release acceptance | Independent safe founder-testable preview per platform |
-| W1-WINDOWS | All native Windows adapters, native voice and UI, packaging | Actual ARM64 then native x64 preview, DP gates, accessible rollback |
-| W1-MAC | All native Mac and Linux adapters, voice and UI, packaging | Mac first, eligible Linux work during Mac external blockers; separate platform acceptance |
-| W2 | Shared runtime/host, core/model, output, document/refetch, text/review, settings/localization | Coherent shared product candidate, justified fixes, cross-platform regression and safety |
-| W5 | Independent lab, native qualification, application fixtures, BlindBase, package/evidence verification | Complete independently observed product tasks and per-platform acceptance report |
+## Execution order
 
-W1-HOST, W1-LINUX, W3-WEB, W3-TEXT and W3-APP (including
-W3-BB and fixture lanes) transfer ownership to W2, W1-MAC and W5.
-One final concise handoff: exact source, branch/worktree state,
-qualified and unqualified scope, remaining material blockers, evidence.
-Then pause standalone work. Do not delete branches/worktrees or
-close changes merely because staffing changed. No parallel competing
-edits. Former owners are consultants only on explicit D0 request.
-Braille, extensions and optional natural-voice expansion deferred;
-ordinary settings and installed system voice remain required.
-
-## Milestone execution
-
-Windows: preserve exact ARM64 seal 41e4e6bb/artifact16094120583.
-Finish actual benign dedicated console stop + independent live handle
-preflight, selected native route, completion before interruption,
-acoustic witness separately. Remote Ctrl+C failed; actual console
-operator remains a concrete prerequisite. Do not rebuild just to
-avoid that prerequisite. Complete ordinary preview functionality,
-actual BlindBase, privacy, coexistence and rollback. Native x64 separate.
-The x64 large-document first-fault diagnostic b01f8a70/47905623683
-passed, but did not establish original intermittent failure cause.
-Preserve the failure and investigate only justified changes.
-
-Mac: recover reviewed patched local44ed4ac6, ordinary publication
-approval still unavailable. Hosted Apple Silicon artifact and actual
-AX/input/AVSpeech evidence, functional native preview and safe recovery.
-Linux: recover exact reviewed f7584419 six-test source; normal operator
-approval remains required. Complete supported X11/AT-SPI/SSIP
-qualification, no general X11 assumption or Wayland claim. Mac and
-Linux separately accepted; do not serialize otherwise eligible work
-behind an external Mac blocker. Reassignment cannot bypass a denial.
-
-Shared: stable runtime06ed1667, harness dca81f36, one owner for
-shared host and semantics. Fix demonstrated product blockers, original
-authority/ownership, speech and ordinary text/navigation/settings.
-No speculative architecture or repinning for test-only changes.
-W2 coordinates native adapters with their respective owner; W5 tests
-independently, does not edit product logic or weaken oracles.
-
-W5: maintain exact 52-row evidence, actual board and text state,
-independent native speech/stop and recovery, full required DP gates.
-Fixture/oracle changes separately justified. One independent
-verification instead of duplicate reviews by multiple implementers.
+1. Current Windows candidate 01bd15d6874bef79e4939e18429925210cb7952b:
+   targeted 48 tests passed; native qualification 49109101864 pending at
+   review. Keep prior successful document completion and modal open/close
+   separate from failed interruption and timed-out settings edit attempts.
+2. Qualify isolated settings-only application, exact saved bytes, distinct
+   same-source native restart and unchanged close. Bounded human modal
+   allowance is separate from original reading and native stop deadlines.
+   Require exact package and supervision receipts before execution.
+3. Resolve actual interruption/recovery and ordinary launch/profile
+   persistence, focus, text, browser, application and BlindBase tasks.
+   Keep stock equal-text notification limitation visible. No full beta
+   from synthetic-only or private settings evidence.
+4. Multilingual research continues independently. Shared implementation
+   requires accepted settings persistence/restart and D0/W2 approved
+   interface and evidence thresholds. ML-01..09 gate the closed alpha,
+   not the current engineering preview. No new platform access or
+   dependencies without applicable approval.
+5. Native Windows controls retained through first usable beta; renderer
+   evaluation deferred. Existing Mac/Linux source and approval blockers
+   remain distinct; no migration or denial bypass.
 
 ## Operating rules
 
-Milestone reports only: implemented user-visible capability, exact
-ref, tests actually run, evidence, remaining material blocker and next
-deliverable. Continue compatible work without repeated approvals.
-Immediate escalation for safety/privacy/access/approval, breaking
-shared changes or disk floor. Heavy builds hosted; aiserver minimum
-5 GiB free. No personal data in public receipts. Founder Mac and ARM64
-VM testing authorized for assigned agents with exclusive coordinated
-sessions, no local development/build beyond existing constraints,
-installation, elevation, configuration changes or incumbent interference.
-No activation, main merge or public release without founder approval.
-The coordinator has issued work directions; no claim of terminating
-or launching separate agent sessions.
-
-
-## Dedicated multilingual research lane (2026-12-13)
-W0-ML-RESEARCH: one bounded design/evidence agent, reporting to D0 and
-coordinating with W2/W1-WINDOWS. Work only on aiserver in
-allaloud-multilingual-speech, branch openspec/establish-seamless-multilingual-speech.
-Own new change docs, synthetic language fixtures and isolated research
-prototypes; no edits to active Windows/shared runtime or their CI.
-Read-only exact source inspection allowed. Heavy experiments hosted
-after review; no Mac/VM access without new explicit owner permission.
-W2 retains shared implementation ownership and W1-WINDOWS native adapter
-ownership; D0 assigns implementation after accepted persistence and design.
-W5 independent acceptance responsibility is retained by D0's current
-allocation, not a new parallel native owner. No release or source merge.
+One Windows delivery branch and owner at a time; W2 coordinates shared
+changes internally with W1. No competing worktree or duplicate CI. D0
+accepts exact evidence at substantial milestones, not every small edit.
+Development on aiserver, approved hosted qualification for public code,
+5 GiB hard floor. Preserve existing private evidence, corpus and local
+unique commits. Do not restore large omitted corpus or commit its
+deletions. No new founder device access without explicit permission.
+No production activation, main merge or public release without approval.
