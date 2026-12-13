@@ -663,6 +663,13 @@ impl CommandAdmission {
         self.0.routes == ExecutionRoutes::TypedPreview
     }
 
+    #[cfg(any(test, feature = "native-refetch-qualification"))]
+    pub(crate) fn preview_input_retired(&self) -> bool {
+        self.typed_preview()
+            && self.0.preview_settings_cut.load(Ordering::Acquire)
+            && self.0.activation.load(Ordering::Acquire) & STOPPED == 0
+    }
+
     pub(crate) fn typed_focus(&self) -> bool {
         matches!(
             self.0.routes,
@@ -3957,6 +3964,111 @@ pub(crate) mod tests {
             .checked()?;
         assert!(!f.admission.ready_for_generation(generation));
         assert!(rearm(&mut f).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn selected_profile_preview_provider_retirement_is_explicit_and_one_way() -> Result<(), String>
+    {
+        let (mut f, _output, _connection, mut native) = typed_reading_fixture_with_policy(true)?;
+        let generation = f.eligibility.lease.generation;
+        let epoch = f.eligibility.document_epoch;
+        let context = f.eligibility.lease.context;
+        let provider = context.resolved.scope.provider.checked()?;
+        f.eligibility.mode = ReaderMode::NativeFocus;
+        f.admission.publish_fixture_readiness(generation, false);
+        rearm(&mut f)?;
+        // No cut, no intentional retirement.
+        assert_eq!(
+            native.retire_for_preview_settings(generation, epoch, context),
+            Err(ErrorCode::Stale)
+        );
+        assert!(!f.sink.is_closed());
+        let broker = f.sink.native_broker();
+        broker
+            .submit(
+                generation,
+                request_meta(&f)?,
+                crate::native_requests::NativeOperation::Query,
+            )
+            .checked()?;
+        let id = queue_preview_settings(&mut f)?;
+        let work = f.reducer.take_next().checked()?;
+        assert_eq!(work.id(), id);
+        work.cut_preview_settings_input().checked()?;
+        // A pending native reservation must not be discarded by retirement.
+        assert_eq!(
+            native.retire_for_preview_settings(generation, epoch, context),
+            Err(ErrorCode::Busy)
+        );
+        broker.cancel(provider, RequestId::FIRST).checked()?;
+        assert_eq!(
+            native.retire_for_preview_settings(generation, epoch, context),
+            Err(ErrorCode::Busy)
+        );
+        assert!(broker
+            .take_terminal(provider, RequestId::FIRST)
+            .checked()?
+            .is_some());
+        assert_eq!(broker.outstanding(provider).checked()?, 0);
+        let guard = f.sink.begin_reduction(generation, Some(epoch)).checked()?;
+        // Never advance the document epoch during an active reducer.
+        assert_eq!(
+            native.retire_for_preview_settings(generation, epoch, context),
+            Err(ErrorCode::Busy)
+        );
+        drop(guard);
+        assert_eq!(
+            native.retire_for_preview_settings(generation, epoch + 1, context),
+            Err(ErrorCode::Stale)
+        );
+        native
+            .retire_for_preview_settings(generation, epoch, context)
+            .checked()?;
+        assert_eq!(
+            native.retire_for_preview_settings(generation, epoch, context),
+            Err(ErrorCode::Stale)
+        );
+        drop(native);
+        assert!(!f.sink.is_closed());
+        assert!(f.sink.live_lease(provider).is_none());
+        assert_ne!(f.sink.document_epoch().current(), epoch);
+        assert_eq!(f.sink.current_live_generation(), Ok(None));
+        assert_eq!(
+            f.sink.publish_live_contexts(generation + 1, &[context]),
+            Err(ErrorCode::Stale)
+        );
+        let mut replacement = context;
+        replacement.resolved.scope.provider = provider.checked_next();
+        assert_eq!(
+            f.sink.publish_live_contexts(generation + 1, &[replacement]),
+            Err(ErrorCode::Stale)
+        );
+        assert!(!f.admission.ready_for_generation(generation));
+        assert!(rearm(&mut f).is_err());
+        work.finish(TerminalOutcome::CancelledBeforeExecution)
+            .checked()?;
+        // Unplanned last-provider loss remains a fault even in preview.
+        for cut in [false, true] {
+            let (mut ordinary, _output, _connection, native) =
+                typed_reading_fixture_with_policy(true)?;
+            let generation = ordinary.eligibility.lease.generation;
+            ordinary.eligibility.mode = ReaderMode::NativeFocus;
+            ordinary
+                .admission
+                .publish_fixture_readiness(generation, false);
+            rearm(&mut ordinary)?;
+            if cut {
+                let id = queue_preview_settings(&mut ordinary)?;
+                let work = ordinary.reducer.take_next().checked()?;
+                assert_eq!(work.id(), id);
+                work.cut_preview_settings_input().checked()?;
+                work.finish(TerminalOutcome::CancelledBeforeExecution)
+                    .checked()?;
+            }
+            drop(native);
+            assert!(ordinary.sink.is_closed());
+        }
         Ok(())
     }
 

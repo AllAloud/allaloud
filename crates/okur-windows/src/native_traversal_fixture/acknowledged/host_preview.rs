@@ -617,7 +617,7 @@ fn native_loop(
         .renew_original_live_contexts(generation, epoch, &[context])
         .map_err(failure)?;
     let broker = sink.native_broker();
-    let owner = broker
+    let mut owner = broker
         .register_owner(ProviderInstanceId::FIRST)
         .map_err(failure)?;
     owner
@@ -749,7 +749,6 @@ fn native_loop(
             } = session;
             drop(publication);
             drop(binding);
-            drop(owner);
             if sink.document_cache_usage().map(|x| x.0) != Some(baseline_cache)
                 || sink.ingress_bytes().map(|x| x.0) != Some(baseline_ingress)
             {
@@ -758,6 +757,25 @@ fn native_loop(
             let ReadingManager::Selected(manager) = manager else {
                 return Err("private preview attempted to transfer a non-selected manager".into());
             };
+            // The last document provider's ordinary Drop is fatal. The
+            // exact shared one-way cut permits explicit retirement only
+            // after all original document and native request charges are
+            // released. Busy never renews the old authority or deadline.
+            loop {
+                if Instant::now() >= renewal_deadline || !current() {
+                    return Err("original modal provider retirement authority expired".into());
+                }
+                match owner.retire_for_preview_settings(generation, epoch, context) {
+                    Ok(()) => break,
+                    Err(ErrorCode::Busy) => thread::park_timeout(PAUSE),
+                    Err(error) => {
+                        return Err(format!(
+                            "original modal provider retirement refused: {error:?}"
+                        ))
+                    }
+                }
+            }
+            drop(owner);
             eprintln!("private preview original reading owner released; original selected manager retained");
             return Ok(Some(manager));
         }

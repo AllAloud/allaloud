@@ -363,6 +363,7 @@ impl NativeBroker {
             broker: self.clone(),
             provider,
             thread: thread::current().id(),
+            explicitly_retired: false,
             _local: PhantomData,
         })
     }
@@ -812,6 +813,7 @@ pub struct NativeOwner {
     broker: NativeBroker,
     provider: ProviderInstanceId,
     thread: ThreadId,
+    explicitly_retired: bool,
     _local: PhantomData<Rc<()>>,
 }
 /// A structural view of an existing C1 entry. Not a dispatch permit:
@@ -828,6 +830,54 @@ pub struct PendingCommandRequest {
 }
 
 impl NativeOwner {
+    /// The private modal handoff is a positive, one-way retirement receipt,
+    /// not an exception for unexpected owner destruction. No request,
+    /// native call or result may remain in this original lane.
+    #[cfg(any(test, feature = "native-refetch-qualification"))]
+    pub fn retire_for_preview_settings(
+        &mut self,
+        generation: u64,
+        epoch: u64,
+        context: LiveContext,
+    ) -> Result<(), ErrorCode> {
+        if self.explicitly_retired || self.thread != thread::current().id() {
+            return Err(ErrorCode::Stale);
+        }
+        let mut ledger = self
+            .broker
+            .registry
+            .ledger
+            .try_lock()
+            .map_err(|error| match error {
+                std::sync::TryLockError::WouldBlock => ErrorCode::Busy,
+                std::sync::TryLockError::Poisoned(_) => ErrorCode::Fault,
+            })?;
+        let lane = ledger.lane(self.provider)?;
+        if lane.owner != Some(self.thread) {
+            return Err(ErrorCode::Stale);
+        }
+        if !lane.entries.is_empty() {
+            return Err(ErrorCode::Busy);
+        }
+        if let Err(error) =
+            self.broker
+                .sink
+                .retire_preview_document(self.provider, generation, epoch, context)
+        {
+            drop(ledger);
+            if error == ErrorCode::Fault {
+                self.broker
+                    .sink
+                    .fault("private modal document retirement failed");
+            }
+            return Err(error);
+        }
+        lane.owner = None;
+        lane.command_waker = None;
+        self.explicitly_retired = true;
+        Ok(())
+    }
+
     /// Register the actual native loop's nonblocking scheduler wake.
     /// The owner must drain/discover pending entries after registration
     /// and after each wake, and must not call providers inside the waker.
@@ -1257,6 +1307,9 @@ impl NativeOwner {
 }
 impl Drop for NativeOwner {
     fn drop(&mut self) {
+        if self.explicitly_retired {
+            return;
+        }
         // Revoke provider authority before waiting for the ledger, so a
         // dying worker cannot leave an apparently healthy input lease.
         self.broker.sink.retire_native_owner(self.provider);

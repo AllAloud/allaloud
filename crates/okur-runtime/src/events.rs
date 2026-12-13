@@ -1012,6 +1012,47 @@ impl EventSink {
         Ok(commit(&after.resolved))
     }
 
+    /// Explicit, private settings-only handoff. Called by the registered
+    /// original native owner with its empty request lane locked. The
+    /// already committed input cut is mandatory; only the sole exact
+    /// document provider may retire. No ordinary provider-loss exception.
+    #[cfg(any(test, feature = "native-refetch-qualification"))]
+    pub(crate) fn retire_preview_document(
+        &self,
+        provider: ProviderInstanceId,
+        generation: u64,
+        epoch: u64,
+        context: LiveContext,
+    ) -> Result<(), ErrorCode> {
+        if self.is_closed()
+            || !self
+                .command_admission()
+                .is_some_and(|a| a.preview_input_retired())
+        {
+            return Err(ErrorCode::Stale);
+        }
+        let mut state = self.live.try_write().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => ErrorCode::Busy,
+            std::sync::TryLockError::Poisoned(_) => ErrorCode::Fault,
+        })?;
+        if self.is_closed() || !self.document.accepts(Some(epoch)) {
+            return Err(ErrorCode::Stale);
+        }
+        if self.reduction.load(Ordering::Acquire) != REDUCTION_IDLE {
+            return Err(ErrorCode::Busy);
+        }
+        state.retire_preview_document(generation, context, provider, std::time::Instant::now())?;
+        if self.document.try_advance().is_none() {
+            // Do not call fault while the caller holds the request ledger;
+            // the caller faults after releasing that lock.
+            return Err(ErrorCode::Fault);
+        }
+        // Keep the non-live UI/selected-profile host alive. Old live
+        // generation and source authority are gone permanently. No lease
+        // or new provider can be published into the retired document lane.
+        Ok(())
+    }
+
     /// Owner destruction retires its identity independently of the normal
     /// event queue. A surviving foreground provider keeps its original lease.
     pub(crate) fn retire_native_owner(&self, provider: ProviderInstanceId) {

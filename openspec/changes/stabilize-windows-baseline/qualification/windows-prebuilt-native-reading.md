@@ -620,3 +620,37 @@ The golden fixture is unchanged. See
 for the reference cases, limitations and ordinary browser acceptance
 requirements. Do not infer Edge or physical-keyboard parity from Chrome
 reference captures. Optional concise behavior is not the default.
+
+
+### Actual second input phase succeeded; last-provider retirement faults modal host, 2026-12-13
+
+Exact executable 3ca7807e, native run 49041315435, x64 full pass,
+ARM64 isolated clean hosted foreground refusal; both architectures
+passed all three preview C1 controls, Edge and wrapper controls. All
+three archives independently verified; actual guest foreground passed.
+Distinct guest preview b28111a2: four completed speech operations and
+anchors, no output charges, fresh second preparation input_epoch=2,
+original reading owner released, selected manager retained, browser
+finalization successful. No actual Settings Center window. Exact fault
+boundary "provider retired", then "original selected profile startup
+retired". Reader exit1, helper exit0, original handles not forced, empty
+job, log EOF, zero residual reader/helper processes, four fixture
+scratch files retained. The earlier input epoch rejection is resolved.
+
+NativeOwner::Drop ordinarily retires its provider and faults the sink
+when the last provider disappears. The preview intentionally leaves
+the last document provider, but still needs the same non-live modal
+host and selected output owner. Introduce an explicit qualification-only
+original-owner retirement receipt: after the committed one-way typed
+preview input cut, exact original document/output drainage, sole fresh
+matching provider/generation/epoch, no native request inventory and no
+active reducer, retire the provider, advance generation and document
+epoch and remove source/lease/request owner authority. Permanently
+refuse new live publication even with a fresh provider incarnation.
+Keep the existing non-live UI host and selected route, not a new
+scheduler. Ordinary NativeOwner::Drop, including unexpected drop after
+the cut without the explicit receipt, remains fatal when no provider
+survives. Busy retries only while the original lease and independent
+browser observation remain valid; no lease/deadline enlargement.
+Require the new C1 regression plus the preceding three on both native
+architectures. Actual modal readiness/apply/restart remain unqualified.

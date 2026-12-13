@@ -54,6 +54,9 @@ pub(crate) struct LiveState {
     known: Vec<KnownProvider>,
     sources: Vec<Arc<SourceOrder>>,
     expires_at: Option<Instant>,
+    // One-way private modal transition. No new native provider may publish
+    // into this retired document lane, even with a different incarnation.
+    preview_document_retired: bool,
 }
 
 // This is the existing bounded C1 provider identity registry, not a
@@ -177,7 +180,7 @@ impl LiveState {
         contexts: &[LiveContext],
         now: Instant,
     ) -> Result<bool, ErrorCode> {
-        if expected != self.generation {
+        if self.preview_document_retired || expected != self.generation {
             return Err(ErrorCode::Stale);
         }
         // An expired authority cannot be revived by a delayed heartbeat.
@@ -375,6 +378,29 @@ impl LiveState {
         self.sources.push(Arc::new(SourceOrder::new(source)));
         Ok(())
     }
+    #[cfg(any(test, feature = "native-refetch-qualification"))]
+    pub(crate) fn retire_preview_document(
+        &mut self,
+        expected: u64,
+        context: LiveContext,
+        provider: ProviderInstanceId,
+        now: Instant,
+    ) -> Result<(), ErrorCode> {
+        if self.preview_document_retired
+            || self.generation != expected
+            || !self.fresh(now)
+            || self.active.as_slice() != [context]
+            || context.resolved.scope.provider != Some(provider)
+        {
+            return Err(ErrorCode::Stale);
+        }
+        if !self.retire(provider)? {
+            return Err(ErrorCode::Fault);
+        }
+        self.preview_document_retired = true;
+        Ok(())
+    }
+
     pub(crate) fn retire(&mut self, provider: ProviderInstanceId) -> Result<bool, ErrorCode> {
         let Some(index) = self
             .known
