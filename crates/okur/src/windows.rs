@@ -31,6 +31,7 @@ pub fn synthesizers() -> std::sync::Arc<dyn okur_runtime::SynthesizerFactory> {
 
 /// What Okur holds on Windows while it runs, let go as it stops.
 pub struct System {
+    portable: bool,
     /// Settings Center's start options, handed to the platform.
     start_options: Option<okur_windows::start_options::RegistryStartOptions>,
     instance_lock: Option<okur_windows::instance::InstanceLock>,
@@ -58,15 +59,18 @@ impl System {
         let instance_lock = match take_desktop(start) {
             Ok(lock) => lock,
             Err(why) => {
-                if console {
-                    eprintln!("Okur does not start: {}.", why.describe());
+                if console || start == StartKind::Portable {
+                    eprintln!("AllAloud did not start: {}.", why.describe());
                 }
                 return None;
             }
         };
         okur_windows::process::shut_down_last();
+        let portable = start == StartKind::Portable;
         Some(Self {
-            start_options: Some(start_options),
+            portable,
+            // Portable alpha must not expose registry-based sign-in changes.
+            start_options: (!portable).then_some(start_options),
             instance_lock: Some(instance_lock),
             control: None,
             emergency: None,
@@ -85,7 +89,7 @@ impl System {
         let desktop = okur_windows::desktop::thread_desktop()
             .filter(|name| !name.is_empty())
             .ok_or("cannot identify the current Windows desktop")?;
-        self.emergency = Some(serve_emergency(&desktop, &exits.sender())?);
+        self.emergency = Some(serve_emergency(&desktop, self.portable, &exits.sender())?);
         let status = crate::control::Status::of_this_process(session, &desktop);
         self.control = serve_control(session, &desktop, &status, &exits.sender());
         // Windows ending the session: the window's thread waits, briefly, for the exit path,
@@ -160,15 +164,24 @@ impl System {
 /// The former instance may have released its lock just before exiting.
 fn serve_emergency(
     desktop: &str,
+    portable: bool,
     exit: &ExitSender,
 ) -> Result<okur_windows::instance::EmergencyStop, String> {
-    let name = okur_windows::instance::stop_event_name(desktop);
+    let name = if portable {
+        okur_windows::instance::portable_stop_event_name(desktop)
+    } else {
+        okur_windows::instance::stop_event_name(desktop)
+    };
     let mut last_error = String::new();
     for _ in 0..10 {
         let exit = exit.clone();
         match okur_windows::instance::EmergencyStop::start(&name, move || {
             okur_windows::hook::windows::emergency_disable_interception();
-            exit.send(ExitReason::ControlPipe);
+            exit.send(if portable {
+                ExitReason::EmergencyStop
+            } else {
+                ExitReason::ControlPipe
+            });
             // Independent of the engine, speech, Tokio and control pipe.
             std::thread::sleep(std::time::Duration::from_secs(12));
             okur_windows::process::emergency_terminate_self();
@@ -213,6 +226,9 @@ fn take_desktop(
     start: StartKind,
 ) -> Result<okur_windows::instance::InstanceLock, startup::SilentExit> {
     let desktop = okur_windows::desktop::thread_desktop().unwrap_or_default();
+    if start == StartKind::Portable && desktop.is_empty() {
+        return Err(startup::SilentExit::SecureDesktop);
+    }
     let facts = StartFacts {
         kind: start,
         both_shifts_held: okur_windows::process::both_shifts_held(

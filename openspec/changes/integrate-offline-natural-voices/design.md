@@ -181,3 +181,25 @@ and application/site transitions, runtime provider recovery and
 independent stop throughout startup still need qualification. Native
 compilation, actual both-architecture startup, real audio and recovery
 remain open. No production activation or release.
+
+### Portable alpha independent startup/stop boundary
+
+Portable startup shares the desktop ownership mutex but refuses an existing
+instance without asking or replacing it. The portable stop event is separate
+from the installed reader's event. STOP-ALLALOUD sends only that event, with
+no legacy pipe fallback. Establish stop before reading the settings or
+discovering a local voice; poll cancellation on the original bounded probe
+child and end that child before abandoning startup. Do not expose registry
+sign-in controls from portable mode. Unavailable/invalid settings layers
+refuse ordinary startup without rewriting them; validated last-good recovery
+remains available and reports its outcome. The separate safe profile is the
+recovery path, not a destructive reset of the original.
+
+Portable native host requires original helper creation before admitting
+input, retains strict helper fault/close behavior and emits a fixed
+content-free admission marker only after checking live speech, hook, event
+listener, reducer and helper ownership. The marker is not a native acoustic,
+dialog or complete shutdown receipt. Hook/event stop errors, engine lock
+timeout and missing clean original helper drain fault portable shutdown.
+Native original speech drain and complete startup/stop/coexistence remain
+independent gates. No production activation or CI dispatch.

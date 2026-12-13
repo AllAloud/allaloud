@@ -1,0 +1,46 @@
+# Windows closed alpha delivery gates
+
+Owner direction 2026-12-13: consolidate an actual product candidate before
+new hosted CI; no intermediate CI dispatches or repeated founder control
+micro-tests. GUI screenshot qualification remains part of the final batch.
+This is an open work register, not acceptance or authorization to release.
+
+## Functional source work
+
+| Gate | Current disposition | Owner / next concrete action |
+|---|---|---|
+| A01 startup/profile | Candidate exact SAPI/OneCore native verification, portable ownership and early stop implemented; full Windows compile and native proof pending | W1/W2: test exact saved/absent/corrupt profiles and scoped context changes, no silent substitute |
+| A02 stop/recovery | Scoped portable stop event; duplicate refusal; strict helper; actual hook/worker/speech drain and coexistence not accepted | W1/W2: verify startup cancel, stop during reading, blocked native provider, input restoration, no other-reader interference |
+| A03 settings persistence | Actual founder save and restored audible rate 2 on 01bd15d6; original restart exit 1; successor retirement correction unqualified | W1/D0: exact consolidated native restart, unchanged bytes, original drain, no new save |
+| A04 ordinary input/navigation | Existing browser address-bar source regression; actual normal product path not accepted | W1/W3: actual Edge/Chrome address typing, focus race, editable text and native key effects, heading/navigation and Say All |
+| A05 distinct notifications | LAB-P02 open; current time/text compatibility rule can suppress legitimate independent equal notifications | W1/W2: qualify positive provider/action provenance and original C1/W2 output binding; no unconditional global dedup deletion |
+| A06 BlindBase | Synthetic chess evidence does not qualify the real application | W1/W3: corrected actual BlindBase build, identical synthetic tasks and independent native moves/output, separate JAWS/NVDA sessions |
+| A07 multilingual | W0 R2 research accepted as research only; compact mapping and original-owner design pending W2 implementation approval, native A/B not run | W2/D0: one original owner/lease, bounded EGC-safe streaming source map and exact local language routes; W1 native inventory, feasibility and actual audio/stop |
+| A08 distribution | Portable start/stop changes, tester guide and stronger package smoke authored; release package not built | W1: exact immutable ARM64/x64 release archive, package smoke, normal/safe startup, checksum and feedback instructions |
+| A09 visual UI | ADR-14 native controls; dedicated Settings Center candidate, hosted synthetic screenshot gate authored; small-screen/scroll/scale and actual native accessibility pending | W1/W2: final CI screenshots plus native visual/keyboard review, do not count headless as pass |
+| A10 independent acceptance | HOLD | D0: review exact consolidated source, evidence, open faults and authorization before blind-user invitation |
+
+## Consolidated test sequence (not dispatched)
+
+1. Source identity, format, compile, reference regressions and existing
+   security/semantic gates, without relaxing old failure criteria.
+2. Actual x64/ARM64 native startup, package lifecycle, settings and GUI
+   screenshot receipts. Validate original process, native speech state,
+   input and shutdown; actual acoustic/physical evidence is separate.
+3. Actual owned application fixtures: text editing, browser chrome, forms,
+   reading, stop/recovery and equal/distinct notifications. Real BlindBase
+   separately; synthetic evidence cannot substitute for it.
+4. Multilingual P0 local exact voice inventory, six switch directions,
+   source/mark mapping, offline audio, latency, cancellation and native
+   ownership. No implicit installation, cloud fallback or unsupported
+   language claim.
+5. Founder/independent supervised functional and assistive technology
+   review of the exact release package; inspect native GUI screenshots,
+   high contrast, scaling, keyboard and independent screen readers.
+6. D0 disposition and explicit owner authorization before a small closed
+   cohort receives a package. Testers' reports complement, not replace,
+   engineering gates. Dark mode required post-alpha under ADR-14.
+
+No new CI triggers have been enabled in this work register. Existing
+unqualified paths and failed historical evidence remain visible. If a
+native gate is unavailable, disposition is BLOCKED/HOLD, not PASS.

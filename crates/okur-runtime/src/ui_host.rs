@@ -207,7 +207,7 @@ impl UiCloser {
 impl ProcessUiHost {
     /// Starts `okur-ui` from Okur's own folder with `spawner`; `None` when it is not there.
     pub fn start(events: EventSink, spawner: Box<dyn UiSpawner>) -> Option<Self> {
-        Self::start_with_policy(events, spawner, false)
+        Self::start_with_policy(events, spawner, false, false)
     }
 
     /// Private settings session: a lost UI is a fault, not a user closing
@@ -216,13 +216,20 @@ impl ProcessUiHost {
         events: EventSink,
         spawner: Box<dyn UiSpawner>,
     ) -> Option<Self> {
-        Self::start_with_policy(events, spawner, true)
+        Self::start_with_policy(events, spawner, true, false)
+    }
+
+    /// Portable reader requires the original native helper to start before
+    /// admitting input, and treats later disconnect as a runtime failure.
+    pub(crate) fn start_portable(events: EventSink, spawner: Box<dyn UiSpawner>) -> Option<Self> {
+        Self::start_with_policy(events, spawner, true, true)
     }
 
     fn start_with_policy(
         events: EventSink,
         spawner: Box<dyn UiSpawner>,
         strict: bool,
+        await_start: bool,
     ) -> Option<Self> {
         let program = program_path()?;
         if !program.exists() {
@@ -231,6 +238,7 @@ impl ProcessUiHost {
         }
         let (messages, received) = mpsc::sync_channel::<Message>(128);
         let host_events = events.clone();
+        let (started_tx, started_rx) = mpsc::sync_channel(1);
         let open = Arc::new(Mutex::new(OpenWindows::default()));
         std::thread::Builder::new()
             .name("okur-ui writer".to_owned())
@@ -238,8 +246,9 @@ impl ProcessUiHost {
                 let mut running =
                     Running::start(&program, &events, spawner.as_ref(), &open, strict);
                 if strict && running.is_none() {
-                    events.fault("selected settings UI startup failed");
+                    events.fault("required UI startup failed");
                 }
+                let _ = started_tx.send(running.is_some());
                 for message in received {
                     let message = match message {
                         Message::Send(message) => message,
@@ -304,6 +313,11 @@ impl ProcessUiHost {
                 }
             })
             .ok()?;
+        if await_start && started_rx.recv_timeout(Duration::from_secs(5)).ok() != Some(true) {
+            // Dropping the only writer sender retires the original owner;
+            // strict finalization closes its retained process/pipe handles.
+            return None;
+        }
         Some(Self {
             messages,
             events: host_events,

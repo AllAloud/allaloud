@@ -97,6 +97,8 @@ jobs:
       - name: Portable exact startup refusal and native SAPI profile controls
         shell: pwsh
         run: |
+          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur --lib portable_start_never_requests_or_forces_replacement -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-runtime --lib portable_verified_startup_refuses_compatibility_fallback_and_preserves_profile -- --nocapture --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-windows --lib native_exact_profile_ -- --nocapture --test-threads=1

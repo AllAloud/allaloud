@@ -184,6 +184,9 @@ enum Commands {
     #[cfg(windows)]
     /// Ask the Okur running on this desktop to quit, without its question
     Quit,
+    #[cfg(windows)]
+    /// Stop only the portable alpha on this desktop (never the installed reader).
+    QuitPortable,
 }
 
 fn init_logging(cli: &Cli) {
@@ -354,7 +357,7 @@ pub async fn main() -> i32 {
                 fixture: None,
                 speech_log,
                 settings: Some(settings),
-                start: crate::startup::StartKind::Manual,
+                start: crate::startup::StartKind::Portable,
                 console: false,
                 event_trace: None,
             })
@@ -397,6 +400,14 @@ pub async fn main() -> i32 {
             Err(e) => {
                 eprintln!("{e}");
                 std::process::exit(1);
+            }
+        },
+        #[cfg(windows)]
+        Some(Commands::QuitPortable) => match crate::control::quit_portable_this_desktop() {
+            Ok(message) => println!("{message}"),
+            Err(error) => {
+                eprintln!("{error}");
+                return 1;
             }
         },
         Some(Commands::Voices { engine }) => {
@@ -516,6 +527,16 @@ fn setup_command(script: &str, seconds: u64) -> bool {
 /// exists. A hung or crashed adapter cannot prevent ordinary startup here.
 #[cfg(windows)]
 pub(crate) fn bounded_natural_probe() -> Option<(String, String)> {
+    bounded_natural_probe_until(|| false)
+}
+
+#[cfg(windows)]
+pub(crate) fn bounded_natural_probe_until(
+    mut cancelled: impl FnMut() -> bool,
+) -> Option<(String, String)> {
+    if cancelled() {
+        return None;
+    }
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
     let nonce = std::time::SystemTime::now()
@@ -540,6 +561,11 @@ pub(crate) fn bounded_natural_probe() -> Option<(String, String)> {
             .ok()?;
         let deadline = Instant::now() + Duration::from_secs(35);
         loop {
+            if cancelled() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
             match child.try_wait() {
                 Ok(Some(status)) if status.success() => break,
                 Ok(None) if Instant::now() < deadline => {

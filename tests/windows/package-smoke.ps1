@@ -1,5 +1,8 @@
 param([Parameter(Mandatory)][ValidateSet('x64','arm64')][string]$Architecture)
 $ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
+    throw 'Portable launcher qualification requires an isolated hosted Windows runner'
+}
 # Ordinary package smoke never installs system-wide third-party software.
 $env:ALLALOUD_SKIP_VOICE_SETUP = '1'
 $diag = (New-Item -ItemType Directory -Force diagnostics).FullName
@@ -13,7 +16,7 @@ function Record($name,$status,$detail) {
     Write-Host "[$status] $name - $detail"
 }
 function Verify-Package([string]$Path) {
-    $names = @('okur.exe','okur-ui.exe','LICENSE','NOTICE','README.md','xa11y-LICENSE','QUICKSTART.txt','START-ALLALOUD.cmd','STOP-ALLALOUD.cmd','START-SAFE.cmd','SETUP-NATURAL-VOICES.cmd','BUILD.json')
+    $names = @('okur.exe','okur-ui.exe','LICENSE','NOTICE','README.md','xa11y-LICENSE','QUICKSTART.txt','ALPHA-TEST-GUIDE.txt','START-ALLALOUD.cmd','STOP-ALLALOUD.cmd','START-SAFE.cmd','SETUP-NATURAL-VOICES.cmd','BUILD.json')
     $seen = @()
     foreach ($line in Get-Content (Join-Path $Path 'SHA256SUMS.txt')) {
         if ($line -notmatch '^([a-f0-9]{64})  ([^\\/]+)$') { throw "Bad checksum entry: $line" }
@@ -26,34 +29,97 @@ function Verify-Package([string]$Path) {
     $build = Get-Content -Raw (Join-Path $Path 'BUILD.json') | ConvertFrom-Json
     if ($build.architecture -ne $Architecture -or $build.commit -ne (git rev-parse HEAD)) { throw 'Package provenance mismatch' }
 }
+function Confirm-OwnedProcess($Process,[int]$ParentId,[string]$ExpectedImage) {
+    $handle=$Process.Handle
+    $Process.Refresh()
+    if ($handle -eq [IntPtr]::Zero -or $Process.HasExited -or $Process.SessionId -ne [Diagnostics.Process]::GetCurrentProcess().SessionId) { throw 'Original process identity unavailable' }
+    $native=Get-CimInstance Win32_Process -Filter ("ProcessId="+$Process.Id)
+    if (!$native -or $native.ParentProcessId -ne $ParentId) { throw 'Original process parent mismatch' }
+    if ((Get-FileHash -LiteralPath $Process.MainModule.FileName -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $ExpectedImage -Algorithm SHA256).Hash) { throw 'Original process image mismatch' }
+    if ($Process.HasExited -or $Process.Handle -ne $handle) { throw 'Original process identity changed' }
+}
 function Test-Launchers([string]$Path,[string]$Name,[string]$StartName = "START-ALLALOUD.cmd") {
-    if (Get-Process okur -ErrorAction SilentlyContinue) { throw 'Unexpected reader process already running' }
+    if (Get-Process okur,okur-ui -ErrorAction SilentlyContinue) { throw 'Unexpected reader or UI already running' }
     $start = Join-Path $Path $StartName
     $stop = Join-Path $Path 'STOP-ALLALOUD.cmd'
+    $startLog=Join-Path $diag "$Name-start.txt"
     $launcher = $null
     $stopper = $null
+    $reader = $null
+    $ui = $null
+    $duplicate = $null
+    $ready = $false
     try {
-        $launcher = Start-Process cmd.exe -ArgumentList ('/d /c call "' + $start + '"') -PassThru -RedirectStandardOutput (Join-Path $diag "$Name-start.txt") -RedirectStandardError (Join-Path $diag "$Name-start-error.txt")
+        $launcher = Start-Process cmd.exe -ArgumentList ('/d /c call "' + $start + '"') -PassThru -RedirectStandardOutput $startLog -RedirectStandardError (Join-Path $diag "$Name-start-error.txt")
         $deadline = [Diagnostics.Stopwatch]::StartNew()
         do {
             $launcher.Refresh()
             if ($launcher.HasExited) { throw "Start launcher exited early: $($launcher.ExitCode)" }
             $running = @(Get-Process okur -ErrorAction SilentlyContinue)
-            if ($running.Count -eq 1 -and (Get-Process okur-ui -ErrorAction SilentlyContinue)) { break }
+            $helpers = @(Get-Process okur-ui -ErrorAction SilentlyContinue)
+            if ($running.Count -eq 1 -and !$reader) {
+                Confirm-OwnedProcess $running[0] $launcher.Id (Join-Path $Path 'okur.exe')
+                $reader=$running[0]
+            }
+            if ($reader -and $helpers.Count -eq 1 -and !$ui) {
+                Confirm-OwnedProcess $helpers[0] $reader.Id (Join-Path $Path 'okur-ui.exe')
+                $ui=$helpers[0]
+            }
+            if ($reader -and $ui -and !$reader.HasExited -and !$ui.HasExited -and (Test-Path $startLog)) {
+                if ((Get-Content -LiteralPath $startLog) -ccontains 'ALLALOUD_PORTABLE_READY') {
+                    $ready=$true
+                    break
+                }
+            }
             Start-Sleep -Milliseconds 200
-        } while ($deadline.Elapsed.TotalSeconds -lt 55)
-        if (!(Get-Process okur-ui -ErrorAction SilentlyContinue) -or $running.Count -ne 1) { throw 'Reader and UI did not become ready' }
-        $stopper = Start-Process cmd.exe -ArgumentList ('/d /c call "' + $stop + '"') -PassThru -RedirectStandardOutput (Join-Path $diag "$Name-stop.txt") -RedirectStandardError (Join-Path $diag "$Name-stop-error.txt")
-        if (!$stopper.WaitForExit(15000) -or $stopper.ExitCode -ne 0) { throw 'Stop launcher failed' }
-        if (!$launcher.WaitForExit(15000) -or $launcher.ExitCode -ne 0) { throw 'Start launcher did not exit cleanly' }
-        if (Get-Process okur -ErrorAction SilentlyContinue) { throw 'Reader still running' }
-        Record $Name 'passed' 'Actual start and emergency stop launchers'
-    } finally {
-        foreach ($proc in @($launcher,$stopper)) {
-            if ($proc -and !$proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+        } while ($deadline.Elapsed.TotalSeconds -lt 65)
+        if (!$ready) { throw 'Original native reader/UI admission receipt missing' }
+        Confirm-OwnedProcess $reader $launcher.Id (Join-Path $Path 'okur.exe')
+        Confirm-OwnedProcess $ui $reader.Id (Join-Path $Path 'okur-ui.exe')
+        if ($Name -eq 'plain') {
+            # A duplicate start must refuse without altering the original
+            # reader, even with a different candidate settings folder.
+            $duplicateSettings=Join-Path $base 'duplicate-must-not-create'
+            $duplicate=Start-Process (Join-Path $Path 'okur.exe') -ArgumentList ('beta-start --settings "'+$duplicateSettings+'"') -PassThru -RedirectStandardOutput (Join-Path $diag 'duplicate-start.txt') -RedirectStandardError (Join-Path $diag 'duplicate-start-error.txt')
+            if (!$duplicate.WaitForExit(5000) -or $duplicate.ExitCode -eq 0 -or (Test-Path $duplicateSettings)) { throw 'Duplicate portable startup was not safely refused' }
+            Confirm-OwnedProcess $reader $launcher.Id (Join-Path $Path 'okur.exe')
+            Confirm-OwnedProcess $ui $reader.Id (Join-Path $Path 'okur-ui.exe')
+            if (@(Get-Process okur -ErrorAction SilentlyContinue).Count -ne 1) { throw 'Duplicate reader remained' }
+            Record 'duplicate-start' 'passed' 'Original retained reader/helper unchanged; duplicate refused before settings creation'
         }
-        # Isolated hosted runner only: no pre-existing reader was allowed.
-        Get-Process okur,okur-ui -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        $stopper = Start-Process cmd.exe -ArgumentList ('/d /c call "' + $stop + '"') -PassThru -RedirectStandardOutput (Join-Path $diag "$Name-stop.txt") -RedirectStandardError (Join-Path $diag "$Name-stop-error.txt")
+        if (!$stopper.WaitForExit(15000) -or $stopper.ExitCode -ne 0) { throw 'Portable stop launcher failed' }
+        if (!$launcher.WaitForExit(15000) -or $launcher.ExitCode -ne 0) { throw 'Start launcher did not exit cleanly' }
+        if (!$reader.WaitForExit(2000) -or $reader.ExitCode -ne 0 -or !$ui.WaitForExit(2000) -or $ui.ExitCode -ne 0) { throw 'Original reader/helper clean exit not established' }
+        if (Get-Process okur,okur-ui -ErrorAction SilentlyContinue) { throw 'Reader or helper still running' }
+        if ($Name -eq 'plain') {
+            $absent = Start-Process (Join-Path $Path 'okur.exe') -ArgumentList 'quit-portable' -PassThru -RedirectStandardOutput (Join-Path $diag 'absent-stop.txt') -RedirectStandardError (Join-Path $diag 'absent-stop-error.txt')
+            try {
+                if (!$absent.WaitForExit(5000) -or $absent.ExitCode -eq 0) { throw 'Missing portable stop endpoint was not refused' }
+            } finally {
+                if (!$absent.HasExited) { $absent.Kill(); [void]$absent.WaitForExit(2000) }
+                $absent.Dispose()
+            }
+            Record 'absent-stop' 'passed' 'No portable endpoint; explicit failure without legacy pipe fallback'
+        }
+        Record $Name 'passed' 'Original native admission marker, exact retained process identities, scoped stop and clean exit; not acoustic proof'
+    } finally {
+        # Only retained original children may be cleaned up. A failed case
+        # remains a failed case; never kill by image name or arbitrary PID.
+        if ($reader -and !$reader.HasExited) {
+            & (Join-Path $Path 'okur.exe') quit-portable | Out-Null
+            [void]$reader.WaitForExit(15000)
+        }
+        foreach ($proc in @($duplicate,$reader,$ui,$launcher,$stopper)) {
+            if ($proc) {
+                if (!$proc.HasExited) {
+                    Write-Warning ("Forced cleanup of retained process after failure: "+$proc.Id)
+                    $proc.Kill()
+                    [void]$proc.WaitForExit(2000)
+                }
+                $proc.Dispose()
+            }
+        }
     }
 }
 try {
@@ -90,7 +156,7 @@ try {
 } finally {
     if ($share) { Remove-SmbShare -Name $share.Name -Force -ErrorAction SilentlyContinue }
     Remove-Item $base -Recurse -Force -ErrorAction SilentlyContinue
-    foreach ($name in @('plain','path with spaces','safe-start','unc')) {
+    foreach ($name in @('plain','path with spaces','safe-start','unc','duplicate-start','absent-stop')) {
         if ($name -notin @($results | ForEach-Object name)) {Record $name 'not-reached' 'Earlier dependent package step failed'}
     }
     ConvertTo-Json -InputObject @($results.ToArray()) -Depth 4 | Set-Content -Encoding utf8 (Join-Path $diag 'package-results.json')

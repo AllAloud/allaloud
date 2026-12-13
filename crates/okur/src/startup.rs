@@ -16,6 +16,8 @@ use std::time::Duration;
 pub enum StartKind {
     /// By the user: `okur run`, `okur-sr.exe` from the Run box.
     Manual,
+    /// Explicit portable alpha; never replaces an existing instance.
+    Portable,
     /// By Windows' Assistive Technology Manager (`--ease-of-access`).
     EaseOfAccess,
     /// By the sign-in start (`--sign-in`, the Run key).
@@ -25,7 +27,11 @@ pub enum StartKind {
 impl StartKind {
     /// Whether Windows or the sign-in started Okur, not the user.
     pub fn is_automatic(self) -> bool {
-        self != StartKind::Manual
+        matches!(self, StartKind::EaseOfAccess | StartKind::SignIn)
+    }
+
+    pub fn may_replace(self) -> bool {
+        self == StartKind::Manual
     }
 }
 
@@ -83,7 +89,7 @@ pub fn preflight(facts: &StartFacts) -> Result<(), SilentExit> {
     if facts.secure_desktop {
         return Err(SilentExit::SecureDesktop);
     }
-    if facts.kind == StartKind::EaseOfAccess && facts.system_account {
+    if matches!(facts.kind, StartKind::EaseOfAccess | StartKind::Portable) && facts.system_account {
         return Err(SilentExit::SystemOffSecureDesktop);
     }
     Ok(())
@@ -122,7 +128,7 @@ pub fn take_desktop<I: Instances>(
     if let Some(lock) = instances.try_lock(first_wait) {
         return Ok(lock);
     }
-    if kind.is_automatic() {
+    if !kind.may_replace() {
         return Err(SilentExit::AlreadyRunning);
     }
     let pid = instances.ask_to_quit();
@@ -235,6 +241,7 @@ mod tests {
     fn a_free_desktop_is_taken_by_any_start() {
         for kind in [
             StartKind::Manual,
+            StartKind::Portable,
             StartKind::EaseOfAccess,
             StartKind::SignIn,
         ] {
@@ -256,6 +263,22 @@ mod tests {
             assert_eq!(desktop.asked, 0, "{kind:?}");
             assert!(desktop.terminated.is_empty());
         }
+    }
+
+    #[test]
+    fn portable_start_never_requests_or_forces_replacement() {
+        let mut desktop = Desktop::new(true, true, true);
+        assert_eq!(
+            take_desktop(StartKind::Portable, &mut desktop),
+            Err(SilentExit::AlreadyRunning)
+        );
+        assert_eq!(desktop.asked, 0);
+        assert!(desktop.terminated.is_empty());
+        let system = StartFacts {
+            system_account: true,
+            ..facts(StartKind::Portable)
+        };
+        assert_eq!(preflight(&system), Err(SilentExit::SystemOffSecureDesktop));
     }
 
     /// A manual start replaces the running copy: asked to quit, and ended if it stays.

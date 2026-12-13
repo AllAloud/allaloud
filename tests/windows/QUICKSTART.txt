@@ -20,12 +20,22 @@ only screen reader. Keep your usual screen reader available and know how to stop
 2. Test in Notepad or a browser. Insert+T reads the window title; Insert+Tab
    reads current focus. CapsLock can substitute for Insert in laptop mode.
 3. Run STOP-ALLALOUD.cmd in another window or press Ctrl+C in the reader console.
+   STOP-ALLALOUD targets only the portable instance on this desktop, including
+   during first-run voice discovery. It does not send a quit request to an
+   installed Okur or another screen reader. A second portable start refuses
+   to replace an existing Okur/AllAloud instance; stop the first explicitly.
+   The startup console prints ALLALOUD_PORTABLE_READY after native speech,
+   UI-helper startup and input admission checks (not an acoustic proof).
+   A startup refusal or damaged configuration leaves saved settings intact.
+   Use START-SAFE.cmd with its separate profile if normal startup refuses.
+   Keep your usual reader available; simultaneous operation is not qualified.
 
 For desktop layout, change the saved keyboard layout in Settings Center.
 Insert remains the familiar reader key in desktop mode. The ordinary
 launcher does not replace the chosen keyboard layout on restart.
 
-Settings are isolated from the upstream Okur default profile. The executable
+Settings are isolated from the upstream Okur default profile. The portable
+launcher does not expose registry-based sign-in changes. The executable
 still identifies itself as Okur during feasibility testing. Speech uses the
 system synthesizer. No installer, signing or automatic startup is included.
 BUILD.json records architecture and commit; SHA256SUMS.txt records checksums.

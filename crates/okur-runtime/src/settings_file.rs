@@ -63,6 +63,12 @@ impl SettingsFolder {
         &self.folder
     }
 
+    /// Read-only pre-admission report; leaves the report available for the
+    /// normal accessible runtime recovery notice.
+    pub fn startup_load_report(&self) -> Option<SettingsLoadReport> {
+        self.load_report.lock().ok().and_then(|report| *report)
+    }
+
     /// The saved layers. A missing file is an empty layer; a file that cannot be read is
     /// logged and left out.
     pub fn load(&self) -> SettingsLayers {

@@ -1,0 +1,62 @@
+ALLALOUD CLOSED WINDOWS ALPHA - TEST GUIDE
+
+Use only a package that has been specifically approved for the closed alpha.
+This is not a replacement for your usual reader. Keep your usual reader
+available, and test each reader separately until coexistence is qualified.
+Do not use confidential documents, financial transactions or important work.
+
+BEFORE STARTING
+Read QUICKSTART.txt. Select the correct Windows architecture. Extract all
+files into a native Windows folder. Keep the original ZIP and BUILD.json.
+No administrator rights, automatic installation or registry changes are
+required by the ordinary launcher. Do not disable Windows security.
+
+START AND STOP
+Run START-ALLALOUD.cmd. If startup refuses, use your usual reader and
+START-SAFE.cmd. Run STOP-ALLALOUD.cmd from another window to stop the
+portable instance, including during startup. Ctrl+C in the console is
+another stop request. If input remains impaired, use your usual recovery
+route; sign out or restart Windows if necessary. Stop testing and report
+the issue before attempting another launch. Do not change system security.
+
+SUGGESTED SYNTHETIC TASKS
+1. Open a new Notepad document. Type a short fictional sentence, then
+   navigate characters and words, select, edit and undo. Confirm the
+   actual text and caret, not just spoken feedback.
+2. In Edge or Chrome, type a harmless address or search term in the
+   address bar, then read a page with headings, links and editable fields.
+   Check heading navigation, normal typing, Say All, interruption and
+   returning to the page. Report any swallowed or duplicated key.
+3. Open Settings Center with Insert+6. Navigate by keyboard; change
+   speech rate, save and restart. Confirm the selected voice and rate
+   without changing anything on the second visit. Check Apply/OK/Cancel.
+4. If the build is explicitly qualified for multilingual speech, read
+   short English, Hebrew and Russian synthetic texts with an isolated
+   foreign word, and verify the voice changes and returns. Do not infer
+   support for unqualified language routes.
+5. If a qualified BlindBase build and synthetic game are provided, play
+   and review moves, rewind, repeat an equal announcement and switch
+   panes. Report missed, duplicated or out-of-order moves and speech.
+6. Stop AllAloud. Verify normal typing and your usual reader work again.
+
+FEEDBACK - PLAIN TEXT
+Build / architecture (from BUILD.json):
+Windows version:
+Application and version:
+Usual screen reader (name/version):
+Speech provider and voice, if known:
+Task:
+Exact steps:
+Expected behavior:
+Actual behavior:
+Could you stop AllAloud and recover?
+Does the issue repeat?
+Optional display scale / theme / keyboard layout:
+
+Use fictional test text. Do not include personal documents, passwords,
+account details, or logs containing private content. Do not send raw logs
+unless specifically requested, reviewed and redacted. Feedback is shared
+manually through the agreed private test channel. No automatic upload.
+
+A failure of input, stop, recovery, privacy or speech is a stop-testing
+condition, not an invitation to keep retrying.

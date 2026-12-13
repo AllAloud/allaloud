@@ -351,8 +351,9 @@ impl Exits {
         self.sender.clone()
     }
 
-    #[cfg(test)]
-    pub(crate) fn try_reason(&mut self) -> Option<ExitReason> {
+    /// Nonblocking startup cancellation; only the original exit receiver
+    /// may consume this. The caller must stop rather than admit input.
+    pub fn try_reason(&mut self) -> Option<ExitReason> {
         self.received.try_recv().ok()
     }
 }
@@ -2296,6 +2297,11 @@ where
         sender: exit_tx,
         received: mut exit_rx,
     } = exits;
+    if portable {
+        if let Ok(reason) = exit_rx.try_recv() {
+            return Ok(reason);
+        }
+    }
     // Speech on its own thread, which makes the synthesizer it calls: the keyboard hook never
     // waits for a synthesizer.
     let reading_pilot = shared_reading.is_some();
@@ -2472,9 +2478,17 @@ where
     let mut ui_closer = None;
     let ui = if settings_only || preview {
         ProcessUiHost::start_selected_settings(event_tx.clone(), ui_spawner)
+    } else if portable {
+        ProcessUiHost::start_portable(event_tx.clone(), ui_spawner)
     } else {
         ProcessUiHost::start(event_tx.clone(), ui_spawner)
     };
+    if portable && ui.is_none() {
+        event_tx.retire_on_shutdown();
+        return Err(RuntimeError::EventSource(
+            "Required portable UI helper unavailable; keyboard hook not installed".into(),
+        ));
+    }
     if let Some(ui) = ui {
         ui_closer = Some(ui.closer());
         engine.set_ui(Box::new(ui));
@@ -2785,6 +2799,22 @@ where
         drain_confirmed: drain_confirmed.clone(),
     });
 
+    if portable && exit_rx.is_empty() {
+        if healthy.load(std::sync::atomic::Ordering::Acquire)
+            && hook.is_active()
+            && event_listener.is_active()
+            && speech_idle.is_healthy()
+            && !event_task.is_finished()
+            && ui_closer.is_some()
+        {
+            // Fixed content-free admission receipt, not an acoustic claim.
+            // The package verifier also retains the original reader/helper.
+            println!("ALLALOUD_PORTABLE_READY");
+        } else {
+            healthy.store(false, std::sync::atomic::Ordering::Release);
+            exit_tx.send(ExitReason::RuntimeFault);
+        }
+    }
     if !is_fixture {
         say_to_console(console, "[Okur] Ready in live native navigation mode.");
     }
@@ -2859,7 +2889,7 @@ where
     }
     if let Err(error) = if settings_only { Ok(()) } else { hook.stop() } {
         tracing::error!(%error, "keyboard hook stop failed");
-        if reading_pilot {
+        if reading_pilot || portable {
             reason = ExitReason::RuntimeFault;
         }
     }
@@ -2878,7 +2908,7 @@ where
     }
     if let Err(error) = event_listener.stop() {
         tracing::error!(%error, "event listener stop failed");
-        if reading_pilot {
+        if reading_pilot || portable {
             reason = ExitReason::RuntimeFault;
         }
     }
@@ -2932,6 +2962,9 @@ where
         }
         None => {
             tracing::error!("the engine is held: Okur goes without its last words");
+            if portable {
+                reason = ExitReason::RuntimeFault;
+            }
             false
         }
     };
@@ -2940,8 +2973,8 @@ where
     }
     if let Some(ui) = ui_closer {
         let clean = ui.close(std::time::Duration::from_millis(500));
-        if (settings_only || preview) && !clean {
-            tracing::error!("original selected UI helper exit/pipe drain unestablished");
+        if (settings_only || preview || portable) && !clean {
+            tracing::error!("original required UI helper exit/pipe drain unestablished");
             reason = ExitReason::RuntimeFault;
         }
     }

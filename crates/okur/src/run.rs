@@ -232,9 +232,28 @@ pub async fn run(config: RunConfig) {
     okur_runtime::host::log_panics();
     // The system's say on whether this start goes on (on Windows, the sign-in start as the
     // user chose, one copy per desktop).
+    let portable = portable_startup.is_some();
     let Some(mut system) = System::start(start, console) else {
+        if portable {
+            fail(true, "AllAloud did not start. Stop any existing AllAloud instance first; no running reader was replaced.");
+        }
         return;
     };
+    let mut exits = Exits::new();
+    // Arm the independent stop before potentially slow saved-profile reads
+    // or voice discovery, not merely before ordinary input admission.
+    if portable {
+        if let Err(error) = system.serve(&exits, console) {
+            system.stop();
+            fail(true, &format!("Could not establish safe shutdown: {error}"));
+        }
+        let stop = exits.sender();
+        tokio::spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                stop.send(okur_runtime::host::ExitReason::Interrupted);
+            }
+        });
+    }
 
     // The first start for this user, before Okur has a settings folder of theirs, opens the
     // Startup Wizard, as JAWS's runs once it is installed; the folder is made then, so the
@@ -256,7 +275,11 @@ pub async fn run(config: RunConfig) {
         .as_ref()
         .map(|folder| folder.load())
         .unwrap_or_default();
-    let portable = portable_startup.is_some();
+    if portable && exits.try_reason().is_some() {
+        system.stop();
+        println!("AllAloud startup cancelled.");
+        return;
+    }
     if let Some(policy) = portable_startup {
         // Only discover an existing local voice after owning the desktop
         // instance and confirming that no saved configuration was loaded.
@@ -271,10 +294,20 @@ pub async fn run(config: RunConfig) {
                         .as_ref()
                         .is_some_and(|folder| portable_profile_is_new(folder.folder())) =>
             {
-                let voice = crate::cli::bounded_natural_probe().map(|(id, name)| {
+                let mut stopped = false;
+                let voice = crate::cli::bounded_natural_probe_until(|| {
+                    stopped |= exits.try_reason().is_some();
+                    stopped
+                })
+                .map(|(id, name)| {
                     println!("Experimental natural voice: {name}");
                     id
                 });
+                if stopped {
+                    system.stop();
+                    println!("AllAloud startup cancelled.");
+                    return;
+                }
                 if voice.is_none() {
                     println!("No qualified local natural voice; using Windows speech. See SETUP-NATURAL-VOICES.cmd.");
                 }
@@ -295,6 +328,24 @@ pub async fn run(config: RunConfig) {
             }
         }
         policy.apply(&mut layers, still_fresh);
+    }
+    if portable {
+        if exits.try_reason().is_some() {
+            system.stop();
+            println!("AllAloud startup cancelled.");
+            return;
+        }
+        if let Some(folder) = settings_folder.as_ref() {
+            if let Some(report) = folder.startup_load_report() {
+                if report.unavailable != 0 || report.invalid != 0 {
+                    system.stop();
+                    fail(true, "AllAloud settings could not be read safely. Saved files were not replaced. Use START-SAFE.cmd for recovery.");
+                }
+                if report.recovered != 0 {
+                    println!("AllAloud recovered a validated last-good settings layer.");
+                }
+            }
+        }
     }
     let saved = layers.resolve(None, None);
     let mut settings = saved.clone();
@@ -332,15 +383,16 @@ pub async fn run(config: RunConfig) {
         (VirtualBuffer::from_aom(&empty_doc), false)
     };
 
-    // Every way out comes here: the runtime takes it from the first.
-    let exits = Exits::new();
-    // What the system asks to stop Okur by, and tells while it runs.
-    if let Err(error) = system.serve(&exits, console) {
-        system.stop();
-        fail(
-            console,
-            &format!("Could not establish safe shutdown: {error}"),
-        );
+    // Ordinary starts retain the established startup order. Portable
+    // starts have already armed the independent stop above.
+    if !portable {
+        if let Err(error) = system.serve(&exits, console) {
+            system.stop();
+            fail(
+                console,
+                &format!("Could not establish safe shutdown: {error}"),
+            );
+        }
     }
     let platform = system.platform(event_trace);
     let config = Config {

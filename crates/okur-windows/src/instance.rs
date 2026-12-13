@@ -45,6 +45,12 @@ pub fn stop_event_name(desktop: &str) -> String {
     format!(r"Local\Okur-stop-{}", object_part(desktop))
 }
 
+/// Portable alpha has a distinct stop target, but shares the ordinary
+/// desktop mutex to prevent a competing Okur instance.
+pub fn portable_stop_event_name(desktop: &str) -> String {
+    format!(r"Local\AllAloud-portable-stop-{}", object_part(desktop))
+}
+
 /// Waiter for the emergency stop event; lives until the reader exits.
 pub struct EmergencyStop {
     _thread: std::thread::JoinHandle<()>,

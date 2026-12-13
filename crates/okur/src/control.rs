@@ -151,6 +151,16 @@ pub fn quit_this_desktop() -> Result<String, String> {
     }
 }
 
+/// Only the portable alpha's independent, session-local endpoint.
+pub fn quit_portable_this_desktop() -> Result<String, String> {
+    let desktop = okur_windows::desktop::thread_desktop()
+        .filter(|name| !name.is_empty())
+        .ok_or("Cannot identify the current Windows desktop.")?;
+    instance::signal_stop(&instance::portable_stop_event_name(&desktop))
+        .map_err(|_| "No portable AllAloud stop endpoint is available on this desktop. No other reader was asked to stop.".to_owned())?;
+    Ok("AllAloud portable stop requested; independent emergency timeout armed.".into())
+}
+
 /// This desktop's copies, through the lock and the control pipe.
 pub struct SystemInstances {
     lock: String,
