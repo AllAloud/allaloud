@@ -230,6 +230,35 @@ jobs:
           $ui=(Get-FileHash -Algorithm SHA256 -LiteralPath 'target/debug/okur-ui.exe').Hash
           $test=(Get-FileHash -Algorithm SHA256 -LiteralPath $q).Hash
           & $q -Executable 'target/debug/okur-ui.exe' -ReceiptPath "$env:RUNNER_TEMP/native-ui-dialog.json" -ExpectedSource $env:GITHUB_SHA -ExpectedUiSha256 $ui -ExpectedTestSha256 $test -Architecture '${{ matrix.arch }}' -AuthorizedDiagnostic
+      - name: Actual native Settings Center screenshots and geometry
+        id: native-settings-gui
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $dir=Join-Path $env:RUNNER_TEMP 'native-settings-gui'
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          $env:ALLALOUD_GUI_FIXTURES=$dir
+          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-core --lib windows_alpha_gui_export_synthetic_settings_models -- --nocapture --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur-ui --bin okur-ui settings_center_reserves_pane_and_separate_footer -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $q='openspec/changes/stabilize-windows-baseline/qualification/test-native-settings-gui.ps1'
+          $ui=(Get-FileHash -Algorithm SHA256 -LiteralPath 'target/debug/okur-ui.exe').Hash
+          $test=(Get-FileHash -Algorithm SHA256 -LiteralPath $q).Hash
+          $failed=$false
+          foreach($name in @('private-profile','ordinary-synthesizer','ordinary-search')){
+            $fixture=Join-Path $dir ($name+'.json')
+            try {
+              & $q -Executable 'target/debug/okur-ui.exe' -ReceiptPath (Join-Path $dir ($name+'-receipt.json')) -ExpectedSource $env:GITHUB_SHA -ExpectedUiSha256 $ui -ExpectedTestSha256 $test -Architecture '${{ matrix.arch }}' -GuiFixture $fixture -ExpectedFixtureSha256 (Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash -ScreenshotPath (Join-Path $dir ($name+'.png')) -AuthorizedDiagnostic
+            } catch { $failed=$true; Write-Warning $_ }
+          }
+          if($failed){throw 'Native GUI screenshot or geometry qualification incomplete'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-native-gui-${{ matrix.arch }}-${{ github.sha }}
+          path: ${{ runner.temp }}/native-settings-gui
+          if-no-files-found: warn
       - name: Actual native Edge private document and retained refetch
         shell: pwsh
         run: |
@@ -470,6 +499,15 @@ jobs:
           path: ${{ runner.temp }}/allaloud-pending-guest
           if-no-files-found: error
           retention-days: 7
+      - name: Native Settings Center visual qualification (mandatory final gate)
+        shell: pwsh
+        run: |
+          if ('${{ steps.native-settings-gui.outcome }}' -cne 'success') { throw 'Native GUI screenshots and geometry are required for alpha' }
+          $dir=Join-Path $env:RUNNER_TEMP 'native-settings-gui'
+          foreach($name in @('private-profile','ordinary-synthesizer','ordinary-search')){
+            $r=Get-Content -Raw -LiteralPath (Join-Path $dir ($name+'-receipt.json')) | ConvertFrom-Json
+            if (!$r.gui_pass -or !$r.clean_exit -or !$r.requested_focus_verified -or $r.forced -or $r.source -cne $env:GITHUB_SHA -or $r.screenshot_sha256 -ne (Get-FileHash -LiteralPath (Join-Path $dir ($name+'.png')) -Algorithm SHA256).Hash) { throw 'Native screenshot receipt invalid' }
+          }
       - name: Actual native synthetic dialog qualification (mandatory final gate)
         shell: pwsh
         run: |

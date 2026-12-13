@@ -171,6 +171,9 @@ fn without_empty_labels(mut layout: Layout) -> Layout {
 }
 
 fn laid_out(dialog: &DialogSpec) -> Layout {
+    if is_settings_center(dialog) {
+        return settings_center_layout(dialog);
+    }
     if dialog.controls.iter().any(|c| {
         matches!(
             c.kind,
@@ -184,6 +187,143 @@ fn laid_out(dialog: &DialogSpec) -> Layout {
         list_layout(dialog)
     } else {
         form_layout(dialog)
+    }
+}
+
+// Identify the actual Settings Center protocol shape, not its localized
+// window title. Quick Settings and ordinary list dialogs remain unchanged.
+pub fn is_settings_center(dialog: &DialogSpec) -> bool {
+    let has = |id: &str, kind: fn(&ControlKind) -> bool| {
+        dialog.controls.iter().any(|c| c.id == id && kind(&c.kind))
+    };
+    has("search", |k| matches!(k, ControlKind::SearchBox { .. }))
+        && has("tree", |k| matches!(k, ControlKind::Tree { .. }))
+        && has("results", |k| matches!(k, ControlKind::ListBox { .. }))
+        && has("description", |k| matches!(k, ControlKind::Note { .. }))
+        && has("application", |k| matches!(k, ControlKind::Choice { .. }))
+        && has("apply", |k| matches!(k, ControlKind::Button { .. }))
+        && has("ok", |k| matches!(k, ControlKind::Button { .. }))
+        && has("cancel", |k| matches!(k, ControlKind::Button { .. }))
+        && dialog.controls.len() == 8
+}
+
+const SETTINGS_TREE_WIDTH: i16 = 180;
+const SETTINGS_BODY_TOP: i16 = 34;
+pub const SETTINGS_BODY_HEIGHT: i16 = 140;
+pub const SETTINGS_GAP: i16 = 8;
+const SETTINGS_WIDTH: i16 = MARGIN + SETTINGS_TREE_WIDTH + SETTINGS_GAP + PAGE_WIDTH + MARGIN;
+
+// Reserve the full pane at creation, even if its first message is delayed.
+// The native page can grow the body later; all footer controls stay below it.
+fn settings_center_layout(dialog: &DialogSpec) -> Layout {
+    let mut items = Vec::new();
+    let mut ids = Vec::new();
+    let body_bottom = SETTINGS_BODY_TOP + SETTINGS_BODY_HEIGHT;
+    let footer = body_bottom + SETTINGS_GAP + 50;
+    for (index, control) in dialog.controls.iter().enumerate() {
+        let id = window_id(index, &control.id);
+        ids.push(id);
+        let start = items.len();
+        match control.id.as_str() {
+            "search" => {
+                push_labelled(
+                    &mut items,
+                    control,
+                    id,
+                    (MARGIN, MARGIN, SETTINGS_WIDTH - MARGIN),
+                );
+                // SearchBox's existing label is useful to a sighted tester.
+                items[start].style |= WS_VISIBLE;
+            }
+            "tree" | "results" => {
+                items.push(Item {
+                    class: Class::Static,
+                    style: WS_CHILD | WS_VISIBLE,
+                    x: MARGIN,
+                    y: SETTINGS_BODY_TOP - 10,
+                    cx: SETTINGS_TREE_WIDTH,
+                    cy: 9,
+                    id: LABEL_ID,
+                    text: control.label.clone(),
+                });
+                let (class, style) = if control.id == "tree" {
+                    (
+                        Class::Named("SysTreeView32"),
+                        TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT | TVS_SHOWSELALWAYS,
+                    )
+                } else {
+                    (Class::Named("LISTBOX"), LBS_NOTIFY | LBS_NOINTEGRALHEIGHT)
+                };
+                items.push(Item {
+                    class,
+                    style: WS_CHILD
+                        | WS_VISIBLE
+                        | WS_BORDER
+                        | WS_TABSTOP
+                        | WS_GROUP
+                        | WS_VSCROLL
+                        | style,
+                    x: MARGIN,
+                    y: SETTINGS_BODY_TOP,
+                    cx: SETTINGS_TREE_WIDTH,
+                    cy: SETTINGS_BODY_HEIGHT,
+                    id,
+                    text: String::new(),
+                });
+            }
+            "description" => {
+                push_note(
+                    &mut items,
+                    id,
+                    &control.label,
+                    (
+                        MARGIN,
+                        body_bottom + SETTINGS_GAP,
+                        SETTINGS_WIDTH - 2 * MARGIN,
+                    ),
+                );
+            }
+            "application" => {
+                push_labelled(
+                    &mut items,
+                    control,
+                    id,
+                    (
+                        MARGIN,
+                        footer,
+                        SETTINGS_WIDTH - MARGIN - 3 * (BUTTON_WIDTH + 6) - 8,
+                    ),
+                );
+            }
+            "apply" | "ok" | "cancel" => {
+                let column = match control.id.as_str() {
+                    "apply" => 0,
+                    "ok" => 1,
+                    _ => 2,
+                };
+                let x = SETTINGS_WIDTH - MARGIN - (3 - column) * BUTTON_WIDTH - (2 - column) * 6;
+                let default = matches!(control.kind, ControlKind::Button { default: true });
+                items.push(button(
+                    id,
+                    &control.label,
+                    default,
+                    column == 0,
+                    (x, footer),
+                ));
+            }
+            _ => unreachable!("settings center shape verified"),
+        }
+        if control.hidden {
+            for item in &mut items[start..] {
+                item.style &= !WS_VISIBLE;
+            }
+        }
+    }
+    Layout {
+        width: SETTINGS_WIDTH,
+        height: footer + BUTTON_HEIGHT + MARGIN,
+        items,
+        ids,
     }
 }
 
@@ -1100,7 +1240,7 @@ pub fn encode_pane(title: &str, layout: &Layout) -> Vec<u32> {
         title,
         layout,
         WS_EX_CONTROLPARENT,
-        WS_CHILD | WS_VISIBLE | DS_SETFONT | DS_CONTROL,
+        WS_CHILD | DS_SETFONT | DS_CONTROL,
     )
 }
 
@@ -1167,6 +1307,89 @@ mod tests {
             enabled: true,
             hidden: false,
         }
+    }
+
+    #[test]
+    fn settings_center_reserves_pane_and_separate_footer() {
+        let spec = DialogSpec {
+            id: 47,
+            title: "Localized settings".into(),
+            keys: Vec::new(),
+            controls: vec![
+                control(
+                    "search",
+                    "Search",
+                    ControlKind::SearchBox {
+                        text: String::new(),
+                    },
+                ),
+                control(
+                    "tree",
+                    "",
+                    ControlKind::Tree {
+                        items: Vec::new(),
+                        selected: 0,
+                    },
+                ),
+                Control {
+                    hidden: true,
+                    ..control(
+                        "results",
+                        "Results",
+                        ControlKind::ListBox {
+                            items: Vec::new(),
+                            selected: 0,
+                        },
+                    )
+                },
+                control(
+                    "description",
+                    "",
+                    ControlKind::Note {
+                        text: "Help".into(),
+                    },
+                ),
+                control("apply", "Apply", ControlKind::Button { default: false }),
+                control("ok", "OK", ControlKind::Button { default: true }),
+                control("cancel", "Cancel", ControlKind::Button { default: false }),
+                control(
+                    "application",
+                    "Application",
+                    ControlKind::Choice {
+                        options: vec!["Default".into()],
+                        selected: 0,
+                    },
+                ),
+            ],
+        };
+        assert!(is_settings_center(&spec));
+        let laid = layout(&spec);
+        let by_id = |index: usize| {
+            laid.items
+                .iter()
+                .find(|item| item.id == laid.ids[index])
+                .unwrap()
+        };
+        let tree = by_id(1);
+        let results = by_id(2);
+        assert_eq!(
+            (tree.x, tree.y, tree.cx, tree.cy),
+            (results.x, results.y, results.cx, results.cy)
+        );
+        let pane_right = tree.x + tree.cx + SETTINGS_GAP + PAGE_WIDTH;
+        assert!(pane_right <= laid.width - MARGIN);
+        assert!(by_id(3).y > tree.y + SETTINGS_BODY_HEIGHT);
+        let application = by_id(7);
+        for i in 4..=6 {
+            assert!(by_id(i).y > by_id(3).y + by_id(3).cy);
+            assert!(by_id(i).x > application.x + application.cx);
+            assert!(by_id(i).x + by_id(i).cx <= laid.width - MARGIN);
+        }
+        assert!(by_id(4).x + by_id(4).cx < by_id(5).x);
+        assert!(by_id(5).x + by_id(5).cx < by_id(6).x);
+        assert_eq!(laid.ids.len(), spec.controls.len());
+        assert_eq!(by_id(5).id, IDOK);
+        assert_eq!(by_id(6).id, IDCANCEL);
     }
 
     fn sample() -> DialogSpec {

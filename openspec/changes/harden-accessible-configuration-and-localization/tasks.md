@@ -23,3 +23,10 @@
 - [ ] Implement only assigned scope using contract-implementation.md; preserve legacy adapters and corpus.
 - [ ] Run every applicable concrete case and distinct source obligation in acceptance.md; record exact result per provider.
 - [ ] Verify rollback, performance and privacy gates; no unsupported feature counts as pass.
+
+## Owner-mandated Windows alpha GUI gate
+- [ ] Native Settings Center dedicated layout; dynamic panes, search, focus, footer, long-page scrolling and small work-area reflow.
+- [ ] Review actual synthetic native renderer screenshots and geometry on hosted x64/ARM64; record measured DPI and exact executable/source identities. No screenshots of personal desktops.
+- [ ] Verify real reader UI integration, high contrast, 100/125/150/200% scaling, keyboard-only, JAWS/NVDA/Narrator interoperability and accessible recovery. Unavailable environments stay blocked.
+- [ ] Required post-alpha native dark theme, system/light/dark preference and contrast/keyboard/AT qualification (not first-alpha release blocker).
+- [ ] Record owner ADR-14 supersession of cross-platform GUI framework evaluation; no framework implementation unless reopened by separate owner decision.

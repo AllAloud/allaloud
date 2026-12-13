@@ -89,6 +89,8 @@ struct OpenDialog {
     controls: Vec<OpenControl>,
     /// A wizard's page: a child of its sheet, whose keys the sheet's dialog manager runs.
     page: bool,
+    /// Settings Center uses the dedicated two-column template.
+    settings_center: bool,
     /// Bounded observation of the exact foreground window after show.
     pending_shown: Option<Instant>,
     /// The dialog's own keys ([`okur_ui_model::DialogShortcut`]), as virtual key and
@@ -228,6 +230,7 @@ pub fn show(spec: &DialogSpec) {
                 previous,
                 controls,
                 page: false,
+                settings_center: template::is_settings_center(spec),
                 pending_shown: None,
                 keys: spec
                     .keys
@@ -388,6 +391,19 @@ pub fn show_pane(id: u32, page: &DialogSpec) {
         let _ = unsafe { DestroyWindow(old) };
     }
     adopt_page(pane, page, &layout.ids);
+    let settings_center = DIALOGS.with(|d| {
+        d.try_borrow()
+            .ok()
+            .is_some_and(|d| d.iter().any(|o| o.window == parent && o.settings_center))
+    });
+    if settings_center {
+        if !place_settings_pane(id, parent, pane) {
+            eprintln!("okur-ui: native settings pane geometry unavailable");
+            forget_page(pane);
+            let _ = unsafe { DestroyWindow(pane) };
+        }
+        return;
+    }
     // Right of the tree, its top level with the tree's; the dialog as wide and tall as needed.
     let tree = find(id, "tree").and_then(|(window, window_id, _, _)| {
         // SAFETY: a child of our own dialog.
@@ -447,7 +463,167 @@ pub fn show_pane(id: u32, page: &DialogSpec) {
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
+        let _ = ShowWindow(pane, windows::Win32::UI::WindowsAndMessaging::SW_SHOWNA);
     }
+}
+
+/// Place the native child in the reserved column. Reflow footer controls
+/// using actual client rectangles and dialog-unit scaling, never a fixed
+/// pixel offset. Keep focus and native control identities unchanged.
+fn place_settings_pane(id: u32, parent: HWND, pane: HWND) -> bool {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MapWindowPoints, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, MapDialogRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+        SW_SHOWNA,
+    };
+    fn client_rect(parent: HWND, window: HWND) -> Option<RECT> {
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(window, &mut r) }.ok()?;
+        let mut corners = [
+            POINT {
+                x: r.left,
+                y: r.top,
+            },
+            POINT {
+                x: r.right,
+                y: r.bottom,
+            },
+        ];
+        unsafe {
+            MapWindowPoints(None, Some(parent), &mut corners);
+        }
+        Some(RECT {
+            left: corners[0].x,
+            top: corners[0].y,
+            right: corners[1].x,
+            bottom: corners[1].y,
+        })
+    }
+    let Some((tree, _)) = with_label(id, "tree") else {
+        return false;
+    };
+    let Some((results, _)) = with_label(id, "results") else {
+        return false;
+    };
+    let Some(tree_rect) = client_rect(parent, tree) else {
+        return false;
+    };
+    let Some(pane_rect) = client_rect(parent, pane) else {
+        return false;
+    };
+    let mut units = RECT {
+        left: 0,
+        top: 0,
+        right: i32::from(template::SETTINGS_GAP),
+        bottom: i32::from(template::SETTINGS_BODY_HEIGHT),
+    };
+    if unsafe { MapDialogRect(parent, &mut units) }.is_err() {
+        return false;
+    }
+    let gap = units.right;
+    let desired = (pane_rect.bottom - pane_rect.top).max(units.bottom);
+    let delta = desired - (tree_rect.bottom - tree_rect.top);
+    let mut footer = Vec::new();
+    for name in ["description", "application", "apply", "ok", "cancel"] {
+        let Some((item, label)) = with_label(id, name) else {
+            return false;
+        };
+        for control in std::iter::once(item)
+            .chain(label.filter(|_| matches!(name, "description" | "application")))
+        {
+            let Some(rect) = client_rect(parent, control) else {
+                return false;
+            };
+            footer.push((control, rect));
+        }
+    }
+    let mut outer = RECT::default();
+    if unsafe { GetWindowRect(parent, &mut outer) }.is_err() {
+        return false;
+    }
+    let monitor = unsafe { MonitorFromWindow(parent, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        return false;
+    }
+    let width = outer.right - outer.left;
+    let height = outer.bottom - outer.top + delta;
+    let area = info.rcWork;
+    // Never conceal an overflowing pane by clipping it silently. A larger
+    // page/smaller work area needs a scrolling design before alpha acceptance.
+    if width > area.right - area.left || height > area.bottom - area.top {
+        return false;
+    }
+    let left = outer.left.clamp(area.left, area.right - width);
+    let top = outer.top.clamp(area.top, area.bottom - height);
+    unsafe {
+        if delta != 0 || left != outer.left || top != outer.top {
+            if SetWindowPos(
+                parent,
+                None,
+                left,
+                top,
+                width,
+                height,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+            .is_err()
+            {
+                return false;
+            }
+        }
+        for control in [tree, results] {
+            if SetWindowPos(
+                control,
+                None,
+                tree_rect.left,
+                tree_rect.top,
+                tree_rect.right - tree_rect.left,
+                desired,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+            .is_err()
+            {
+                return false;
+            }
+        }
+        for (control, rect) in footer {
+            if SetWindowPos(
+                control,
+                None,
+                rect.left,
+                rect.top + delta,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+            .is_err()
+            {
+                return false;
+            }
+        }
+        if SetWindowPos(
+            pane,
+            None,
+            tree_rect.right + gap,
+            tree_rect.top,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+        .is_err()
+        {
+            return false;
+        }
+        let _ = ShowWindow(pane, SW_SHOWNA);
+    }
+    true
 }
 
 /// Gives each control of a dialog just created its value, and dims those not available. Radio
@@ -1819,6 +1995,7 @@ pub(crate) fn adopt_page(window: HWND, spec: &DialogSpec, ids: &[u16]) {
                 previous: HWND::default(),
                 controls,
                 page: true,
+                settings_center: false,
                 pending_shown: None,
                 keys: Vec::new(),
             });
