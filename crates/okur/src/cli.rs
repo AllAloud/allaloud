@@ -154,6 +154,9 @@ enum Commands {
         /// Skip external natural voice discovery and use OneCore first.
         #[arg(long)]
         safe: bool,
+        /// Explicit isolated founder test. Requires the reviewed external supervisor.
+        #[arg(long, conflicts_with_all = ["safe", "debug_log", "speech_log"])]
+        supervised_test: bool,
         /// Write diagnostic events to a file, not the live console.
         #[arg(long)]
         debug_log: Option<String>,
@@ -202,6 +205,22 @@ fn init_logging(cli: &Cli) {
 /// Runs the console program's command; the exit code.
 pub async fn main() -> i32 {
     let cli = Cli::parse();
+    #[cfg(windows)]
+    if let Some(Commands::BetaStart {
+        supervised_test: true,
+        settings,
+        ..
+    }) = &cli.command
+    {
+        // A framing barrier, not authorization or proof of containment.
+        // The external supervisor must already own this child before release.
+        if !supervised_portable_ready()
+            || !crate::run::supervised_profile_directory(std::path::Path::new(settings))
+        {
+            eprintln!("Supervised portable readiness or isolated profile refused");
+            return 1;
+        }
+    }
     #[cfg(all(windows, feature = "native-preview-qualification"))]
     if matches!(
         &cli.command,
@@ -336,11 +355,14 @@ pub async fn main() -> i32 {
         Some(Commands::BetaStart {
             settings,
             safe,
+            supervised_test,
             debug_log: _,
             speech_log,
         }) => {
             use crate::run::{portable_profile_is_new, PortableStartup};
-            let policy = if safe {
+            let policy = if supervised_test {
+                PortableStartup::SupervisedSaved
+            } else if safe {
                 println!("Safe start: standard Windows speech for this session.");
                 PortableStartup::Safe
             } else if portable_profile_is_new(std::path::Path::new(&settings)) {
@@ -652,26 +674,54 @@ fn reading_supervisor_ready() -> bool {
     !stdin.is_terminal() && verify_reading_supervisor(stdin.lock())
 }
 
+#[cfg(windows)]
+fn supervised_portable_ready() -> bool {
+    use std::io::IsTerminal;
+    let stdin = std::io::stdin();
+    !stdin.is_terminal() && verify_supervisor_frame(stdin.lock(), PORTABLE_READY)
+}
+
+#[cfg(any(test, windows))]
+const PORTABLE_READY: &[u8] = b"AllAloud-portable-supervised-v1\n";
+
 #[cfg(any(test, all(windows, feature = "native-preview-qualification")))]
 fn verify_reading_supervisor(input: impl std::io::Read) -> bool {
+    verify_supervisor_frame(input, b"AllAloud-native-reading-supervised-v1\n")
+}
+
+#[cfg(any(test, windows))]
+fn verify_supervisor_frame(input: impl std::io::Read, ready: &[u8]) -> bool {
     use std::io::Read;
-    const READY: &[u8] = b"AllAloud-native-reading-supervised-v1\n";
     // .NET Framework's redirected StreamWriter can emit its UTF-8
     // preamble at construction. Accept only that one known framing
     // variant, then the exact marker and EOF. No locale decoding.
     const BOM: &[u8] = b"\xef\xbb\xbf";
-    let mut observed = Vec::with_capacity(BOM.len() + READY.len() + 1);
+    let mut observed = Vec::with_capacity(BOM.len() + ready.len() + 1);
     input
-        .take((BOM.len() + READY.len() + 1) as u64)
+        .take((BOM.len() + ready.len() + 1) as u64)
         .read_to_end(&mut observed)
         .is_ok()
-        && (observed == READY || observed.strip_prefix(BOM) == Some(READY))
+        && (observed == ready || observed.strip_prefix(BOM) == Some(ready))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn supervised_portable_frame_is_distinct_and_complete() {
+        assert!(verify_supervisor_frame(PORTABLE_READY, PORTABLE_READY));
+        assert!(!verify_reading_supervisor(PORTABLE_READY));
+        for invalid in [
+            b"".as_slice(),
+            b"AllAloud-native-reading-supervised-v1\n".as_slice(),
+            b"AllAloud-portable-supervised-v1".as_slice(),
+            b"AllAloud-portable-supervised-v1\nextra".as_slice(),
+        ] {
+            assert!(!verify_supervisor_frame(invalid, PORTABLE_READY));
+        }
+    }
 
     #[test]
     fn native_reading_supervisor_requires_complete_exact_closed_pipe() {

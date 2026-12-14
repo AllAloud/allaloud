@@ -4,6 +4,12 @@ on:
   push:
     branches: ['review/windows-integrated-selected-settings-14', 'review/private-settings-controls-15', 'review/alpha-integrated-qualification-21']
   workflow_dispatch:
+    inputs:
+      scope:
+        description: "Existing private preview or narrow ARM64 portable supervisor prerequisites"
+        type: choice
+        options: [full, portable-supervision]
+        default: full
 permissions:
   contents: read
 env:
@@ -12,6 +18,7 @@ env:
   RUST_BACKTRACE: 1
 jobs:
   advisory:
+    if: github.event_name != 'workflow_dispatch' || inputs.scope != 'portable-supervision'
     name: RustSec advisories
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -562,4 +569,93 @@ jobs:
           name: windows-supervised-preview-test-only-${{ matrix.arch }}-${{ github.sha }}
           path: ${{ runner.temp }}/allaloud-native-test-only
           if-no-files-found: error
+          retention-days: 7
+
+  portable-supervision:
+    if: github.event_name == 'workflow_dispatch' && inputs.scope == 'portable-supervision'
+    name: ARM64 portable supervision prerequisites (benign only)
+    runs-on: windows-11-vs2026-arm
+    timeout-minutes: 40
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Native toolchain
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $toolchain = "$version-aarch64-pc-windows-msvc"
+          rustup toolchain install $toolchain --profile minimal --component clippy --component rustfmt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "ALLALOUD_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+          if ((rustc "+$toolchain" -vV | Out-String) -notmatch 'host: aarch64-pc-windows-msvc') { throw 'Unexpected native host' }
+      - name: Exact narrow source and portable startup gates
+        shell: pwsh
+        run: |
+          cargo "+$env:ALLALOUD_TOOLCHAIN" fmt --all --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./.agents/scripts/check-sources.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./.agents/scripts/check-crate-layers.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./.agents/scripts/check-structure.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo "+$env:ALLALOUD_TOOLCHAIN" clippy --locked -p okur --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur --lib supervised_ -- --nocapture --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked -p okur --lib portable_startup_ -- --nocapture --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exact native release binaries and sealed supervisor bundle
+        shell: pwsh
+        run: |
+          cargo "+$env:ALLALOUD_TOOLCHAIN" build --locked --release --bin okur --bin okur-ui --bin okur-lab
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./tests/windows/native-artifact.ps1 -Machine 43620 -Mode Create
+          $q='openspec/changes/stabilize-windows-baseline/qualification'
+          $bundle=New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/portable-supervision-bundle"
+          Copy-Item -LiteralPath 'target/release/okur.exe','target/release/okur-ui.exe','target/release/okur-lab.exe','target/release/native-build.json' -Destination $bundle.FullName
+          foreach ($name in @('run-prebuilt-native-reading.ps1','observe-native-reading.ps1')) {
+            Copy-Item -LiteralPath (Join-Path $q $name) -Destination $bundle.FullName
+          }
+          Copy-Item -LiteralPath 'crates/okur/src/supervised-portable-profile.toml' -Destination $bundle.FullName
+          $m=Get-Content -Raw 'target/release/native-build.json' | ConvertFrom-Json
+          if ($m.commit -cne $env:GITHUB_SHA -or $m.compiled_commit -cne $env:GITHUB_SHA) { throw 'Exact release build required' }
+          $manifest=[ordered]@{
+            source=$m.commit;target='aarch64-pc-windows-msvc';architecture='arm64';pe_machine=43620
+            build='passed';source_gates='passed';native_execution='not-run';browser='none'
+            ordinary_supervision_contract='supervised-portable-v1'
+            executable_sha256=$m.files.'okur.exe';ui_executable_sha256=$m.files.'okur-ui.exe'
+            runner_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $bundle.FullName 'run-prebuilt-native-reading.ps1')).Hash.ToLowerInvariant()
+            observer_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $bundle.FullName 'observe-native-reading.ps1')).Hash.ToLowerInvariant()
+            profile_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $bundle.FullName 'supervised-portable-profile.toml')).Hash.ToLowerInvariant()
+            classification='UNQUALIFIED_SUPERVISED_GUEST_TEST_ONLY';release='HOLD'
+          }
+          $manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $bundle.FullName 'build-manifest.json')
+      - name: Native PS5.1 benign supervision and actual reader refusal only
+        shell: pwsh
+        run: |
+          $q='openspec/changes/stabilize-windows-baseline/qualification'
+          $bundle="$env:RUNNER_TEMP/portable-supervision-bundle"
+          & "$env:WINDIR/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -NonInteractive -File "$q/test-portable-supervision.ps1" -Bundle $bundle -Receipt "$bundle/benign-supervision-receipt.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $receipt=Get-Content -Raw "$bundle/benign-supervision-receipt.json" | ConvertFrom-Json
+          if ($receipt.classification -cne 'benign-supervisor-controls-passed-pending-independent-review' -or $receipt.cases.Count -ne 6 -or @($receipt.cases | Where-Object {$_.result -cne 'PASS'}).Count -ne 0 -or $receipt.actual_reader_gate_refusal -cne 'passed' -or $receipt.ordinary_reader -cne 'not-run') { throw 'Complete benign evidence required' }
+      - name: Static package only
+        shell: pwsh
+        run: |
+          ./tests/windows/package.ps1 -Machine 43620 -Architecture arm64
+          ./tests/windows/package-smoke.ps1 -Architecture arm64 -ArtifactOnly
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: UNQUALIFIED-portable-supervision-arm64
+          path: |
+            ${{ runner.temp }}/portable-supervision-bundle/
+            dist/*.zip
+            dist/*.zip.sha256
+            diagnostics/guest-package-verification.json
+          if-no-files-found: warn
           retention-days: 7

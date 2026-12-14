@@ -59,7 +59,18 @@ try {
  $ownParent=Get-CimInstance Win32_Process -Filter ('ProcessId='+$PID)
  if ($ownParent.ParentProcessId -ne $launcher.Id -or $launcher.HasExited) { throw 'Original observer parent relationship unestablished' }
  Record-ObserverPhase 'observer-parent-verified'
- if ($intent.case -notin @('completion','interruption','preview','settings-only')) { throw 'Unexpected private test case' }
+ if ($intent.case -notin @('completion','interruption','preview','settings-only','supervised-portable')) { throw 'Unexpected private test case' }
+ $ordinary=$intent.case -ceq 'supervised-portable'
+ if ($ordinary) {
+  $profileHash='9ff5bf1cf1df5ab6d8c9776edac77c68a9e355d6bf649ede2184d5cf159214be'
+  if ($m.ordinary_supervision_contract -cne 'supervised-portable-v1' -or $intent.ordinary_supervision_contract -cne 'supervised-portable-v1' -or
+      $m.profile_sha256 -ne $profileHash -or $intent.profile_sha256 -ne $profileHash -or
+      (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $evidence 'portable-settings/settings.toml')).Hash -ne $profileHash -or
+      $intent.ui_executable_sha256 -ne $m.ui_executable_sha256 -or
+      (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $PSScriptRoot 'okur-ui.exe')).Hash -ne $m.ui_executable_sha256) {
+   throw 'Independent isolated portable profile or helper identity refused'
+  }
+ }
  $settingsOnly=$intent.case -ceq 'settings-only'
  if ($settingsOnly -and ($m.settings_only_qualification -cne 'supervised-modal-v1' -or $intent.settings_only_qualification -cne 'supervised-modal-v1')) { throw 'Settings-only observer contract refused' }
  $preview=$intent.case -in @('preview','settings-only')

@@ -6,7 +6,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::thread::sleep(std::time::Duration::from_secs(30));
         return Ok(());
     }
+    if std::env::args().skip(1).eq(["--benign-portable-sleeper"]) {
+        std::thread::sleep(std::time::Duration::from_secs(120));
+        return Ok(());
+    }
+    if std::env::args().skip(1).eq(["--benign-portable-unrelated"]) {
+        std::thread::sleep(std::time::Duration::from_secs(600));
+        return Ok(());
+    }
+    if std::env::args().skip(1).eq(["--benign-portable-quick"]) {
+        return Ok(());
+    }
     let mode = std::env::var("ALLALOUD_PS51_FIXTURE_MODE")?;
+    if mode.starts_with("portable-") {
+        return portable_fixture(&mode);
+    }
     let mut expected = vec!["qualify-native-reading", "--render-endpoint", "--edge", "--await-supervisor"];
     if matches!(mode.as_str(), "selected" | "preview" | "selected-custom" | "preview-restart") {
         expected.extend(["--selected-profile", "--profile-voice", r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices\TokenEnums\NaturalVoiceEnumerator\MicrosoftWindows.Voice.en-US.Aria.2"]);
@@ -167,4 +181,45 @@ fn benign_preview_helper(mode: &str) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(not(windows))]
 fn benign_preview_helper(_mode: &str) -> Result<(), Box<dyn std::error::Error>> {
     Err("native Windows UI required".into())
+}
+
+// Ordinary-lane orchestration stand-in. It never uses audio, global input,
+// Windows accessibility settings or application data.
+fn portable_fixture(mode: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use std::{io::Read, process::Command, thread, time::Duration};
+    let dir = std::env::current_dir()?;
+    let settings = dir.join("portable-settings");
+    let expected = ["beta-start".to_owned(), "--supervised-test".to_owned(),
+        "--settings".to_owned(), settings.to_string_lossy().into_owned()];
+    if !std::env::args().skip(1).eq(expected)
+        || std::env::temp_dir() != dir.join("fixture-temp")
+        || std::fs::read(settings.join("settings.toml"))? != include_bytes!("../../../../crates/okur/src/supervised-portable-profile.toml")
+    {
+        return Err("unexpected isolated portable fixture arguments/profile".into());
+    }
+    std::fs::write(dir.join("owned-original-pid.txt"), std::process::id().to_string())?;
+    if mode == "portable-early-failure" {
+        std::process::exit(23);
+    }
+    const READY: &[u8] = b"AllAloud-portable-supervised-v1\n";
+    let mut received = Vec::new();
+    std::io::stdin().lock().take((READY.len() + 4) as u64).read_to_end(&mut received)?;
+    if received.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&received) != READY {
+        return Err("benign portable gate refused".into());
+    }
+    println!("benign portable gate released");
+    match mode {
+        "portable-completion" => {
+            let mut child = Command::new(std::env::current_exe()?).arg("--benign-portable-quick").spawn()?;
+            if !child.wait()?.success() { return Err("benign child failed".into()); }
+        }
+        "portable-crash-residual" | "portable-deadline" | "portable-supervisor-loss" => {
+            let child = Command::new(std::env::current_exe()?).arg("--benign-portable-sleeper").spawn()?;
+            std::fs::write(dir.join("owned-descendant-pid.txt"), child.id().to_string())?;
+            if mode == "portable-crash-residual" { std::process::exit(23); }
+            thread::sleep(Duration::from_secs(120));
+        }
+        _ => return Err("unknown benign portable fixture mode".into()),
+    }
+    Ok(())
 }

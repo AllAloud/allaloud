@@ -6,8 +6,8 @@ param(
  [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedRunnerSha256,
  [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedObserverSha256,
  [Parameter(Mandatory)][ValidateSet('x64','arm64')][string]$Architecture,
- [Parameter(Mandatory)][ValidateSet('completion','interruption','preview','settings-only')][string]$Case,
- [Parameter(Mandatory)][ValidateSet('edge')][string]$Browser,
+ [Parameter(Mandatory)][ValidateSet('completion','interruption','preview','settings-only','supervised-portable')][string]$Case,
+ [Parameter(Mandatory)][ValidateSet('edge','none')][string]$Browser,
  [Parameter(Mandatory)][string]$EvidenceDirectory,
  [ValidatePattern('^HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech\\Voices\\TokenEnums\\NaturalVoiceEnumerator\\MicrosoftWindows\.Voice\.[A-Za-z0-9.-]+$')][string]$NaturalVoiceId,
  [ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedUiSha256,
@@ -72,6 +72,8 @@ if (![Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess
 # .NET Framework assembly, never the unqualified PowerShell type cache.
 if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'Exact native Windows PowerShell 5.1 required' }
 if ([System.Runtime.InteropServices.RuntimeInformation, mscorlib]::OSArchitecture.ToString().ToLowerInvariant() -ne $Architecture -or [System.Runtime.InteropServices.RuntimeInformation, mscorlib]::ProcessArchitecture.ToString().ToLowerInvariant() -ne $Architecture) { throw 'Native Windows and PowerShell architecture required' }
+$ordinary=$Case -ceq 'supervised-portable'
+if (($ordinary -and $Browser -cne 'none') -or (!$ordinary -and $Browser -cne 'edge')) { throw 'Exact private case/browser contract required' }
 $m=Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'build-manifest.json') | ConvertFrom-Json
 $target=if ($Architecture -eq 'arm64') {'aarch64-pc-windows-msvc'} else {'x86_64-pc-windows-msvc'}
 $exe=Join-Path $PSScriptRoot 'okur.exe'
@@ -79,8 +81,27 @@ $observerScript=Join-Path $PSScriptRoot 'observe-native-reading.ps1'
 $observerHash=(Get-FileHash -Algorithm SHA256 -LiteralPath $observerScript).Hash
 $exeHash=(Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
 $runnerHash=(Get-FileHash -Algorithm SHA256 -LiteralPath $PSCommandPath).Hash
-if ($m.source -cne $ExpectedSource -or $m.target -cne $target -or $m.architecture -cne $Architecture -or $m.build -cne 'passed' -or $m.source_gates -cne 'passed' -or $m.native_execution -cne 'not-run' -or $m.browser -cne $Browser -or $m.browser_native_tests -cne 'passed' -or $exeHash -ne $ExpectedExeSha256 -or $exeHash -ne $m.executable_sha256 -or $runnerHash -ne $ExpectedRunnerSha256 -or $runnerHash -ne $m.runner_sha256 -or $observerHash -ne $ExpectedObserverSha256 -or $observerHash -ne $m.observer_sha256) { throw 'Artifact identity mismatch' }
+if ($m.source -cne $ExpectedSource -or $m.target -cne $target -or $m.architecture -cne $Architecture -or $m.build -cne 'passed' -or $m.source_gates -cne 'passed' -or $m.native_execution -cne 'not-run' -or $m.browser -cne $Browser -or (!$ordinary -and $m.browser_native_tests -cne 'passed') -or $exeHash -ne $ExpectedExeSha256 -or $exeHash -ne $m.executable_sha256 -or $runnerHash -ne $ExpectedRunnerSha256 -or $runnerHash -ne $m.runner_sha256 -or $observerHash -ne $ExpectedObserverSha256 -or $observerHash -ne $m.observer_sha256) { throw 'Artifact identity mismatch' }
 $uiExe=Join-Path $PSScriptRoot 'okur-ui.exe'
+if ($ordinary) {
+ # The reviewed portable lane uses only the sealed fixture profile.
+ # A fixture or package manifest is provenance, not human authorization.
+ $profileTemplate=Join-Path $PSScriptRoot 'supervised-portable-profile.toml'
+ $profileHash='9ff5bf1cf1df5ab6d8c9776edac77c68a9e355d6bf649ede2184d5cf159214be'
+ if ($m.ordinary_supervision_contract -cne 'supervised-portable-v1' -or
+     $m.profile_sha256 -ne $profileHash -or
+     (Get-FileHash -Algorithm SHA256 -LiteralPath $profileTemplate).Hash -ne $profileHash -or
+     !$ExpectedUiSha256 -or $m.ui_executable_sha256 -ne $ExpectedUiSha256 -or
+     (Get-FileHash -Algorithm SHA256 -LiteralPath $uiExe).Hash -ne $ExpectedUiSha256 -or
+     $NaturalVoiceId -or $PreviousPreviewEvidence -or $ExpectedSavedProfileSha256 -or
+     $PSBoundParameters.ContainsKey('ProfileRate') -or $PSBoundParameters.ContainsKey('ProfileVolume') -or
+     $AuthorizeGuestForegroundCheck -or $ExpectedForegroundTestSha256 -or $m.foreground_qualification) {
+   throw 'Exact isolated portable profile/manifest required'
+ }
+ $NaturalVoiceId='HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices\TokenEnums\NaturalVoiceEnumerator\MicrosoftWindows.Voice.en-US.Aria.2'
+ $ProfileRate=2
+ $ProfileVolume=100
+}
 $settingsOnly=$Case -ceq 'settings-only'
 $modalCase=$Case -in @('preview','settings-only')
 if ($settingsOnly -and $m.settings_only_qualification -cne 'supervised-modal-v1') { throw 'Settings-only qualification contract required' }
@@ -170,6 +191,13 @@ if ($modalCase) {
  # Preserve just the original private settings bytes for independent
  # before/after/restart comparison. Never copy an ordinary user profile.
  [IO.File]::Copy((Join-Path $settings 'settings.toml'),(Join-Path $evidence 'initial-private-settings.toml'),$false)
+}
+if ($ordinary) {
+ $settings=Join-Path $evidence 'portable-settings'
+ [void](New-Item -ItemType Directory -Path $settings)
+ [IO.File]::Copy($profileTemplate,(Join-Path $settings 'settings.toml'),$false)
+ if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $settings 'settings.toml')).Hash -ne $profileHash -or
+     @(Get-ChildItem -LiteralPath $settings -Force).Count -ne 1) { throw 'Isolated profile copy mismatch' }
 }
 $observerTemp=Join-Path $evidence 'observer-temp'
 [void](New-Item -ItemType Directory -Path $observerTemp)
@@ -263,7 +291,11 @@ public static class AllAloudPrivateFixtureJobV1 {
 
  $job=[AllAloudPrivateFixtureJobV1]::Create()
  $result.private_job_contract='v1'
- if ($settingsOnly) {
+ if ($ordinary) {
+  $arguments=@('beta-start','--supervised-test','--settings',('"'+$settings+'"'))
+  $result.ordinary_supervision_contract='supervised-portable-v1'
+  $result.profile_sha256=$profileHash
+ } elseif ($settingsOnly) {
   $arguments=@('qualify-native-settings','--render-endpoint','--await-supervisor','--private-settings',('"'+$settings+'"'),'--profile-voice',$NaturalVoiceId,'--profile-rate',$ProfileRate.ToString([Globalization.CultureInfo]::InvariantCulture),'--profile-volume',$ProfileVolume.ToString([Globalization.CultureInfo]::InvariantCulture))
   $result.settings_only_qualification='supervised-modal-v1'
  } else {
@@ -311,6 +343,10 @@ public static class AllAloudPrivateFixtureJobV1 {
  try {
   $intent=[ordered]@{launcher_pid=$launcher.Id;launcher_creation_utc=$launcher.StartTime.ToUniversalTime().ToString('o');launcher_session=$launcher.SessionId;source=$ExpectedSource;image_path=$exe;exe_sha256=$exeHash;observer_sha256=$observerHash;case=$Case;guest_foreground_sha256=$guestForegroundHash;guest_foreground_test_sha256=$ExpectedForegroundTestSha256;selected_natural_voice=$NaturalVoiceId;selected_rate=$ProfileRate;selected_volume=$ProfileVolume;restart_saved_profile_sha256=$ExpectedSavedProfileSha256;ui_executable_sha256=$ExpectedUiSha256;slot_start_utc=[DateTimeOffset]::UtcNow.ToString('o')}
   if ($settingsOnly) { $intent.settings_only_qualification='supervised-modal-v1' }
+  if ($ordinary) {
+   $intent.ordinary_supervision_contract='supervised-portable-v1'
+   $intent.profile_sha256=$profileHash
+  }
   $intent | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath (Join-Path $evidence 'launch-intent.json')
  } finally { $launcher.Dispose() }
  $observerInfo=[Diagnostics.ProcessStartInfo]::new()
@@ -376,7 +412,8 @@ public static class AllAloudPrivateFixtureJobV1 {
  # Write fixed ASCII bytes directly to the inherited anonymous pipe,
  # not through PowerShell's overload binder or console text encoding.
  # Framework may already have emitted a single UTF8 preamble.
- $gateBytes=[Text.Encoding]::ASCII.GetBytes("AllAloud-native-reading-supervised-v1"+[char]10)
+ $gateText=if ($ordinary) {'AllAloud-portable-supervised-v1'} else {'AllAloud-native-reading-supervised-v1'}
+ $gateBytes=[Text.Encoding]::ASCII.GetBytes($gateText+[char]10)
  $gate=$process.StandardInput
  $gate.BaseStream.Write($gateBytes,0,$gateBytes.Length)
  $gate.BaseStream.Flush()
@@ -459,6 +496,10 @@ public static class AllAloudPrivateFixtureJobV1 {
  if (@(Get-ChildItem -LiteralPath $observerTemp -Force).Count -ne 0) { throw 'Private observer resources remain; review before another test' }
  $result.fixture_scratch_cleanup=Retire-PrivateSqliteScratch $fixtureRoot $fixtureCreated
  if (@(Get-ChildItem -LiteralPath $fixtureRoot -Force).Count -ne 0) { throw 'Private fixture resources remain; review before another test' }
+ if ($ordinary) {
+  $result.profile_unchanged=((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $settings 'settings.toml')).Hash -eq $profileHash -and @(Get-ChildItem -LiteralPath $settings -Force).Count -eq 1)
+  if (!$result.profile_unchanged) { throw 'Private isolated portable profile changed' }
+ }
  $result.native_protocol='passed-process-pending-independent-review'
 } finally {
  try {

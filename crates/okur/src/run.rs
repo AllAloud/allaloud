@@ -119,6 +119,7 @@ fn keyboard_settings(
 #[derive(Debug, Clone)]
 pub enum PortableStartup {
     Saved,
+    SupervisedSaved,
     Fresh { voice: Option<String> },
     Safe,
 }
@@ -129,6 +130,71 @@ pub enum PortableStartup {
 pub(crate) fn portable_profile_is_new(path: &Path) -> bool {
     matches!(std::fs::symlink_metadata(path), Err(error)
         if error.kind() == std::io::ErrorKind::NotFound)
+}
+
+// Exact disposable founder profile, not the ordinary user settings path.
+// The supervisor must additionally verify the fresh private directory and
+// retain its provenance. This check does not grant launch authority.
+#[cfg(any(test, windows))]
+const SUPERVISED_PROFILE: &str = include_str!("supervised-portable-profile.toml");
+
+#[cfg(any(test, windows))]
+pub(crate) fn supervised_profile_directory(path: &Path) -> bool {
+    if !path.is_absolute() {
+        return false;
+    }
+    let Ok(directory) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !directory.file_type().is_dir() || !supervised_plain_metadata(&directory) {
+        return false;
+    }
+    let Ok(mut entries) = std::fs::read_dir(path) else {
+        return false;
+    };
+    let Some(Ok(entry)) = entries.next() else {
+        return false;
+    };
+    if entries.next().is_some()
+        || entry.file_name() != "settings.toml"
+        || !entry.file_type().is_ok_and(|kind| kind.is_file())
+    {
+        return false;
+    }
+    let Ok(metadata) = entry.metadata() else {
+        return false;
+    };
+    supervised_plain_metadata(&metadata)
+        && metadata.len() == SUPERVISED_PROFILE.len() as u64
+        && std::fs::read(entry.path()).is_ok_and(|bytes| bytes == SUPERVISED_PROFILE.as_bytes())
+}
+
+#[cfg(any(test, windows))]
+fn supervised_plain_metadata(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Includes directory junctions, not just ordinary symbolic links.
+        metadata.file_attributes() & 0x400 == 0
+    }
+    #[cfg(not(windows))]
+    {
+        !metadata.file_type().is_symlink()
+    }
+}
+
+fn supervised_profile_matches(layers: &okur_core::settings_layers::SettingsLayers) -> bool {
+    use okur_core::settings::{Settings, Synthesizer};
+    let mut expected = Settings::default();
+    expected.voice.synthesizer = Synthesizer::Sapi5;
+    expected.voice.voice = Some(r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices\TokenEnums\NaturalVoiceEnumerator\MicrosoftWindows.Voice.en-US.Aria.2".into());
+    expected.voice.rate = 2;
+    expected.voice.volume = 100;
+    layers.applications.is_empty()
+        && layers.sites.is_empty()
+        && layers.until_focus_moves.is_empty()
+        && layers.session.is_empty()
+        && layers.resolve(None, None) == expected
 }
 
 impl PortableStartup {
@@ -177,7 +243,7 @@ impl PortableStartup {
                     layers.change(&Scope::Global, &before, &initial, None);
                 }
             }
-            Self::Saved | Self::Fresh { .. } => {}
+            Self::Saved | Self::SupervisedSaved | Self::Fresh { .. } => {}
         }
     }
 }
@@ -233,12 +299,17 @@ pub async fn run(config: RunConfig) {
     // The system's say on whether this start goes on (on Windows, the sign-in start as the
     // user chose, one copy per desktop).
     let portable = portable_startup.is_some();
+    let supervised = matches!(&portable_startup, Some(PortableStartup::SupervisedSaved));
     let Some(mut system) = System::start(start, console) else {
         if portable {
             fail(true, "AllAloud did not start. Stop any existing AllAloud instance first; no running reader was replaced.");
         }
         return;
     };
+    #[cfg(windows)]
+    if supervised {
+        system.leave_screen_reader_flag_untouched();
+    }
     let mut exits = Exits::new();
     // Arm the independent stop before potentially slow saved-profile reads
     // or voice discovery, not merely before ordinary input admission.
@@ -337,7 +408,10 @@ pub async fn run(config: RunConfig) {
         }
         if let Some(folder) = settings_folder.as_ref() {
             if let Some(report) = folder.startup_load_report() {
-                if report.unavailable != 0 || report.invalid != 0 {
+                if report.unavailable != 0
+                    || report.invalid != 0
+                    || (supervised && report.recovered != 0)
+                {
                     system.stop();
                     fail(true, "AllAloud settings could not be read safely. Saved files were not replaced. Use START-SAFE.cmd for recovery.");
                 }
@@ -348,6 +422,13 @@ pub async fn run(config: RunConfig) {
         }
     }
     let saved = layers.resolve(None, None);
+    if supervised && !supervised_profile_matches(&layers) {
+        system.stop();
+        fail(
+            true,
+            "Supervised portable startup requires the exact isolated natural profile",
+        );
+    }
     let mut settings = saved.clone();
     if let Err(e) = options.apply(&mut settings) {
         fail(console, &format!("Error: {e}"));
@@ -398,7 +479,9 @@ pub async fn run(config: RunConfig) {
     let config = Config {
         settings,
         layers,
-        settings_folder,
+        // The first bounded session is navigation only. Keep the supplied
+        // isolated profile read-only from the runtime's point of view.
+        settings_folder: if supervised { None } else { settings_folder },
         first_start,
         speech_log: log,
         buffer,
@@ -436,6 +519,73 @@ pub async fn run(config: RunConfig) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supervised_profile_refuses_other_effective_settings_and_layers() {
+        use okur_core::settings::{Settings, Synthesizer, VoiceContext};
+        use okur_core::settings_layers::SettingsLayers;
+        let mut expected = Settings::default();
+        expected.voice.synthesizer = Synthesizer::Sapi5;
+        expected.voice.voice = Some(r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices\TokenEnums\NaturalVoiceEnumerator\MicrosoftWindows.Voice.en-US.Aria.2".into());
+        expected.voice.rate = 2;
+        let exact = SettingsLayers::with_global(&expected);
+        assert!(supervised_profile_matches(&exact));
+        for changed in [
+            Settings::default(),
+            Settings {
+                voice: okur_core::settings::VoiceSettings {
+                    rate: 3,
+                    ..expected.voice.clone()
+                },
+                ..expected.clone()
+            },
+        ] {
+            assert!(!supervised_profile_matches(&SettingsLayers::with_global(
+                &changed
+            )));
+        }
+        let mut context = expected;
+        context.voice.contexts.get_mut(VoiceContext::Keyboard).rate = Some(4);
+        assert!(!supervised_profile_matches(&SettingsLayers::with_global(
+            &context
+        )));
+        let mut layered = exact.clone();
+        layered
+            .applications
+            .insert("notepad".into(), Default::default());
+        assert!(!supervised_profile_matches(&layered));
+        let mut layered = exact;
+        layered
+            .sites
+            .insert("fixture.invalid".into(), Default::default());
+        assert!(!supervised_profile_matches(&layered));
+    }
+
+    #[test]
+    fn supervised_profile_directory_accepts_only_exact_fixture() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "allaloud-supervised-profile-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root)?;
+        let result = (|| -> std::io::Result<()> {
+            assert!(!supervised_profile_directory(&root));
+            let file = root.join("settings.toml");
+            std::fs::write(&file, SUPERVISED_PROFILE)?;
+            assert!(supervised_profile_directory(&root));
+            let folder = okur_runtime::settings_file::SettingsFolder::at(&root);
+            assert!(supervised_profile_matches(&folder.load()));
+            assert!(folder.startup_load_report().is_none());
+            std::fs::write(root.join("other.toml"), "")?;
+            assert!(!supervised_profile_directory(&root));
+            std::fs::remove_file(root.join("other.toml"))?;
+            std::fs::write(&file, "speech_mode = \"less\"")?;
+            assert!(!supervised_profile_directory(&root));
+            Ok(())
+        })();
+        std::fs::remove_dir_all(&root)?;
+        result
+    }
 
     #[test]
     fn portable_startup_saved_and_late_existing_profiles_are_unchanged() {

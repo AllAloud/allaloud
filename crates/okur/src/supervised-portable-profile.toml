@@ -1,0 +1,6 @@
+speech_mode = "full"
+[voice]
+synthesizer = "sapi5"
+voice = 'HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices\TokenEnums\NaturalVoiceEnumerator\MicrosoftWindows.Voice.en-US.Aria.2'
+rate = 2
+volume = 100

@@ -151,3 +151,42 @@ the prior failure stays recorded. Initialization stages 1=MTA,
 6=readiness send are reported on deadline/refusal; a timed-out original
 worker cannot later grant readiness. The cause of the previous OneCore
 timeout is not established. Native tests still require actual success.
+
+### Narrow independent ordinary-slot prerequisites (review HOLD)
+
+The external review accepted 870b7758 source corrections and exact
+ARM64 archive identity; its remaining first-slot blockers are B1
+external containment/recovery, B2 session screen-reader flag ownership,
+and B3 isolated Aria Natural rate 2/volume 100. Broader alpha gates
+are not first-slot prerequisites. No speech implementation reopened.
+
+The new explicit supervised portable lane requires its own complete
+stdin frame before system initialization. The marker alone is not
+authorization: the existing independent observer and private job
+supervisor must establish original process containment and readiness
+before release. The adapted existing runner verifies the isolated
+profile and exact UI helper, does not enable personal speech/debug
+logging, preserves the existing absolute deadline and job policy,
+and checks the private profile and original process retirement.
+The portable reader does not construct a screen-reader flag guard in
+this lane, and the runtime receives no persistence store. Normal
+portable and installed behavior is unchanged. The embedded profile
+is inside the native crate's build fingerprint and rejects extra
+layers, reparse points, changes, and unavailable/recovered settings.
+
+A new explicitly selected ARM64-only workflow scope uses the existing
+runner/observer with benign native stand-ins: normal original tree
+retirement, early failure, independent pre-release refusal, crash
+with remaining descendant, deadline, and loss of the original test
+supervisor; a separate benign original sentinel must remain alive.
+The actual executable is exercised only with a refused gate. Source
+flag tests use simulated false/true/unknown initial states; they do
+not modify real system settings. Static package verification remains
+unqualified. No real hook, keyboard restoration, audio, or distribution
+claim. The accessible out-of-band stop for the later slot is the
+existing portable stop endpoint from the independently reachable
+host, backed by the original private job and observer deadline. Its
+availability must be verified for the exact session before activation.
+An emergency forced exit is never functional completion. Independent
+review of exact artifacts remains required; no positive ordinary launch
+on CI or the founder device in this batch.

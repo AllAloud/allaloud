@@ -32,6 +32,7 @@ pub fn synthesizers() -> std::sync::Arc<dyn okur_runtime::SynthesizerFactory> {
 /// What Okur holds on Windows while it runs, let go as it stops.
 pub struct System {
     portable: bool,
+    leave_screen_reader_flag_untouched: bool,
     /// Settings Center's start options, handed to the platform.
     start_options: Option<okur_windows::start_options::RegistryStartOptions>,
     instance_lock: Option<okur_windows::instance::InstanceLock>,
@@ -69,6 +70,7 @@ impl System {
         let portable = start == StartKind::Portable;
         Some(Self {
             portable,
+            leave_screen_reader_flag_untouched: false,
             // Portable alpha must not expose registry-based sign-in changes.
             start_options: (!portable).then_some(start_options),
             instance_lock: Some(instance_lock),
@@ -78,6 +80,11 @@ impl System {
             ended: None,
             screen_reader_flag: None,
         })
+    }
+
+    /// The bounded supervised test never owns or changes the session flag.
+    pub fn leave_screen_reader_flag_untouched(&mut self) {
+        self.leave_screen_reader_flag_untouched = true;
     }
 
     /// The control pipe, the session's end, the elevation note and the screen-reader flag,
@@ -120,7 +127,10 @@ impl System {
             tracing::warn!("{note}");
         }
         // Applications that adapt to a screen reader know one runs.
-        self.screen_reader_flag = Some(okur_windows::process::ScreenReaderFlag::raise());
+        self.screen_reader_flag = flag_guard_for_start(
+            self.leave_screen_reader_flag_untouched,
+            okur_windows::process::ScreenReaderFlag::raise,
+        );
         Ok(())
     }
 
@@ -249,4 +259,37 @@ fn take_desktop(
         tracing::info!(?start, %desktop, "Okur does not start: {}", why.describe());
     }
     taken
+}
+
+// No query, setter or guard construction is permitted on the supervised
+// path. In particular, there is no guard destructor to bypass on forced exit.
+fn flag_guard_for_start<T>(leave_untouched: bool, raise: impl FnOnce() -> T) -> Option<T> {
+    if leave_untouched {
+        None
+    } else {
+        Some(raise())
+    }
+}
+
+#[cfg(test)]
+mod supervised_flag_tests {
+    use super::flag_guard_for_start;
+    #[test]
+    fn supervised_flag_never_constructs_a_guard() {
+        for initial in [Some(false), Some(true), None] {
+            let mut calls = 0;
+            let guard = flag_guard_for_start(true, || {
+                calls += 1;
+                initial
+            });
+            assert!(guard.is_none());
+            assert_eq!(calls, 0);
+            let guard = flag_guard_for_start(false, || {
+                calls += 1;
+                initial
+            });
+            assert_eq!(guard, Some(initial));
+            assert_eq!(calls, 1);
+        }
+    }
 }
