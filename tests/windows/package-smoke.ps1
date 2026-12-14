@@ -1,4 +1,5 @@
-param([Parameter(Mandatory)][ValidateSet('x64','arm64')][string]$Architecture)
+param([Parameter(Mandatory)][ValidateSet('x64','arm64')][string]$Architecture,
+      [switch]$ArtifactOnly)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
     throw 'Portable launcher qualification requires an isolated hosted Windows runner'
@@ -11,13 +12,6 @@ $results = [Collections.Generic.List[object]]::new()
 $share = $null
 $phase='plain'
 $zip = (Resolve-Path "dist/AllAloud-Windows-$Architecture.zip").Path
-# Independent same-runner check, using the existing sealed native lab
-# binary. A missing endpoint is an environmental blocker, never a pass.
-$lab=(Resolve-Path 'target/release/okur-lab.exe').Path
-$probe=& $lab wait-silence --onset-ms 600 --quiet-ms 200 --max-ms 1500 2>&1
-$probeExit=$LASTEXITCODE
-$probe | Out-File (Join-Path $diag 'package-audio-endpoint-probe.txt')
-$missingEndpoint=($probeExit -ne 0 -and ($probe -join ' ') -match 'Failed to get default audio endpoint.*0x80070490')
 function Record($name,$status,$detail) {
     $results.Add(@{name=$name;status=$status;detail=$detail})
     Write-Host "[$status] $name - $detail"
@@ -33,9 +27,56 @@ function Verify-Package([string]$Path) {
         if ((Get-FileHash (Join-Path $Path $name) -Algorithm SHA256).Hash -ine $expected) { throw "Checksum mismatch: $name" }
     }
     foreach ($name in $names) { if ($name -notin $seen) { throw "Missing checksummed file: $name" } }
+    $expectedNames=@($names)+@('SHA256SUMS.txt')
+    $entries=@(Get-ChildItem -LiteralPath $Path -Force)
+    if ($entries.Count -ne $expectedNames.Count -or @($entries | Where-Object { $_.PSIsContainer -or $_.Name -cnotin $expectedNames }).Count -ne 0) { throw 'Unexpected archive contents' }
     $build = Get-Content -Raw (Join-Path $Path 'BUILD.json') | ConvertFrom-Json
     if ($build.architecture -ne $Architecture -or $build.commit -ne (git rev-parse HEAD)) { throw 'Package provenance mismatch' }
+    $native=Get-Content -Raw -LiteralPath 'target/release/native-build.json' | ConvertFrom-Json
+    if ($build.compiled_commit -cne $native.compiled_commit -or $build.build_inputs -cne $native.build_inputs -or $build.pe_machine -ne $native.machine -or $build.commit -cne $native.commit) { throw 'Package/native build provenance mismatch' }
+    foreach($binary in @('okur.exe','okur-ui.exe')){
+        if ((Get-FileHash -LiteralPath (Join-Path $Path $binary)).Hash -ine $native.files.$binary) { throw "Package native binary hash mismatch: $binary" }
+    }
 }
+# Explicit artifact-only mode deliberately has no positive runtime gate.
+# It runs before the audio probe or any portable reader process creation.
+if ($ArtifactOnly) {
+    $receipt=[ordered]@{
+        classification='UNQUALIFIED_SUPERVISED_GUEST_TEST_ONLY'
+        source=(git rev-parse HEAD).Trim()
+        architecture=$Architecture
+        archive_sha256=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+        static_archive_verification=$false
+        ordinary_startup='not-tested'
+        native_audio='not-tested'
+        keyboard_admission='not-tested'
+        independent_stop='not-tested'
+        gui_acceptance='not-tested'
+        alpha_release='HOLD'
+    }
+    try {
+        $sidecar=(Get-Content -Raw -LiteralPath ($zip+'.sha256')).Trim()
+        if ($sidecar -cne ($receipt.archive_sha256+'  '+(Split-Path $zip -Leaf))) { throw 'Archive SHA-256 sidecar mismatch' }
+        foreach($name in @('plain','path with spaces')){
+            $path=Join-Path $base $name
+            Expand-Archive -LiteralPath $zip -DestinationPath $path
+            Verify-Package $path
+        }
+        $receipt.static_archive_verification=$true
+        Write-Host 'UNQUALIFIED guest package static verification only; no runtime or alpha acceptance'
+    } finally {
+        $receipt | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $diag 'guest-package-verification.json')
+        Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    return
+}
+# Independent same-runner check, using the existing sealed native lab
+# binary. A missing endpoint is an environmental blocker, never a pass.
+$lab=(Resolve-Path 'target/release/okur-lab.exe').Path
+$probe=& $lab wait-silence --onset-ms 600 --quiet-ms 200 --max-ms 1500 2>&1
+$probeExit=$LASTEXITCODE
+$probe | Out-File (Join-Path $diag 'package-audio-endpoint-probe.txt')
+$missingEndpoint=($probeExit -ne 0 -and ($probe -join ' ') -match 'Failed to get default audio endpoint.*0x80070490')
 function Confirm-OwnedProcess($Process,[int]$ParentId,[string]$ExpectedImage) {
     $handle=$Process.Handle
     $Process.Refresh()

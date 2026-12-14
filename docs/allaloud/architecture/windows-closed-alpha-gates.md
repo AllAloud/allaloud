@@ -67,3 +67,24 @@ Correct production model selection, empty results, result edits and
 return-to-tree pane behavior; do not treat geometry alone as acceptance.
 ARM64 native foreground remains blocked. Native control layout and
 search model require independent visual review on the successor.
+
+### Bounded guest package preparation (not qualification)
+The owner authorized necessary CI and real-machine testing when needed.
+General CI of cdf98e11 passed; x64 specialized qualification passed
+including all three actual 96-DPI GUI cases. Visual inspection confirms
+the selected Typing Echo search result now displays the correct controls.
+ARM64 hosted foreground remains blocked, as does positive ordinary
+startup without a default render endpoint. Preserve both dispositions.
+
+The baseline workflow has an explicit dispatch scope guest-package
+for native release compilation and static archive verification only,
+with existing full qualification as the default. Both architectures
+produce short-retention artifacts explicitly named UNQUALIFIED. Verify
+the archive checksum, extracted exact inventory, original binary hashes
+and build provenance (including path with spaces). No reader activation
+in that scope, no full-coverage report or ordinary qualified artifact
+name. The machine-readable receipt explicitly leaves runtime, audio,
+keyboard, stop, GUI and release unqualified. Do not send this build to
+blind testers. Use it only after exact independent review and an
+explicit founder-supervised audio-capable guest slot with proven
+independent recovery; no unattended launch or production release.

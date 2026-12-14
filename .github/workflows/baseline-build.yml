@@ -25,6 +25,12 @@ on:
       - 'tests/windows/**'
       - '.github/workflows/baseline-build.yml'
   workflow_dispatch:
+    inputs:
+      scope:
+        description: "Full qualification or unqualified supervised guest package (build/verify only)"
+        type: choice
+        options: [full, guest-package]
+        default: full
 
 permissions:
   contents: read
@@ -114,6 +120,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   tests:
+    if: github.event_name != 'workflow_dispatch' || inputs.scope != 'guest-package'
     name: Native workspace tests (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
@@ -147,6 +154,7 @@ jobs:
           if ((rustc "+$toolchain" -vV | Out-String) -notmatch "host: ${{ matrix.target }}") { throw "Unexpected Rust host" }
       - run: cargo "+$env:ALLALOUD_TOOLCHAIN" test --locked --workspace
   replay:
+    if: github.event_name != 'workflow_dispatch' || inputs.scope != 'guest-package'
     name: Recorded parity (${{ matrix.arch }})
     needs: build
     runs-on: ${{ matrix.runner }}
@@ -202,6 +210,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   desktop:
+    if: github.event_name != 'workflow_dispatch' || inputs.scope != 'guest-package'
     name: Live native desktop (${{ matrix.arch }}, ${{ matrix.group }})
     needs: build
     runs-on: ${{ matrix.runner }}
@@ -329,6 +338,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   browser:
+    if: github.event_name != 'workflow_dispatch' || inputs.scope != 'guest-package'
     name: Live browser (${{ matrix.arch }}, ${{ matrix.suite }})
     needs: build
     runs-on: ${{ matrix.runner }}
@@ -454,6 +464,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   speech:
+    if: github.event_name != 'workflow_dispatch' || inputs.scope != 'guest-package'
     name: Native speech synthesis (${{ matrix.arch }})
     needs: build
     runs-on: ${{ matrix.runner }}
@@ -496,6 +507,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   performance:
+    if: github.event_name != 'workflow_dispatch' || inputs.scope != 'guest-package'
     name: Performance laboratory (${{ matrix.arch }})
     needs: build
     runs-on: ${{ matrix.runner }}
@@ -551,7 +563,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   package:
-    name: Portable package (${{ matrix.arch }})
+    name: ${{ inputs.scope == 'guest-package' && 'UNQUALIFIED guest package - static verification only' || 'Portable package' }} (${{ matrix.arch }})
     needs: build
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
@@ -581,8 +593,25 @@ jobs:
         shell: pwsh
         run: ./tests/windows/native-artifact.ps1 -Machine ${{ matrix.machine }} -Mode Verify
       - run: ./tests/windows/package.ps1 -Machine ${{ matrix.machine }} -Architecture ${{ matrix.arch }}
-      - run: ./tests/windows/package-smoke.ps1 -Architecture ${{ matrix.arch }}
+      - name: Static guest-only package verification (no reader startup)
+        if: github.event_name == 'workflow_dispatch' && inputs.scope == 'guest-package'
+        shell: pwsh
+        run: ./tests/windows/package-smoke.ps1 -Architecture ${{ matrix.arch }} -ArtifactOnly
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.scope == 'guest-package'
+        with:
+          name: UNQUALIFIED-supervised-guest-package-${{ matrix.arch }}-${{ github.sha }}
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+            diagnostics/guest-package-verification.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Full portable launcher qualification
+        if: github.event_name != 'workflow_dispatch' || inputs.scope != 'guest-package'
+        run: ./tests/windows/package-smoke.ps1 -Architecture ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'workflow_dispatch' || inputs.scope != 'guest-package'
         with:
           name: allaloud-experimental-windows-${{ matrix.arch }}
           overwrite: true
@@ -592,10 +621,10 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Seal current-attempt qualification evidence
-        if: always() && !cancelled() && steps.verify.outcome == 'success'
+        if: always() && !cancelled() && steps.verify.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.scope != 'guest-package')
         run: ./tests/windows/qualification-evidence.ps1 -Architecture ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && (github.event_name != 'workflow_dispatch' || inputs.scope != 'guest-package')
         with:
           name: package-${{ matrix.arch }}
           overwrite: true
@@ -604,6 +633,7 @@ jobs:
           retention-days: 14
 
   framework:
+    if: github.event_name != 'workflow_dispatch' || inputs.scope != 'guest-package'
     name: Desktop framework (${{ matrix.arch }}, ${{ matrix.framework }})
     needs: build
     runs-on: ${{ matrix.runner }}
@@ -680,7 +710,7 @@ jobs:
 
   report:
     name: Consolidated coverage and acceptance
-    if: always() && !cancelled()
+    if: always() && !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.scope != 'guest-package')
     needs: [build, tests, replay, desktop, browser, speech, performance, package, framework, harness]
     runs-on: ubuntu-latest
     steps:
