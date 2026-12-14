@@ -83,6 +83,7 @@ pub struct TtsManager {
     // Portable input admission is based on a verified original provider.
     // Legacy fallback cannot re-establish that authority after provider loss.
     pub(crate) portable_strict: bool,
+    pub(crate) portable_profile_failed: bool,
 }
 
 /// A synthesizer whose calls failed this many times in a row is started anew: a dead one (a
@@ -189,6 +190,7 @@ impl TtsManager {
             recovery_attempts: 0,
             not_started: None,
             portable_strict: false,
+            portable_profile_failed: false,
         }
     }
 
@@ -886,6 +888,11 @@ impl okur_core::speech::SpeechOutput for TtsManager {
     /// the voice; only another synthesizer or voice starts or chooses it, which on SAPI
     /// enumerates its voices and can reload one (responsiveness review, 2026-10-19).
     fn configure(&mut self, voice: &okur_core::settings::VoiceSettings) {
+        if self.portable_strict {
+            self.settings = Some(voice.clone());
+            self.apply(&voice.in_context(self.context));
+            return;
+        }
         let changed_identity = self.settings.as_ref().is_some_and(|old| {
             old.synthesizer != voice.synthesizer
                 || old.voice != voice.voice
@@ -934,6 +941,38 @@ impl TtsManager {
             next_manager_revision(),
             std::sync::atomic::Ordering::Release,
         );
+        if self.portable_strict {
+            if self.portable_profile_failed {
+                return;
+            }
+            // Do not restart or substitute a provider from an ordinary
+            // context transition. Explicit provider changes require a fresh
+            // admission; a native setter failure is a session fault.
+            if self.kind != voice.synthesizer {
+                tracing::error!("portable provider change requires a fresh session");
+                self.portable_profile_failed = true;
+                return;
+            }
+            let same_native = self.applied.as_ref().is_some_and(|applied| {
+                applied.synthesizer == voice.synthesizer
+                    && applied.voice == voice.voice
+                    && applied.rate == voice.rate
+                    && applied.volume == voice.volume
+            });
+            if !same_native && self.engine.reconfigure_verified(voice).is_err() {
+                tracing::error!("portable original profile change not verified");
+                self.portable_profile_failed = true;
+                return;
+            }
+            self.voice = voice.voice.clone();
+            self.applied = Some(voice.clone());
+            self.pitch = voice.pitch;
+            self.punctuation = voice.punctuation;
+            self.indicate_caps = voice.indicate_caps;
+            self.say_all_caps = voice.say_all_caps;
+            self.text = voice.text;
+            return;
+        }
         self.pitch = voice.pitch;
         self.punctuation = voice.punctuation;
         self.indicate_caps = voice.indicate_caps;

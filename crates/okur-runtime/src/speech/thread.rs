@@ -629,7 +629,7 @@ fn poll_provider(
     let Ok(mut tts) = worker_tts.lock() else {
         return false;
     };
-    if tts.poll_preview().is_err() {
+    if tts.portable_profile_failed || tts.poll_preview().is_err() {
         return false;
     }
     if tts.engine.worker_healthy() {
@@ -671,6 +671,9 @@ fn carry_out(
             continue;
         };
         let tts = &mut *guard;
+        if tts.portable_profile_failed {
+            return false;
+        }
         if (request.speaks() || matches!(request, Request::Stop | Request::Configure(_)))
             && tts.cancel_preview().is_err()
         {
@@ -688,6 +691,9 @@ fn carry_out(
                 _ => tts.cursor,
             };
             tts.use_context(context);
+            if tts.portable_profile_failed {
+                return false;
+            }
         }
         let indicate_caps = tts.indicate_caps;
         let pitch = tts.pitch;
@@ -873,6 +879,9 @@ fn carry_out(
                     }
                 }
             }
+        }
+        if tts.portable_profile_failed {
+            return false;
         }
         if tts.failed_in_a_row >= super::RESTART_AFTER {
             if !tts.restart() {
@@ -1742,6 +1751,72 @@ mod panic_tests {
         assert!(tts
             .lock()
             .is_ok_and(|t| t.engine.name() != "failing" && t.failed_in_a_row == 0));
+    }
+
+    #[test]
+    fn portable_context_profile_failure_blocks_speech_and_legacy_provider_change(
+    ) -> Result<(), String> {
+        use okur_core::settings::{VoiceContext, VoiceSettings};
+        let mut manager = TtsManager::with_engine(
+            Arc::new(Unavailable),
+            Box::new(Panicking),
+            Synthesizer::Sapi5,
+        );
+        manager.portable_strict = true;
+        let voice = VoiceSettings {
+            synthesizer: Synthesizer::Sapi5,
+            voice: Some("synthetic-voice".into()),
+            ..Default::default()
+        };
+        manager.applied = Some(voice.clone());
+        manager.settings = Some(voice.clone());
+        // Text-only changes must not invoke the compatibility driver's
+        // deliberately unsupported native reconfiguration method.
+        let mut text = voice.clone();
+        text.indicate_caps = !voice.indicate_caps;
+        manager.configure(&text);
+        assert!(!manager.portable_profile_failed);
+        assert_eq!(manager.applied.as_ref(), Some(&text));
+
+        let mut changed = text.clone();
+        changed.contexts.get_mut(VoiceContext::Keyboard).rate = Some(2);
+        manager.configure(&changed);
+        assert!(!manager.portable_profile_failed);
+        let tts = Mutex::new(manager);
+        // Panicking::speak would panic if an unverified context could
+        // dispatch speech. No compatibility driver may be selected.
+        assert!(!carry_out(
+            vec![Request::Echo("a".into())],
+            &AtomicU64::new(0),
+            &tts,
+            &Mutex::new(Vec::new()),
+            &Mutex::new(None),
+            &mut false,
+        ));
+        let mut manager = tts.into_inner().map_err(|_| "fixture manager mutex")?;
+        assert!(manager.portable_profile_failed);
+        assert_eq!(
+            manager.applied.as_ref(),
+            Some(&changed.in_context(VoiceContext::PcCursor))
+        );
+        assert_eq!(manager.engine_name(), "panicking");
+
+        // A separate healthy admitted manager refuses a different provider
+        // before using any legacy factory or changing the applied profile.
+        manager.portable_profile_failed = false;
+        manager.context = VoiceContext::PcCursor;
+        let different = VoiceSettings {
+            synthesizer: Synthesizer::OneCore,
+            ..voice.clone()
+        };
+        manager.configure(&different);
+        assert!(manager.portable_profile_failed);
+        assert_eq!(manager.kind, Synthesizer::Sapi5);
+        assert_eq!(
+            manager.applied.as_ref(),
+            Some(&changed.in_context(VoiceContext::PcCursor))
+        );
+        Ok(())
     }
 
     #[test]

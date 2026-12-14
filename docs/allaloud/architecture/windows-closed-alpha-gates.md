@@ -119,3 +119,20 @@ The new check is final-host-only, not on every Ctrl or navigation key.
 No successful exit is inferred from a timeout. This is original-provider
 completion evidence, not yet proof of all native object/thread teardown
 or acoustic silence on the guest.
+
+### Portable profile transition safety
+
+The portable manager now keeps a separate latched profile fault and
+bypasses the legacy configuration/fallback path. Changed effective
+native voice/rate/volume must be acknowledged by the existing admitted
+provider after original utterance completion. Text/punctuation-only
+changes do not trigger native reconfiguration. SAPI retains the original
+voice and checks native token/rate/volume; OneCore acknowledges exact
+native properties on its original WinRT worker. Missing tokens or a
+failed readback fault the session before further ordinary speech.
+Changing provider requires a fresh explicit portable start; this
+temporary restriction is not a finished live provider-handoff UX.
+Legacy nonportable and private selected-owner paths are unchanged.
+Live provider handoff, preview-owner retirement, complete native
+teardown, and actual context transition latency remain open. The staged
+ef12d8d6 package predates this change and is retained as such.

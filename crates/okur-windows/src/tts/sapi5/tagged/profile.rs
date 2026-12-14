@@ -191,6 +191,49 @@ pub(super) fn observed(
     Ok(observed)
 }
 
+pub(super) fn reconfigure_exact(
+    engine: &mut Sapi5Engine,
+    settings: &okur_core::settings::VoiceSettings,
+) -> Result<(), TtsError> {
+    use okur_core::settings::selected_profile::SelectedProfile;
+    if !(-10..=10).contains(&settings.rate)
+        || settings.volume > 100
+        || settings.voice.as_deref().is_some_and(|id| !valid_token(id))
+    {
+        return Err(failure("unsupported exact SAPI profile"));
+    }
+    let id = settings
+        .voice
+        .clone()
+        .or_else(|| engine.default_voice())
+        .ok_or_else(|| failure("original default SAPI token unavailable"))?;
+    let current = actual_token(engine)?;
+    let token = if current != id {
+        Some(exact_installed_token(&id)?)
+    } else {
+        None
+    };
+    // All of this runs on the original speech worker, never the hook.
+    // Retire earlier utterances before changing their configuration.
+    engine.stop()?;
+    engine.wait_until_done(750)?;
+    if let Some(token) = token {
+        unsafe { engine.voice.SetVoice(&token) }
+            .map_err(|error| stage("select exact SAPI profile token", error))?;
+    }
+    set_rate_exact(engine, settings.rate)?;
+    set_volume_exact(engine, settings.volume)?;
+    observed(
+        engine,
+        &SelectedProfile {
+            voice_id: settings.voice.clone(),
+            rate: settings.rate,
+            volume: settings.volume,
+        },
+    )?;
+    Ok(())
+}
+
 pub(super) fn select_exact(
     requested: Option<&str>,
     rate: i32,
@@ -325,6 +368,53 @@ mod tests {
             assert!(select_exact(id, rate, volume).is_err());
         }
         println!("SAPI native exact profile refusal: missing=true display_alias_tested={} malformed=true bounds=true no_fallback=true no_speech=true", alias.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn native_portable_original_profile_transition_rejects_alias_and_reads_back_properties(
+    ) -> Result<(), String> {
+        use okur_core::settings::{Synthesizer, VoiceSettings};
+        let _audio = crate::TEST_AUDIO_LOCK
+            .lock()
+            .map_err(|_| "audio fixture lock")?;
+        let _mta = crate::com::Mta::enter().map_err(|_| "native MTA unavailable")?;
+        let mut engine = select_exact(None, 0, 100).map_err(err)?;
+        let original = actual_token(&engine).map_err(err)?;
+        let settings = VoiceSettings {
+            synthesizer: Synthesizer::Sapi5,
+            voice: Some(original.clone()),
+            rate: 2,
+            volume: 73,
+            ..Default::default()
+        };
+        let missing = VoiceSettings {
+            voice: Some("AllAloud-private-nonexistent-SAPI-token".into()),
+            ..settings.clone()
+        };
+        assert!(reconfigure_exact(&mut engine, &missing).is_err());
+        let catalog = super::super::voice_tokens();
+        if let Some((_, name, _)) = catalog
+            .iter()
+            .find(|(_, name, _)| valid_token(name) && !catalog.iter().any(|(id, _, _)| id == name))
+        {
+            let alias = VoiceSettings {
+                voice: Some(name.clone()),
+                ..settings.clone()
+            };
+            assert!(reconfigure_exact(&mut engine, &alias).is_err());
+        }
+        independently_check(&engine, &original, 0, 100)?;
+        reconfigure_exact(&mut engine, &settings).map_err(err)?;
+        independently_check(&engine, &original, 2, 73)?;
+        let reset = VoiceSettings {
+            voice: None,
+            rate: -1,
+            volume: 86,
+            ..settings
+        };
+        reconfigure_exact(&mut engine, &reset).map_err(err)?;
+        independently_check(&engine, &original, -1, 86)?;
         Ok(())
     }
 

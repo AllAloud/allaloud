@@ -196,6 +196,18 @@ pub trait TtsEngine: Send + Sync {
     /// Sets speech rate (-10 to 10 for SAPI 5, or normalized scale).
     fn set_rate(&mut self, rate: i32) -> Result<(), TtsError>;
 
+    /// Apply an exact portable profile on the already admitted native owner.
+    /// Returning success requires native readback, not cached properties or
+    /// queued setters. Compatibility providers cannot certify it.
+    fn reconfigure_verified(
+        &mut self,
+        _voice: &okur_core::settings::VoiceSettings,
+    ) -> Result<(), TtsError> {
+        Err(TtsError::Unsupported(
+            "verified portable profile change".into(),
+        ))
+    }
+
     /// Gets the current speech rate.
     fn get_rate(&self) -> i32;
 

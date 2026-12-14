@@ -212,6 +212,7 @@ mod engine {
         Voice(String),
         Rate(f64),
         Volume(f64),
+        VerifiedProfile(Box<VoiceSettings>, Sender<Result<(), TtsError>>),
     }
 
     #[derive(Default)]
@@ -748,14 +749,14 @@ mod engine {
 
     // This is executed by the original OneCore worker before it announces
     // readiness. It does not play speech or alter Windows defaults.
-    fn prepare_startup(
+    fn apply_exact_profile(
         synth: &SpeechSynthesizer,
         default: Option<&str>,
         settings: &VoiceSettings,
-    ) -> Result<Output, TtsError> {
+    ) -> Result<(), TtsError> {
         let fail = |stage: &'static str| {
-            tracing::error!(stage, "OneCore portable readiness refused");
-            TtsError::InitFailed(format!("OneCore portable readiness: {stage}"))
+            tracing::error!(stage, "OneCore portable profile refused");
+            TtsError::InitFailed(format!("OneCore portable profile: {stage}"))
         };
         if !(-10..=10).contains(&settings.rate) || settings.volume > 100 {
             return Err(fail("profile-bounds"));
@@ -779,7 +780,14 @@ mod engine {
             }
         }
         let token = matched.ok_or_else(|| fail("token-not-installed"))?;
-        synth.SetVoice(&token).map_err(|_| fail("set-voice"))?;
+        if synth
+            .Voice()
+            .and_then(|v| v.Id())
+            .map_err(|_| fail("read-voice"))?
+            != id
+        {
+            synth.SetVoice(&token).map_err(|_| fail("set-voice"))?;
+        }
         let options = synth.Options().map_err(|_| fail("native-options"))?;
         let rate = speaking_rate(settings.rate);
         let volume = f64::from(settings.volume) / 100.0;
@@ -805,6 +813,19 @@ mod engine {
         if !actual_volume.is_finite() || (actual_volume - volume).abs() > 1e-6 {
             return Err(fail("volume-mismatch"));
         }
+        Ok(())
+    }
+
+    fn prepare_startup(
+        synth: &SpeechSynthesizer,
+        default: Option<&str>,
+        settings: &VoiceSettings,
+    ) -> Result<Output, TtsError> {
+        apply_exact_profile(synth, default, settings)?;
+        let fail = |stage: &'static str| {
+            tracing::error!(stage, "OneCore portable readiness refused");
+            TtsError::InitFailed(format!("OneCore portable readiness: {stage}"))
+        };
         // Establish actual stream format and initialize the default WASAPI
         // client without submitting any sample audio.
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -845,6 +866,7 @@ mod engine {
             Ok((synth, voices))
         });
         let mut output: Option<Output> = None;
+        let original_default;
         let synth = match started {
             Ok((synth, voices)) if !voices.is_empty() => {
                 // No silence padded after each utterance or at punctuation, as NVDA sets it:
@@ -858,6 +880,7 @@ mod engine {
                     .and_then(|v| v.Id())
                     .ok()
                     .map(|id| id.to_string());
+                original_default = default.clone();
                 if let Some(settings) = settings.as_ref() {
                     match prepare_startup(&synth, default.as_deref(), settings) {
                         Ok(prepared) => output = Some(prepared),
@@ -984,6 +1007,14 @@ mod engine {
                         tracing::warn!("OneCore volume: {e}");
                     }
                 }
+                Command::VerifiedProfile(settings, reply) => {
+                    let result =
+                        apply_exact_profile(&synth, original_default.as_deref(), &settings);
+                    if result.is_err() {
+                        shared.stop_worker();
+                    }
+                    let _ = reply.send(result);
+                }
             }
         }
         if let Some(devices) = devices.filter(|_| watching) {
@@ -1050,6 +1081,34 @@ mod engine {
             self.send(Command::Rate(speaking_rate(self.rate)))
         }
 
+        fn reconfigure_verified(&mut self, voice: &VoiceSettings) -> Result<(), TtsError> {
+            use okur_core::settings::Synthesizer;
+            if !matches!(voice.synthesizer, Synthesizer::OneCore | Synthesizer::Auto)
+                || (voice.synthesizer == Synthesizer::Auto && voice.voice.is_some())
+            {
+                return Err(TtsError::Unsupported(
+                    "OneCore original provider change".into(),
+                ));
+            }
+            self.stop()?;
+            self.wait_until_done(750)?;
+            let (tx, rx) = channel();
+            self.send(Command::VerifiedProfile(Box::new(voice.clone()), tx))?;
+            match rx.recv_timeout(Duration::from_millis(1000)) {
+                Ok(Ok(())) if self.shared.healthy() => {
+                    self.rate = voice.rate;
+                    self.volume = voice.volume;
+                    Ok(())
+                }
+                _ => {
+                    self.shared.stop_worker();
+                    Err(TtsError::SynthesisFailed(
+                        "OneCore original profile readback unavailable".into(),
+                    ))
+                }
+            }
+        }
+
         fn get_rate(&self) -> i32 {
             self.rate
         }
@@ -1114,6 +1173,39 @@ mod engine {
     #[cfg(test)]
     mod health_tests {
         use super::*;
+
+        #[test]
+        fn native_onecore_exact_profile_acknowledges_on_original_worker() -> Result<(), String> {
+            use okur_core::settings::Synthesizer;
+            let _audio = crate::TEST_AUDIO_LOCK
+                .lock()
+                .map_err(|_| "audio fixture lock")?;
+            // No utterance or render endpoint needed: only the original
+            // WinRT worker's exact property configuration is exercised.
+            let mut engine = OneCoreEngine::new().map_err(|e| e.to_string())?;
+            let original = engine
+                .default_voice()
+                .ok_or("original OneCore default missing")?;
+            let profile = VoiceSettings {
+                synthesizer: Synthesizer::OneCore,
+                voice: Some(original),
+                rate: 2,
+                volume: 73,
+                ..Default::default()
+            };
+            engine
+                .reconfigure_verified(&profile)
+                .map_err(|e| e.to_string())?;
+            assert_eq!((engine.get_rate(), engine.get_volume()), (2, 73));
+            let missing = VoiceSettings {
+                voice: Some("AllAloud-private-nonexistent-OneCore-token".into()),
+                ..profile
+            };
+            assert!(engine.reconfigure_verified(&missing).is_err());
+            assert!(!engine.worker_healthy());
+            assert_eq!((engine.get_rate(), engine.get_volume()), (2, 73));
+            Ok(())
+        }
 
         #[test]
         fn a_stalled_native_worker_is_latched_and_cancelled() {

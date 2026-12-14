@@ -306,6 +306,18 @@ impl TtsEngine for Sapi5Engine {
         Ok(())
     }
 
+    fn reconfigure_verified(
+        &mut self,
+        voice: &okur_core::settings::VoiceSettings,
+    ) -> Result<(), TtsError> {
+        if voice.synthesizer != okur_core::settings::Synthesizer::Sapi5 {
+            return Err(TtsError::Unsupported(
+                "SAPI original provider change".into(),
+            ));
+        }
+        profile::reconfigure_exact(self, voice)
+    }
+
     fn get_rate(&self) -> i32 {
         self.rate
     }
