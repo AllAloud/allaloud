@@ -136,3 +136,18 @@ Legacy nonportable and private selected-owner paths are unchanged.
 Live provider handoff, preview-owner retirement, complete native
 teardown, and actual context transition latency remain open. The staged
 ef12d8d6 package predates this change and is retained as such.
+
+Profile transition qualification 5a74c80d / 49380087585 failed two
+native tests. The SAPI idle transition attempted an unnecessary empty
+Speak/PURGE and got 0x8004503A. Original native status/result and matching
+current/queued stream must prove genuine completion before omitting the
+purge; otherwise the previous purge/completion requirement still applies.
+The OneCore transition fixture failed during initial worker construction,
+before testing any transition. Its setup-only deadline is now 15 seconds
+instead of the production five seconds; no production startup or profile
+ack deadline is extended, no unavailable native fixture is skipped, and
+the prior failure stays recorded. Initialization stages 1=MTA,
+2=construct, 3=catalog, 4=options/default, 5=verified render preparation,
+6=readiness send are reported on deadline/refusal; a timed-out original
+worker cannot later grant readiness. The cause of the previous OneCore
+timeout is not established. Native tests still require actual success.

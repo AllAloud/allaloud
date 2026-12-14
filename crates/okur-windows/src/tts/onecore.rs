@@ -231,6 +231,9 @@ mod engine {
         stopped: AtomicBool,
         confirmed: AtomicBool,
         busy_since: Mutex<Option<Instant>>,
+        // Content-free stage of the original initialization, observable
+        // even when a native call never returns before its deadline.
+        startup_stage: AtomicU32,
     }
 
     const PROVIDER_DEADLINE: Duration = Duration::from_secs(30);
@@ -360,6 +363,13 @@ mod engine {
         }
 
         fn start_worker(settings: Option<VoiceSettings>) -> Result<Self, TtsError> {
+            Self::start_worker_with_deadline(settings, Duration::from_secs(5))
+        }
+
+        fn start_worker_with_deadline(
+            settings: Option<VoiceSettings>,
+            readiness: Duration,
+        ) -> Result<Self, TtsError> {
             let rate = settings.as_ref().map_or(0, |voice| voice.rate);
             let volume = settings.as_ref().map_or(100, |voice| voice.volume);
             let (tx, rx) = sync_channel::<Command>(512);
@@ -370,13 +380,14 @@ mod engine {
                 .name("onecore-speech".into())
                 .spawn(move || worker(rx, worker_shared, ready_tx, settings))
                 .map_err(|e| TtsError::InitFailed(format!("OneCore worker: {e}")))?;
-            let (voices, default_voice) =
-                ready_rx
-                    .recv_timeout(Duration::from_secs(5))
-                    .map_err(|_| {
-                        tracing::error!("OneCore original worker readiness unavailable");
-                        TtsError::InitFailed("OneCore did not start".into())
-                    })??;
+            let (voices, default_voice) = ready_rx.recv_timeout(readiness).map_err(|error| {
+                let stage = shared.startup_stage.load(Ordering::Acquire);
+                shared.stop_worker();
+                tracing::error!(stage, %error, "OneCore original worker readiness unavailable");
+                TtsError::InitFailed(format!(
+                    "OneCore original worker readiness unavailable: stage={stage} ({error})"
+                ))
+            })??;
             Ok(Self {
                 commands: tx,
                 shared,
@@ -854,6 +865,7 @@ mod engine {
     ) {
         let _exit = WorkerExit(shared.clone());
         let startup_work = NativeWork::begin(&shared);
+        shared.startup_stage.store(1, Ordering::Release);
         let _apartment = match crate::com::Mta::enter() {
             Ok(apartment) => apartment,
             Err(error) => {
@@ -861,7 +873,9 @@ mod engine {
                 return;
             }
         };
+        shared.startup_stage.store(2, Ordering::Release);
         let started = SpeechSynthesizer::new().and_then(|synth| {
+            shared.startup_stage.store(3, Ordering::Release);
             let voices = voice_list(SpeechSynthesizer::AllVoices()?);
             Ok((synth, voices))
         });
@@ -869,6 +883,7 @@ mod engine {
         let original_default;
         let synth = match started {
             Ok((synth, voices)) if !voices.is_empty() => {
+                shared.startup_stage.store(4, Ordering::Release);
                 // No silence padded after each utterance or at punctuation, as NVDA sets it:
                 // the next utterance follows at once (Windows 10 1803 and later).
                 if let Ok(options) = synth.Options() {
@@ -882,6 +897,7 @@ mod engine {
                     .map(|id| id.to_string());
                 original_default = default.clone();
                 if let Some(settings) = settings.as_ref() {
+                    shared.startup_stage.store(5, Ordering::Release);
                     match prepare_startup(&synth, default.as_deref(), settings) {
                         Ok(prepared) => output = Some(prepared),
                         Err(error) => {
@@ -890,7 +906,8 @@ mod engine {
                         }
                     }
                 }
-                if ready.send(Ok((voices, default))).is_err() {
+                shared.startup_stage.store(6, Ordering::Release);
+                if !shared.healthy() || ready.send(Ok((voices, default))).is_err() {
                     return;
                 }
                 synth
@@ -1180,9 +1197,13 @@ mod engine {
             let _audio = crate::TEST_AUDIO_LOCK
                 .lock()
                 .map_err(|_| "audio fixture lock")?;
-            // No utterance or render endpoint needed: only the original
-            // WinRT worker's exact property configuration is exercised.
-            let mut engine = OneCoreEngine::new().map_err(|e| e.to_string())?;
+            // This test qualifies the actual original worker's profile
+            // transition, not startup latency. Give CI's contended WinRT
+            // fixture setup a separate 15s bound. Ordinary and verified
+            // portable startup keep their existing five-second deadline.
+            let mut engine =
+                OneCoreEngine::start_worker_with_deadline(None, Duration::from_secs(15))
+                    .map_err(|e| e.to_string())?;
             let original = engine
                 .default_voice()
                 .ok_or("original OneCore default missing")?;

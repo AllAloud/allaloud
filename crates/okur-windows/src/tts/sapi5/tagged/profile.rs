@@ -214,9 +214,24 @@ pub(super) fn reconfigure_exact(
         None
     };
     // All of this runs on the original speech worker, never the hook.
-    // Retire earlier utterances before changing their configuration.
-    engine.stop()?;
-    engine.wait_until_done(750)?;
+    // An unnecessary empty asynchronous Speak/PURGE on a genuinely idle
+    // native voice can open an audio device even though no speech is queued.
+    // Only omit it on a successful original native completion observation.
+    use windows::Win32::Media::Speech::{SPRS_DONE, SPVOICESTATUS};
+    let mut status = SPVOICESTATUS::default();
+    unsafe { engine.voice.GetStatus(&mut status, std::ptr::null_mut()) }
+        .map_err(|error| stage("original SAPI profile transition status", error))?;
+    status
+        .hrLastResult
+        .ok()
+        .map_err(|error| stage("original SAPI profile transition result", error))?;
+    if status.dwRunningState != SPRS_DONE.0 as u32
+        || status.ulCurrentStream != status.ulLastStreamQueued
+    {
+        // Earlier utterances must actually retire before the change.
+        engine.stop()?;
+        engine.wait_until_done(750)?;
+    }
     if let Some(token) = token {
         unsafe { engine.voice.SetVoice(&token) }
             .map_err(|error| stage("select exact SAPI profile token", error))?;
