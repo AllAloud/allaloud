@@ -1093,10 +1093,22 @@ mod engine {
 
         fn wait_until_done(&mut self, timeout_ms: u32) -> Result<(), TtsError> {
             let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
-            while self.is_speaking() && Instant::now() < deadline {
+            loop {
+                if !self.shared.healthy() {
+                    return Err(TtsError::SynthesisFailed(
+                        "OneCore completion worker unavailable".into(),
+                    ));
+                }
+                if self.shared.pending.load(Ordering::SeqCst) == 0 {
+                    return Ok(());
+                }
+                if Instant::now() >= deadline {
+                    return Err(TtsError::SynthesisFailed(
+                        "OneCore completion deadline exceeded".into(),
+                    ));
+                }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Ok(())
         }
     }
     #[cfg(test)]

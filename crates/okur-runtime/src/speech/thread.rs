@@ -32,6 +32,8 @@ enum Request {
     /// A part of a Say All, whose mark goes back to the engine as the synthesizer starts it.
     Marked(String, u64, bool),
     Stop,
+    /// Host-only final native completion check; never a keyboard command.
+    VerifyDrain(std::sync::mpsc::Sender<bool>),
     Configure(Box<okur_core::settings::VoiceSettings>),
     Preview(Box<okur_core::settings::VoiceSettings>, String),
     /// The speech dictionary's rules from now on.
@@ -93,7 +95,11 @@ impl Request {
     fn speaks(&self) -> bool {
         !matches!(
             self,
-            Request::Stop | Request::Configure(_) | Request::Dictionary(_) | Request::Cursor(_)
+            Request::Stop
+                | Request::VerifyDrain(_)
+                | Request::Configure(_)
+                | Request::Dictionary(_)
+                | Request::Cursor(_)
         )
     }
 
@@ -107,7 +113,10 @@ impl Request {
             | Request::Phonetic(_, interrupt)
             | Request::Spelled(_, interrupt)
             | Request::Marked(_, _, interrupt) => *interrupt,
-            Request::Configure(_) | Request::Dictionary(_) | Request::Cursor(_) => false,
+            Request::VerifyDrain(_)
+            | Request::Configure(_)
+            | Request::Dictionary(_)
+            | Request::Cursor(_) => false,
         }
     }
 
@@ -139,7 +148,10 @@ impl Request {
                 *i >= cut
                     || matches!(
                         request,
-                        Request::Configure(_) | Request::Dictionary(_) | Request::Cursor(_)
+                        Request::VerifyDrain(_)
+                            | Request::Configure(_)
+                            | Request::Dictionary(_)
+                            | Request::Cursor(_)
                     )
             })
             .map(|(_, request)| request)
@@ -264,7 +276,7 @@ fn catalog_worker(
 
 /// A [`TtsManager`] driven from its own thread.
 pub struct SpeechThread {
-    requests: SyncSender<Request>,
+    requests: Arc<SyncSender<Request>>,
     healthy: Arc<AtomicBool>,
     busy_since: Arc<Mutex<Option<Instant>>>,
     playing: Arc<AtomicBool>,
@@ -491,7 +503,7 @@ impl SpeechThread {
             }
         };
         Self {
-            requests,
+            requests: Arc::new(requests),
             healthy,
             busy_since,
             playing,
@@ -536,6 +548,7 @@ impl SpeechThread {
     /// What tells when speech has ended, kept by the host once the engine owns the thread.
     pub fn idle(&self) -> SpeechIdle {
         SpeechIdle {
+            requests: Arc::downgrade(&self.requests),
             healthy: self.healthy.clone(),
             busy_since: self.busy_since.clone(),
             playing: self.playing.clone(),
@@ -548,6 +561,7 @@ impl SpeechThread {
 /// exits are heard before it goes.
 #[derive(Clone)]
 pub struct SpeechIdle {
+    requests: std::sync::Weak<SyncSender<Request>>,
     healthy: Arc<AtomicBool>,
     busy_since: Arc<Mutex<Option<Instant>>>,
     playing: Arc<AtomicBool>,
@@ -557,6 +571,32 @@ pub struct SpeechIdle {
 impl SpeechIdle {
     pub fn is_healthy(&self) -> bool {
         speech_healthy(&self.healthy, &self.busy_since)
+    }
+
+    /// Ask the existing native speech owner, on its own thread, for a final
+    /// completion observation. Only the retired portable host calls this,
+    /// after ordinary queue settlement; this does not certify owner teardown.
+    pub(crate) fn verify_native_drain(&self, limit: Duration) -> bool {
+        if !self.is_healthy()
+            || self.pending.load(Ordering::SeqCst) != 0
+            || self.playing.load(Ordering::Acquire)
+        {
+            return false;
+        }
+        let Some(requests) = self.requests.upgrade() else {
+            return false;
+        };
+        let (tx, rx) = channel();
+        self.pending.fetch_add(1, Ordering::SeqCst);
+        if requests.try_send(Request::VerifyDrain(tx)).is_err() {
+            self.pending.fetch_sub(1, Ordering::SeqCst);
+            return false;
+        }
+        let deadline = Instant::now() + limit;
+        if !rx.recv_timeout(limit).unwrap_or(false) {
+            return false;
+        }
+        self.wait(deadline.saturating_duration_since(Instant::now()))
     }
 
     /// Waits until nothing is queued and the synthesizer is silent, at most `limit`: true
@@ -617,6 +657,14 @@ fn carry_out(
     worker_report: &Mutex<Option<MarkReport>>,
     following: &mut bool,
 ) -> bool {
+    // A final host barrier followed by later requests cannot certify drain.
+    if batch
+        .iter()
+        .position(|request| matches!(request, Request::VerifyDrain(_)))
+        .is_some_and(|at| at + 1 != batch.len())
+    {
+        return false;
+    }
     let generation = interruptions.load(Ordering::SeqCst);
     for request in Request::superseding(batch) {
         let Ok(mut guard) = worker_tts.lock() else {
@@ -795,6 +843,20 @@ fn carry_out(
                         return false;
                     }
                     logged(&mut tts.failed_in_a_row, Err(error), "stop");
+                }
+            }
+            Request::VerifyDrain(reply) => {
+                // Queue emptiness or a failed is_speaking query is not a
+                // native completion receipt. Never restart to obtain one.
+                let done = tts.portable_strict
+                    && tts.preview.is_none()
+                    && tts.engine.worker_healthy()
+                    && tts.engine.wait_until_done(750).is_ok()
+                    && tts.engine.worker_healthy()
+                    && !tts.engine.is_speaking();
+                let _ = reply.send(done);
+                if !done {
+                    return false;
                 }
             }
             Request::Dictionary(entries) => tts.dictionary = entries,
@@ -1680,6 +1742,30 @@ mod panic_tests {
         assert!(tts
             .lock()
             .is_ok_and(|t| t.engine.name() != "failing" && t.failed_in_a_row == 0));
+    }
+
+    #[test]
+    fn portable_final_completion_uses_original_worker_and_refuses_failed_stop() {
+        let mut manager = TtsManager::with_engine(
+            Arc::new(Unavailable),
+            Box::new(Panicking),
+            Synthesizer::Sapi5,
+        );
+        manager.portable_strict = true;
+        let mut speech = SpeechThread::start(None, move || manager);
+        speech.stop();
+        let idle = speech.idle();
+        assert!(idle.wait(Duration::from_secs(2)));
+        assert!(idle.verify_native_drain(Duration::from_secs(2)));
+
+        let mut manager =
+            TtsManager::with_engine(Arc::new(Unavailable), Box::new(Failing), Synthesizer::Sapi5);
+        manager.portable_strict = true;
+        let mut speech = SpeechThread::start(None, move || manager);
+        speech.stop();
+        let idle = speech.idle();
+        assert!(!idle.wait(Duration::from_secs(2)));
+        assert!(!idle.verify_native_drain(Duration::from_secs(2)));
     }
 
     struct Unavailable;

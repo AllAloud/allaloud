@@ -110,3 +110,12 @@ Runtime context/configuration changes still need exact selection/readback,
 and actual original provider drain remains an acceptance condition.
 The staged previous package stays identified separately; no retroactive
 claim that it includes these corrections.
+
+The original speech owner now receives a final bounded completion query
+after portable queue settlement. SAPI checks actual native status after
+WaitUntilDone (the projected success also admits timeout); OneCore
+refuses a stopped worker or remaining pending utterance at deadline.
+The new check is final-host-only, not on every Ctrl or navigation key.
+No successful exit is inferred from a timeout. This is original-provider
+completion evidence, not yet proof of all native object/thread teardown
+or acoustic silence on the guest.

@@ -5,7 +5,7 @@ use windows::{
     Win32::{
         Media::Speech::{
             ISpVoice, SpVoice, SPF_ASYNC, SPF_IS_NOT_XML, SPF_IS_XML, SPF_PURGEBEFORESPEAK,
-            SPVOICESTATUS,
+            SPRS_DONE, SPVOICESTATUS,
         },
         System::Com::{CoCreateInstance, CLSCTX_ALL},
     },
@@ -375,6 +375,23 @@ impl TtsEngine for Sapi5Engine {
             self.voice.WaitUntilDone(timeout_ms).map_err(|e| {
                 TtsError::SynthesisFailed(format!("SAPI 5 WaitUntilDone failed: {}", e))
             })?;
+            // The projected Result<()> also accepts S_FALSE (timeout).
+            // Require actual original voice completion and successful status.
+            let mut status = SPVOICESTATUS::default();
+            self.voice
+                .GetStatus(&mut status, std::ptr::null_mut())
+                .map_err(|_| {
+                    TtsError::SynthesisFailed("SAPI 5 completion status unavailable".into())
+                })?;
+            status
+                .hrLastResult
+                .ok()
+                .map_err(|_| TtsError::SynthesisFailed("SAPI 5 native completion failed".into()))?;
+            if status.dwRunningState != SPRS_DONE.0 as u32 {
+                return Err(TtsError::SynthesisFailed(
+                    "SAPI 5 completion not established".into(),
+                ));
+            }
         }
         Ok(())
     }

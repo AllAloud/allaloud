@@ -2970,8 +2970,10 @@ where
     };
     if said || portable {
         let idle = speech_idle.wait(std::time::Duration::from_millis(1500));
-        if portable && !idle {
-            tracing::error!("portable speech queue did not settle before exit");
+        if portable
+            && (!idle || !speech_idle.verify_native_drain(std::time::Duration::from_millis(1000)))
+        {
+            tracing::error!("portable original speech completion unestablished before exit");
             reason = ExitReason::RuntimeFault;
         }
     }
