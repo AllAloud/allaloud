@@ -44,3 +44,26 @@ This is an open work register, not acceptance or authorization to release.
 No new CI triggers have been enabled in this work register. Existing
 unqualified paths and failed historical evidence remain visible. If a
 native gate is unavailable, disposition is BLOCKED/HOLD, not PASS.
+
+## Native evidence update (2026-12-14)
+
+Exact a158be51 baseline run 49181678469: native compilation/workspace
+tests both architectures passed. The same-snapshot independent speech
+jobs both report absent default audio render endpoint (0x80070490).
+The x64 package's actual strict startup refusal also reports
+render-initialize with HRESULT -2147023728. ARM64 package exit 1 is
+observed; its exact package diagnostic archive was not available when
+reviewed. Do not infer audible readiness from in-memory synthesis tests.
+A missing endpoint is blocked positive startup, not a reason to weaken
+the startup gate. Use the real package on an explicitly authorized
+audio-capable test guest after qualifying the exact executable and
+independent stop; keep hosted blocked evidence. A hosted negative
+refusal is not a positive application launch.
+
+Exact cf3d250b x64 actual 96-DPI GUI artifacts pass rectangle, focus and
+clean exit checks for all three cases, but visual review of search found
+the selected Typing Echo result still displayed the Synthesizer page.
+Correct production model selection, empty results, result edits and
+return-to-tree pane behavior; do not treat geometry alone as acceptance.
+ARM64 native foreground remains blocked. Native control layout and
+search model require independent visual review on the successor.

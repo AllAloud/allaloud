@@ -1294,6 +1294,7 @@ impl SettingsTree {
         // results in its place (JAWS's Settings Center help).
         let mut keys = vec![
             from("F6", PANE_KEY, TREE),
+            from("F6", PANE_KEY, RESULTS),
             shortcut("F6", TO_LIST),
             shortcut("Ctrl+E", SEARCH),
             from("Down", SEARCH_DOWN, SEARCH),
@@ -1647,7 +1648,20 @@ impl SettingsTree {
     /// the pane. JAWS's pane holds the group's controls, "User page | Typing Echo Off radio
     /// button checked | 1 of 4" [obs, the walk of Settings Center's F6].
     pub fn pane_update(&mut self) -> Option<ToUi> {
-        let group = self.pane_group()?;
+        let Some(group) = self.pane_group() else {
+            // A previous group's controls are not the selected setting
+            // when search has no results (or the tree has no pane).
+            self.pane.take()?;
+            return Some(ToUi::DialogPane {
+                id: self.id,
+                page: DialogSpec {
+                    id: self.id,
+                    title: String::new(),
+                    controls: Vec::new(),
+                    keys: Vec::new(),
+                },
+            });
+        };
         if self
             .pane
             .as_ref()
@@ -1668,7 +1682,7 @@ impl SettingsTree {
         if self.flavor != Flavor::Center {
             return None;
         }
-        match self.rows.get(self.selected).copied()? {
+        match self.current()? {
             Row::Setting(spec) | Row::Recent(spec) => self.group_of(spec),
             Row::Group(group) => Some(group),
             Row::Opens(opens) => Some(opens.group()),
@@ -1818,6 +1832,7 @@ impl SettingsTree {
             return restore(self);
         };
         let before = self.items();
+        let results_before = self.result_texts();
         if !registry::set(&mut self.draft, spec.id, new) {
             return restore(self);
         }
@@ -1827,6 +1842,18 @@ impl SettingsTree {
             *shown = self.draft.clone();
         }
         let mut sent = self.items_changed(&before);
+        for (index, text) in self.result_texts().into_iter().enumerate() {
+            if results_before.get(index) != Some(&text) {
+                if index == self.result {
+                    self.renamed = Some(text.clone());
+                }
+                sent.push(ToUi::DialogSet {
+                    id: self.id,
+                    control: RESULTS.to_owned(),
+                    value: Value::ItemRenamed(index, text),
+                });
+            }
+        }
         sent.push(ToUi::DialogEnable {
             id: self.id,
             control: "apply".to_owned(),
@@ -1840,7 +1867,7 @@ impl SettingsTree {
         let Some(page) = self.pane_group().map(|group| self.pane_page(group)) else {
             return Outcome::Nothing;
         };
-        let selected = match self.rows.get(self.selected) {
+        let selected = match self.current() {
             Some(Row::Setting(spec) | Row::Recent(spec)) => {
                 Some(format!("{PANE_PREFIX}{}", spec.id))
             }
@@ -1880,6 +1907,14 @@ impl SettingsTree {
             Outcome::Changed(mut sent, said) => {
                 sent.push(pane);
                 Outcome::Changed(sent, said)
+            }
+            Outcome::BeforeFocus(mut sent, said) => {
+                let before_focus = sent
+                    .iter()
+                    .position(|m| matches!(m, ToUi::DialogFocus { .. }))
+                    .unwrap_or(sent.len());
+                sent.insert(before_focus, pane);
+                Outcome::BeforeFocus(sent, said)
             }
             other => other,
         }
@@ -2239,6 +2274,18 @@ mod tests {
                     Outcome::Changed(messages, _) | Outcome::Send(messages) => messages,
                     _ => return Err("synthetic settings search transition unavailable".into()),
                 };
+                if !messages.iter().any(|message| {
+                    matches!(
+                        message,
+                        ToUi::DialogPane { page, .. }
+                        if page.controls.iter().any(|control| control.id == "pane:typing_echo")
+                            && !page.controls.iter().any(|control| control.id == "pane:voice.rate")
+                    )
+                }) {
+                    return Err(
+                        "search result did not replace the previous synthesizer pane".into(),
+                    );
+                }
                 transition.extend(messages);
                 RESULTS
             } else {
@@ -2482,6 +2529,67 @@ mod tests {
             .iter()
             .any(|m| matches!(m, ToUi::DialogSwap { show, hide, .. }
             if show == TREE && hide == RESULTS)));
+    }
+
+    #[test]
+    fn settings_search_pane_tracks_result_edit_and_return_to_tree() -> Result<(), String> {
+        let mut dialog = tree(Flavor::Center);
+        dialog.open = vec![TreeGroup::Synthesizer];
+        dialog.rows = dialog.tree_rows();
+        dialog.selected = dialog
+            .rows
+            .iter()
+            .position(|row| matches!(row, Row::Setting(spec) if spec.id == "voice.rate"))
+            .ok_or("missing initial rate row")?;
+        let original = dialog.current();
+        assert!(
+            matches!(dialog.pane_update(), Some(ToUi::DialogPane { page, .. })
+            if page.controls.iter().any(|c| c.id == "pane:voice.rate"))
+        );
+        let search = |text: &str| FromUi::DialogChanged {
+            id: 7,
+            control: SEARCH.into(),
+            value: Value::Text(text.into()),
+        };
+        assert!(
+            matches!(dialog.handle(&search("echo")), Outcome::Changed(sent, _)
+            if sent.iter().any(|m| matches!(m, ToUi::DialogPane { page, .. }
+                if page.controls.iter().any(|c| c.id == "pane:typing_echo"))))
+        );
+        assert_eq!(
+            dialog.handle(&FromUi::DialogPressed {
+                id: 7,
+                control: PANE_KEY.into()
+            }),
+            Outcome::Send(vec![ToUi::DialogFocus {
+                id: 7,
+                control: "pane:typing_echo".into()
+            }])
+        );
+        assert!(matches!(dialog.handle(&FromUi::DialogChanged {
+            id: 7, control: "pane:typing_echo".into(), value: Value::Selected(2)
+        }), Outcome::Send(sent) if sent.iter().any(|m| matches!(m,
+            ToUi::DialogSet { control, value: Value::ItemRenamed(_, text), .. }
+            if control == RESULTS && text == "Typing Echo Words"))));
+        assert!(
+            matches!(dialog.handle(&search("zzzz")), Outcome::Changed(sent, _)
+            if sent.iter().any(|m| matches!(m, ToUi::DialogPane { page, .. } if page.controls.is_empty())))
+        );
+        assert_eq!(dialog.to_pane(), Outcome::Nothing);
+        assert!(matches!(dialog.handle(&search("")), Outcome::Send(sent)
+            if sent.iter().any(|m| matches!(m, ToUi::DialogPane { page, .. }
+                if page.controls.iter().any(|c| c.id == "pane:voice.rate")))));
+        assert_eq!(dialog.current(), original);
+        let _ = dialog.handle(&search("echo"));
+        assert!(
+            matches!(dialog.handle(&FromUi::DialogPressed { id: 7, control: RESULT_ESCAPE.into() }),
+            Outcome::BeforeFocus(sent, _)
+            if matches!(sent.last(), Some(ToUi::DialogFocus { control, .. }) if control == TREE)
+                && sent.iter().any(|m| matches!(m, ToUi::DialogPane { page, .. }
+                    if page.controls.iter().any(|c| c.id == "pane:voice.rate"))))
+        );
+        assert_eq!(dialog.current(), original);
+        Ok(())
     }
 
     /// Every setting given a label is in Settings Center's tree: one labelled but placed in no

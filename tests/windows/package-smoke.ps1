@@ -11,6 +11,13 @@ $results = [Collections.Generic.List[object]]::new()
 $share = $null
 $phase='plain'
 $zip = (Resolve-Path "dist/AllAloud-Windows-$Architecture.zip").Path
+# Independent same-runner check, using the existing sealed native lab
+# binary. A missing endpoint is an environmental blocker, never a pass.
+$lab=(Resolve-Path 'target/release/okur-lab.exe').Path
+$probe=& $lab wait-silence --onset-ms 600 --quiet-ms 200 --max-ms 1500 2>&1
+$probeExit=$LASTEXITCODE
+$probe | Out-File (Join-Path $diag 'package-audio-endpoint-probe.txt')
+$missingEndpoint=($probeExit -ne 0 -and ($probe -join ' ') -match 'Failed to get default audio endpoint.*0x80070490')
 function Record($name,$status,$detail) {
     $results.Add(@{name=$name;status=$status;detail=$detail})
     Write-Host "[$status] $name - $detail"
@@ -58,7 +65,19 @@ function Test-Launchers([string]$Path,[string]$Name,[string]$StartName = "START-
         $deadline = [Diagnostics.Stopwatch]::StartNew()
         do {
             $launcher.Refresh()
-            if ($launcher.HasExited) { throw "Original start launcher exited before admission: $($launcher.ExitCode); see retained native readiness diagnostics" }
+            if ($launcher.HasExited) {
+                # A refusal is still not a successful launcher test. Record
+                # the narrow cause only with independent endpoint evidence
+                # and the original launch's precise diagnostic.
+                if ($missingEndpoint -and $launcher.ExitCode -eq 1 -and (Test-Path -LiteralPath $startLog)) {
+                    $log=Get-Content -Raw -LiteralPath $startLog
+                    if ($log -match 'OneCore default render initialization failed[^\r\n]*-2147023728' -and $log -match 'keyboard hook not installed' -and $log -notmatch 'ALLALOUD_PORTABLE_READY' -and !(Get-Process okur,okur-ui -ErrorAction SilentlyContinue)) {
+                        Record $Name 'blocked' 'Independent native probe confirms absent default render endpoint (0x80070490); exact launcher refused before keyboard admission, no residual process; positive product startup remains unqualified'
+                        throw 'Hosted default audio endpoint unavailable; ordinary startup acceptance blocked'
+                    }
+                }
+                throw "Original start launcher exited before admission: $($launcher.ExitCode); see retained native readiness diagnostics"
+            }
             if ($reader -and $reader.HasExited) { throw "Original reader exited before admission: $($reader.ExitCode); see retained native readiness diagnostics" }
             $running = @(Get-Process okur -ErrorAction SilentlyContinue)
             $helpers = @(Get-Process okur-ui -ErrorAction SilentlyContinue)
@@ -155,8 +174,10 @@ try {
         }
     }
 } catch {
-    if (@($results | Where-Object name -eq $phase).Count) {Record 'package-validation-followup' 'failed' $_.Exception.Message}
-    else {Record $phase 'failed' $_.Exception.Message}
+    $existing=@($results | Where-Object name -eq $phase)
+    if ($existing.Count -eq 0) { Record $phase 'failed' $_.Exception.Message }
+    elseif (@($existing | Where-Object status -eq 'blocked').Count -eq 0) { Record 'package-validation-followup' 'failed' $_.Exception.Message }
+    # Blocked still throws, preserving the mandatory CI failure.
     throw
 } finally {
     if ($share) { Remove-SmbShare -Name $share.Name -Force -ErrorAction SilentlyContinue }

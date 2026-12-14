@@ -774,10 +774,8 @@ mod engine {
                 .Id()
                 .map_err(|_| fail("catalog-token-readback"))?
                 .to_string();
-            if actual == id {
-                if matched.replace(token).is_some() {
-                    return Err(fail("duplicate-token"));
-                }
+            if actual == id && matched.replace(token).is_some() {
+                return Err(fail("duplicate-token"));
             }
         }
         let token = matched.ok_or_else(|| fail("token-not-installed"))?;
@@ -797,7 +795,6 @@ mod engine {
             .Voice()
             .and_then(|v| v.Id())
             .map_err(|_| fail("read-voice"))?
-            .to_string()
             != id
         {
             return Err(fail("voice-mismatch"));

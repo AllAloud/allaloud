@@ -28,6 +28,9 @@ only screen reader. Keep your usual screen reader available and know how to stop
    UI-helper startup and input admission checks (not an acoustic proof).
    A startup refusal or damaged configuration leaves saved settings intact.
    Use START-SAFE.cmd with its separate profile if normal startup refuses.
+   If Windows has no working default playback device, both launchers may
+   refuse to start. Restore a usable audio output using your usual reader
+   and Windows settings first; safe mode does not bypass audio readiness.
    Keep your usual reader available; simultaneous operation is not qualified.
 
 For desktop layout, change the saved keyboard layout in Settings Center.
