@@ -790,6 +790,10 @@ fn carry_out(
             Request::Stop => {
                 // Stopping a synthesizer is not evidence that it can speak.
                 if let Err(error) = tts.engine.stop() {
+                    if tts.portable_strict {
+                        tracing::error!("original portable speech stop failed");
+                        return false;
+                    }
                     logged(&mut tts.failed_in_a_row, Err(error), "stop");
                 }
             }

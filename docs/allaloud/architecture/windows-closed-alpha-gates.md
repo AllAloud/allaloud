@@ -88,3 +88,25 @@ keyboard, stop, GUI and release unqualified. Do not send this build to
 blind testers. Use it only after exact independent review and an
 explicit founder-supervised audio-capable guest slot with proven
 independent recovery; no unattended launch or production release.
+
+### Founder guest audio and portable recovery follow-up
+
+Staged exact 1662d34d ARM64 package. Standalone lab audio tests on the
+founder's interactive ARM64 VM confirmed conventional OneCore output
+(89 ms second attempt) and exact Microsoft Aria Natural SAPI 5
+(rate 2, volume 100, 444 ms audio onset, exit 0). The founder heard both
+and distinguished natural from conventional speech. The first conventional
+sample was not heard by the founder despite meter activity. No ordinary
+reader or global input interception was activated. Existing saved settings
+were not changed.
+
+Successor source correction: portable runtime provider loss must fault
+and release keyboard authority, not use legacy automatic restart or
+alternate provider. A failed original stop request faults immediately;
+portable shutdown requires bounded speech-queue settlement even on
+emergency stop, rather than ignoring the result. These are minimum
+fail-closed corrections, not independent proof of native owner retirement.
+Runtime context/configuration changes still need exact selection/readback,
+and actual original provider drain remains an acceptance condition.
+The staged previous package stays identified separately; no retroactive
+claim that it includes these corrections.

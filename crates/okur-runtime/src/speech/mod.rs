@@ -80,6 +80,9 @@ pub struct TtsManager {
     /// A requested provider replaced by another after failure. Do not
     /// re-enter it on every context change; explicit new voice settings may retry.
     not_started: Option<Synthesizer>,
+    // Portable input admission is based on a verified original provider.
+    // Legacy fallback cannot re-establish that authority after provider loss.
+    pub(crate) portable_strict: bool,
 }
 
 /// A synthesizer whose calls failed this many times in a row is started anew: a dead one (a
@@ -118,6 +121,7 @@ impl TtsManager {
         manager.text = effective.text;
         manager.applied = Some(effective);
         manager.settings = Some(settings.clone());
+        manager.portable_strict = true;
         Ok(manager)
     }
 
@@ -184,6 +188,7 @@ impl TtsManager {
             failed_in_a_row: 0,
             recovery_attempts: 0,
             not_started: None,
+            portable_strict: false,
         }
     }
 
@@ -195,6 +200,15 @@ impl TtsManager {
             std::sync::atomic::Ordering::Release,
         );
         self.failed_in_a_row = 0;
+        if self.portable_strict {
+            // No second owner or silent fallback while the original native
+            // provider's failure/drain is unestablished. The speech worker
+            // faults the session and the host releases keyboard interception.
+            tracing::error!(
+                "verified portable provider lost; restart requires a new user-controlled session"
+            );
+            return false;
+        }
         if self.cancel_preview().is_err() {
             return false;
         }
@@ -1167,6 +1181,39 @@ mod tests {
                 .load(std::sync::atomic::Ordering::Relaxed),
             0
         );
+        Ok(())
+    }
+
+    #[test]
+    fn portable_provider_loss_does_not_try_legacy_restart_or_alternate() -> Result<(), String> {
+        let factory = Arc::new(Trying {
+            failing: Synthesizer::Sapi5,
+            tries: Mutex::default(),
+        });
+        let mut tts = TtsManager::with_engine(
+            factory.clone(),
+            Box::new(NoSpeechEngine::new()),
+            Synthesizer::Sapi5,
+        );
+        // Isolate the recovery policy from native startup, which has its
+        // own exact-provider admission tests.
+        tts.portable_strict = true;
+        let settings = okur_core::settings::VoiceSettings {
+            synthesizer: Synthesizer::Sapi5,
+            voice: Some("synthetic-exact-saved-id".into()),
+            rate: 2,
+            ..Default::default()
+        };
+        tts.settings = Some(settings.clone());
+        assert!(!tts.restart());
+        assert!(!tts.restart());
+        assert!(factory
+            .tries
+            .lock()
+            .map_err(|_| "recovery test mutex")?
+            .is_empty());
+        assert_eq!(tts.settings, Some(settings));
+        assert_eq!(tts.recovery_attempts, 0);
         Ok(())
     }
 

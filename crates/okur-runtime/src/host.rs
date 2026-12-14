@@ -2968,8 +2968,12 @@ where
             false
         }
     };
-    if said {
-        let _ = speech_idle.wait(std::time::Duration::from_millis(1500));
+    if said || portable {
+        let idle = speech_idle.wait(std::time::Duration::from_millis(1500));
+        if portable && !idle {
+            tracing::error!("portable speech queue did not settle before exit");
+            reason = ExitReason::RuntimeFault;
+        }
     }
     if let Some(ui) = ui_closer {
         let clean = ui.close(std::time::Duration::from_millis(500));
