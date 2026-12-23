@@ -10,3 +10,7 @@ Local parity rerun attempted but timed out during compilation (exit 124); no loc
 benchmark or corpus redistribution certification completed; continue via P0
 proposals. Read the findings register before selecting a task. Owner's successful
 ARM64 test is a historical observation. Do not claim release readiness.
+
+## Repository presentation — 2026-12-23
+
+Documentation-only identity preparation on the default branch: original AllAloud vector and PNG mark, independent README and GitHub project description, contribution guidance and report templates, and AllAloud privacy guidance. Preserves upstream attribution and historical documentation; the existing executable, installer, package identity, corpus and runtime are unchanged. All 17 OpenSpec specifications/changes validated strictly; the identity migration and native qualification tasks remain open. No release or package was published.

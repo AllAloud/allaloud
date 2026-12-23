@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">AllAloud</title>
+  <desc id="desc">Two connected audio peaks forming an A-shaped waveform, ivory and golden yellow on deep indigo.</desc>
+  <rect x="12" y="12" width="488" height="488" rx="116" fill="#211D38"/>
+  <path d="M 94 320 H 137 L 211 139 L 291 350"
+        fill="none" stroke="#FFF8EC" stroke-width="42" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 291 350 L 349 204 L 398 320 H 426"
+        fill="none" stroke="#FFCF66" stroke-width="42" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 171 281 H 252" fill="none" stroke="#FFF8EC" stroke-width="28" stroke-linecap="round"/>
+</svg>

@@ -1,35 +1,17 @@
-# Okur's privacy policy
+# AllAloud privacy principles
 
-Okur is a screen reader. It reads what is on your screen aloud, and it runs entirely on your
-computer.
+AllAloud is a screen reader. It needs to read accessibility information from the applications you use in order to speak and navigate it. Local reading and speech, without an account or mandatory network access, are core design goals.
 
-## What Okur collects
+The existing local reader is based on Okur's accessibility and speech architecture: no account, telemetry, analytics or automatic upload of reading data or logs. It uses platform accessibility interfaces, installed speech voices and (on Windows) system OCR. Experimental builds are not independently certified privacy or security products.
 
-Nothing. Okur sends no data anywhere: it has no telemetry, no analytics, no accounts, and it
-makes no network connections.
+## Local data
 
-## What stays on your computer
+Settings, voice profiles, markers and diagnostic logs can be stored locally. The Windows experimental launcher uses a separate profile under `%LOCALAPPDATA%\AllAloud\experimental-settings`. Detailed diagnostics can contain screen text, window titles or keyboard information; enable them only when needed, inspect and redact them before sharing, and use synthetic examples for public reports.
 
-To read your screen, Okur reads the text and controls of the windows you use, through Windows'
-accessibility interfaces, as every screen reader does. What it reads is spoken with the voices
-installed on your computer and is not stored.
+## Network and future features
 
-Okur keeps on your computer only what you set: its settings, voice profiles, PlaceMarkers and
-the like, in its own folder of your user profile. It also keeps a small log of its own warnings
-and errors there (at most about 2 MB), for when you report a problem, and a fuller one only
-when you turn that on. Its logs stay on your computer; Okur never sends them. Uninstalling Okur
-removes what the Microsoft Store version kept.
-
-Text recognition (OCR) uses Windows' own recognizer, on your computer.
-
-## Changes
-
-If a later version of Okur adds a feature that sends anything off your computer, it will be off
-until you turn it on, it will say what it sends and where, and this policy will say so before
-that version is published.
+Basic screen reading should not depend on a cloud service. Any future optional network-connected feature must be explicitly documented, opt-in, and separate from essential local operation. See [AGENTS.md](AGENTS.md) for privacy and provenance requirements.
 
 ## Contact
 
-Questions about Okur's privacy: open an issue at https://github.com/monatis/okur/issues.
-
-Last updated: 2 November 2026.
+For general privacy questions use the [AllAloud issue tracker](https://github.com/AllAloud/allaloud/issues), without including private information. The [original inherited privacy policy](https://github.com/AllAloud/allaloud/blob/441906e18811c320589a0016503ab18506bfb10a/PRIVACY.md) remains preserved in history.

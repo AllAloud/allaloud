@@ -1,426 +1,114 @@
+<p align="center">
+  <img src="assets/allaloud-mark.png" alt="AllAloud: two connected ivory and gold audio peaks forming an A-shaped waveform" width="140" height="140">
+</p>
+
 # AllAloud
 
 **All aloud. All allowed.**
 
-AllAloud is an independent, experimental continuation of [Okur](https://github.com/monatis/okur), an Apache-2.0 screen reader written by M. Yusuf Sarıgöz and contributors. The initial import preserves the upstream Git history, source, reference corpus, license and notices at commit `50fce3817aed72b9178d4a0a3886cf6cef727f90` (2026-11-10).
+An open-source screen reader in Rust, built around familiar keyboard navigation, clear speech, and the freedom to use your computer independently.
 
-**Current status: technical feasibility evaluation, not a production release.** We are reproducing the existing Windows and portable-engine baseline before renaming the executable or committing to a broader roadmap. Existing executable names remain `okur` and `okur-ui` during validation. The macOS screen-reader runtime is not yet implemented; an accessibility backend alone is not a complete port.
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-211D38)](LICENSE)
+[![Rust](https://img.shields.io/badge/built%20with-Rust-FFCF66)](rust-toolchain.toml)
+[![Development CI](https://github.com/AllAloud/allaloud/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AllAloud/allaloud/actions/workflows/ci.yml)
 
-[Our CI](https://github.com/AllAloud/allaloud/actions/workflows/ci.yml) · [Experimental Windows build workflow](https://github.com/AllAloud/allaloud/actions/workflows/baseline-build.yml) · [License](LICENSE) · [Notices](NOTICE)
+[Try the Windows evaluation build](#try-allaloud) · [Contribute](CONTRIBUTING.md) · [Roadmap](docs/allaloud/roadmap.md) · [Report an issue](https://github.com/AllAloud/allaloud/issues/new/choose)
 
-[Technical audit](docs/allaloud/audit.md) · [Validation](docs/allaloud/validation.md) · [Roadmap](docs/allaloud/roadmap.md) · [OpenSpec](openspec/)
+## Why AllAloud?
 
-The original Okur README follows as upstream documentation. Its reported test and parity figures are historical upstream results, not independently verified AllAloud results.
+Access to a computer should not depend on the cost of a screen reader or on learning an entirely new way to navigate when switching tools. AllAloud aims to make open, reliable assistive technology a practical choice for blind and low-vision people.
 
----
+- **Familiar by design.** Keyboard-first workflows, including familiar JAWS-style commands, without requiring proprietary screen-reader code.
+- **Local and private.** Core reading and navigation are designed to work offline with native accessibility interfaces and local speech engines.
+- **Built to be accessible.** The reader's own settings, dialogs and recovery controls are part of the accessibility problem, not an afterthought.
+- **Open engineering.** A shared Rust engine, platform-native adapters, reproducible tests, published specifications and independent validation.
+- **Cross-platform ambition.** Consistent reading and navigation across desktop operating systems, with platform-specific behavior where it matters.
 
-## Upstream documentation: Okur
+## What you can explore
 
-<img src="packaging/msix/okur-logo.svg" alt="Okur's logo: a white letter O with two amber arcs spreading from it like sound" width="120">
+The inherited Windows engine includes document and browser navigation, heading/link lists, forms, tables, focus announcements, configurable speech, keyboard layouts, and native settings dialogs. These are meaningful foundations, not a claim that every application or feature is already qualified for everyday use.
 
-[![CI status](https://github.com/monatis/okur/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/monatis/okur/actions/workflows/ci.yml)
-[![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Rust 1.99.0](https://img.shields.io/badge/rust-1.99.0-orange.svg?logo=rust)](rust-toolchain.toml)
-[![Platforms: Windows; macOS in progress](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%28in%20progress%29-lightgrey.svg)](#platforms)
-[![JAWS parity: 12,547 of 13,143 recorded steps](https://img.shields.io/badge/JAWS%20parity-12%2C547%2F13%2C143%20steps-brightgreen.svg)](#where-it-stands)
-[![Privacy: no data collected](https://img.shields.io/badge/privacy-no%20data%20collected-brightgreen.svg)](PRIVACY.md)
-[![Demo video on YouTube](https://img.shields.io/badge/demo-YouTube-red.svg?logo=youtube)](https://youtu.be/YaNNi3eHO6c)
+AllAloud's design puts reliable keyboard input, interruption, recovery and accessible human interaction first. Compatibility is tested with reproducible fixtures and recorded reference behavior; where a familiar behavior conflicts with accessibility or safety, we prefer a documented improvement.
 
-**An open screen reader that keeps your JAWS muscle memory.**
+## Platform status
 
-Okur ("reader" in Turkish) is an open-source screen reader written in Rust. It speaks,
-navigates and behaves like **JAWS 2025**: the same keystrokes, the same phrasing, the same
-reading of web pages and Windows applications. It is built by AI agents in a **clean room**:
-they never see JAWS's code, only what JAWS says when keys are pressed on a separate lab
-machine, and nothing they build counts until it matches recorded JAWS speech.
+| Platform | Status |
+| --- | --- |
+| Windows 10/11 (x64, ARM64) | Native experimental builds and portable evaluation workflow. Core tests and recorded replay have run; live accessibility and release qualification remain incomplete. |
+| macOS (Apple Silicon) | Strategic native target. Accessibility primitives and engineering work exist, but no supported screen-reader release on the default branch. |
+| Linux | Experimental native backend. Not qualified as a daily-use screen reader. |
 
-## Why re-implement JAWS?
+There is no stable AllAloud release yet. Development and review branches may contain newer implementations than the default branch; they are not automatically supported or qualified builds. See [validation](docs/allaloud/validation.md), [Windows evaluation notes](docs/allaloud/windows-validation.md) and the [roadmap](docs/allaloud/roadmap.md).
 
-Blind people use the computer with the keyboard. With daily use, the keystrokes become
-instant: Insert+F7 for the list of links, H for the next heading, Insert+T for the window
-title. Nobody thinks about them, just as sighted people don't think about using the mouse.
+## Try AllAloud
 
-Now suppose someone changed your mouse overnight, and it behaved differently from what you
-were used to. That is how changing screen readers feels after years, often decades, of daily
-use. The alternatives are good, but they use other keys, other phrasing and other ideas of
-where the cursor is. So people stay with what they know, and for many that is JAWS: a
-commercial product, three decades old, that runs only on Windows.
+**Evaluation only. Keep your usual screen reader available and know how to stop AllAloud.** The Windows portable build is unsigned, does not have UIAccess, and is not an installer. It cannot read privileged or secure-desktop surfaces.
 
-Okur keeps the muscle memory and replaces everything underneath:
-- **Open source**, under the Apache License 2.0.
-- **Memory-safe and fast**, written in Rust.
-- **Built to run on Windows and macOS** as first-class platforms, with Linux as a second tier.
+### Windows portable build
 
-The keystrokes, the announcements and the navigation model are the interface people rely on,
-so they follow JAWS, checked step by step against recordings of it. Everything behind them is
-our own.
+1. Visit the [experimental Windows Actions workflow](https://github.com/AllAloud/allaloud/actions/workflows/baseline-build.yml). If a suitable run has an unexpired artifact, choose the x64 or ARM64 package matching your Windows architecture. Artifacts may exist even if later qualification steps failed: check the run results, architecture and commit first.
+2. Extract the complete archive into a local folder. Read its `QUICKSTART.txt` and verify `SHA256SUMS.txt`.
+3. Run `START-ALLALOUD.cmd` to start the reader with the laptop layout and isolated experimental settings. Try Insert+T for the window title or Insert+Tab for current focus (CapsLock can substitute for Insert).
+4. Use `STOP-ALLALOUD.cmd` from another window, or Ctrl+C in the reader console, to stop. Test on non-sensitive applications first.
 
-Where to go from here:
-- **If you use a screen reader** and want to try Okur, go to
-  [For screen reader users](#for-screen-reader-users).
-- **If you are a developer** and want to contribute, go to [For developers](#for-developers).
-- **If you are curious** how AI agents can build a screen reader, read
-  [How AI agents build it](#how-ai-agents-build-it) further down.
+If no artifact is available, build from source. The existing executable names (`okur.exe`, `okur-ui.exe`) are retained during the identity and packaging transition. Do not run conflicting reader instances on the same desktop.
 
-## Where it stands
+### Build from source
 
-> **Status (November 2026): ready for most everyday use on Windows.** Web pages in Chrome,
-> Microsoft Word and Excel, and Windows itself are read as JAWS 2025 reads them, with the same
-> keys and the same words. The first release, through the Microsoft Store, is being prepared;
-> macOS comes after it.
+Install [Rust using rustup](https://rustup.rs/) and the Windows MSVC C++ build tools. The exact toolchain is pinned in [rust-toolchain.toml](rust-toolchain.toml).
 
-- **Parity with JAWS, measured.** Every behavior is recorded from JAWS on a lab machine and
-  replayed through Okur step by step: 12,779 of 13,373 recorded steps match JAWS's speech word
-  for word.
-- **Beyond JAWS on the web.** W3C's [ARIA-AT](https://aria-at.w3.org/) test plans say what a
-  screen reader must convey for each ARIA pattern. Where JAWS falls short of a plan, Okur
-  conveys what it requires, in JAWS's own words.
-- **Different from JAWS on purpose.** Where JAWS fails or is unreliable, Okur does not copy
-  it: in a data grid, JAWS adds "Column 65535, Row 65535", a place it failed to find. JAWS's
-  help texts are Freedom Scientific's writing, so Okur says its help in its own words. Each
-  difference is written down with its reason in
-  [accepted divergences](docs/references/accepted-divergences.md).
-- **Yours to set.** Settings Center and Quick Settings with JAWS's groups, for all
-  applications or for one application or web site; verbosity levels, the web verbosity
-  levels, punctuation, typing echo, key labels and voice profiles; PlaceMarkers, custom labels
-  and Flexible Web; Run Okur Manager (Insert+F2) to reach the managers.
-- **Okur speaks in its own name.** Where JAWS names itself, Okur says Okur: the Okur key
-  (JAWS's JAWS key), the Okur cursor, Okur Find. The words around the name stay the ones you
-  know.
-
-Every figure is tool output, rerun for this README at commit `4d6d7222` (2026-11-06).
-
-| Measure | Result | Command |
-|---|---|---|
-| Steps matching JAWS's speech history, word for word | **12,547 of 13,143** | `okur-lab parity` |
-| Steps matching what JAWS sent its synthesizer, pitch included | **12,270 of 13,209** | `okur-lab parity` |
-| Steps left out on purpose (accepted divergences, each a written decision) | **388** | `okur-lab parity` |
-| ARIA-AT's required (MUST) assertions conveyed, in 39 test plans | **Okur 2,934 of 3,110**, JAWS 2,858 | `okur-lab aria-at-report` |
-| Recorded JAWS scenarios and trials | **1,970 scenarios, 5,916 trials** (5,899 succeeded) | `corpus/CORPUS_MANIFEST.json` |
-| Tests | **1,735 passed, 0 failed** (201 ignored: they need a live desktop, or assert a known gap) | `cargo test --workspace` |
-| Virtual buffer invariant violations | **0** | `okur-lab invariants` |
-| `unwrap`, `expect`, `panic!` in the screen reader's own crates | **0**, tests included | the commit gate and CI |
-
-The ARIA-AT figures are an automatic judge's, reading Okur's speech and JAWS's recorded speech
-for each assertion's role, name and state the same way
-([ARIA-AT research](docs/references/aria-at-research.md)).
-
----
-
-## For screen reader users
-
-### What works today (Windows)
-
-Okur reads web pages in Chrome with the Virtual PC Cursor, the quick navigation keys and the
-lists of links, headings and form fields, and web apps built with ARIA. It reads Microsoft
-Word's documents and Excel's spreadsheets as JAWS reads them, and Windows itself: dialog boxes,
-menus, File Explorer, Windows Settings, the console, the desktop and notifications. The Okur
-cursor reads any window's screen, pictures included, with Windows' own OCR. Its settings, help
-and voices follow JAWS's, for all applications or for one application or web site, on a
-desktop or a laptop keyboard.
-
-Every key and phrase, item by item: [What Okur does today](docs/references/what-works-today.md).
-
-### Not yet
-
-The [everyday-use gaps](docs/backlog/everyday-use-gaps-2026-10-19.md) list what JAWS's
-documentation describes and Okur lacks, most important first. Among them:
-- **Outlook is not checked yet:** the lab machine has no mail account. Okur reads modern
-  Windows applications through UI Automation, so Outlook is expected to work, but JAWS's own
-  Outlook keys (a message's header fields on Alt+1 to Alt+9, its attachments on Insert+A) are
-  not built yet.
-- In Excel: threaded comments (Office's newer kind; notes are read) and the rest of JAWS's
-  Excel keys.
-- Windows' sign-in and lock screens and User Account Control prompts: a Microsoft Store app
-  cannot run there. Okur's own installer can, and waits for a code-signing certificate.
-- On macOS, the keyboard and speech.
-
-Braille and Picture Smart come later, and from Convenient OCR: a PDF open in a reader (D), a
-scanner or camera (A), and the Results Viewer's Open in Word.
-
-### Trying it
-
-There are no ready-made downloads yet: Okur is built from its source code. The first release
-will come through the Microsoft Store.
-
-1. Install [Rust](https://www.rust-lang.org/tools/install) and the Visual Studio C++ build
-   tools it asks for, on Windows 10 or 11.
-2. In a command prompt in this folder, build it:
-
-   ```
-   cargo build --release --bin okur --bin okur-ui
-   ```
-
-   `okur-ui` draws Okur's dialogs, such as the Links List and the settings. Okur starts it
-   from its own folder, where the build puts both; without it Okur still speaks, but its
-   windows do not show.
-
-3. Run it from the same prompt. Okur speaks as soon as it starts:
-
-   ```
-   target\release\okur run
-   ```
-
-   With a laptop keyboard (CapsLock as the Okur key):
-
-   ```
-   target\release\okur run --keyboard-layout laptop
-   ```
-
-4. To stop it, press Insert+F4 and Enter (Escape keeps it running), or run `okur quit` in
-   another command prompt. Starting Okur again while one runs replaces it: one Okur speaks
-   on a desktop at a time.
-
-Run it from a command prompt opened as administrator to hear applications that run as
-administrator. Windows keeps their windows from programs that do not, so otherwise Okur is
-silent there (Windows Settings' "Rename this PC" dialog is one). JAWS runs that way too.
-Okur says so when it starts without administrator rights.
-
-Two screen readers speaking at once is hard to follow. Unload your usual screen reader first,
-or if you keep it running, give Okur another key as its Okur key so the two do not both act
-on the same command: `--okur-key scrolllock` (then ScrollLock+T says the window title, and so
-on).
-
-Okur's settings are in Settings Center (Insert+6) and Quick Settings (Insert+V), and in Okur's
-window (Insert+J): Basics, Voice Adjustment and Select a Voice Profile (Insert+Ctrl+S) among
-them. OK or Apply uses a change at once and saves it in `%APPDATA%\Okur\settings.toml`, or for
-one application or site in `applications\` and `sites\` beside it.
-
-Options of `okur run` change a setting for that run only:
-
-| Option | What it does |
-|---|---|
-| `--engine onecore`, `sapi5` or `no-speech` | which speech engine to use (by default OneCore, else SAPI 5) |
-| `--voice <name>`, `--rate <-10 to 10>`, `--volume <0 to 100>` | the voice |
-| `--keyboard-layout desktop` or `laptop` | the keyboard layout, as JAWS's |
-| `--okur-key insert`, `capslock` or `scrolllock` | the Okur key, Okur's modifier (JAWS's JAWS key) |
-| `--live-region-whole-text` | read a growing live region whole each time, as JAWS does |
-| `--typing-echo none`, `characters`, `words` or `both` | what typing says, as JAWS's Typing Echo: nothing, each character (the default), each word, or both. Insert+2 goes through the four while Okur runs |
-| `--set <setting>=<value>` | any setting, by its name in the settings file: `--set say_all_unit=sentence`, `--set voice.punctuation=all`; repeat it for more |
-| `--debug-log <file>` | record keys, events and timings, for reporting a problem |
-
-### Reporting a problem
-
-Please [open an issue](https://github.com/monatis/okur/issues). The most useful reports say:
-- what you did, key by key;
-- what JAWS says there, and what Okur said instead;
-- the application or web page.
-
-A debug log helps: run Okur with `--debug-log okur.log`, repeat the problem, stop Okur, and
-attach the file. It records keys and what is on screen, so check it before you share it.
-
----
-
-## For developers
-
-### Build and test
-
-Requires Rust; [`rust-toolchain.toml`](rust-toolchain.toml) pins the version, and rustup
-installs it on the first build. The screen reader runs on Windows 10 and 11; the engine
-(`okur-core`) builds and tests on any platform.
-
-```
-cargo build --release --bin okur --bin okur-ui
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
-cargo test --workspace
-cargo run --bin okur-lab -- parity
+```powershell
+git clone https://github.com/AllAloud/allaloud.git
+cd allaloud
+cargo build --locked --release --bin okur --bin okur-ui
 ```
 
-`cargo test` is hermetic: no live UI, speech, audio or network. It includes the parity replay
-of every recorded JAWS scenario, the corpus manifest check and the ratcheted baselines, so a
-step that matched JAWS cannot silently stop matching.
+To start the Windows build with an isolated profile:
 
-### Quality gates
+```powershell
+.\target\release\okur.exe run --keyboard-layout laptop --settings "$env:LOCALAPPDATA\AllAloud\experimental-settings"
+```
 
-A screen reader that crashes leaves a blind user without a computer, so crashing is treated
-as the worst possible bug.
+Stop it from another PowerShell window in the repository:
 
-- **No panics in the screen reader's own crates.** `unwrap`, `expect`, `panic!`, `todo!`,
-  `unimplemented!` and `dbg!` are rejected, in tests too. Unchecked indexing and string
-  slicing are clippy errors (`indexing_slicing`, `string_slice`).
-- **The vendored accessibility layer is held to the same standard** through each crate's
-  `[lints]` table; only its tests may panic, and its remaining panicking calls may only
-  decrease (a ratchet).
-- **Every commit passes the gate** ([`.agents/scripts/check-pre-commit.ps1`](.agents/scripts/check-pre-commit.ps1)):
-  the panic scan, clippy with warnings denied, the full test suite, and a check that recorded
-  JAWS evidence never lands in the same commit as engine code.
-- **CI runs the same checks** on every push and pull request
-  ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)), on Windows. It also runs the
-  engine's tests on macOS and Linux, reported without failing the build until those ports are
-  built there.
-- **Responsive by construction.** The keyboard hook never waits more than 150 ms for the
-  engine; slow work (building a page's buffer, reading text, writing logs) runs off the engine
-  lock and the event loop.
+```powershell
+.\target\release\okur.exe quit
+```
 
-### Performance
+## Architecture and engineering direction
 
-Measured on the development machine with `okur-lab latency` (from a live run's debug log),
-release build, Okur running next to JAWS:
+AllAloud separates reading behavior from native operating-system integration:
 
-| What | Result |
-|---|---|
-| Arrow key to speech in a Windows text field (median) | **19 ms** |
-| Ctrl+Right to speech in VS Code's editor on the web (median) | **25 ms**, from 41 ms |
-| A GitHub repository page readable after it loads | **160 ms**, from 3 s |
-| Reading a focus change in a 300-item list (median) | **55 ms**, from 1,792 ms |
-| Building a 9,866-node page's virtual buffer | **14 ms**, from 59 ms |
-| The engine handling a key (90th percentile) | **0.1 ms** or less |
-| Z (next division) on a page of 25,032 elements | **9.7 ms**, from 559 ms |
+| Layer | Responsibility |
+| --- | --- |
+| [Core](crates/okur-core) | Reading and navigation semantics, keyboard commands, speech decisions and settings |
+| [Model](crates/okur-model) | Shared accessibility and document representations |
+| [Runtime](crates/okur-runtime) | Runtime boundaries and coordination between the engine and platform services |
+| [Windows](crates/okur-windows), [Linux](crates/okur-linux) | Platform-native accessibility, events and input integration |
+| [xa11y](crates/xa11y) | Vendored cross-platform accessibility bindings |
+| [Lab](crates/okur-lab), [corpus](corpus) | Reproducible behavioral comparisons, fixtures and regression evidence |
 
-Most gains came from measuring first: every stage of an accessibility event read and every
-key's way to speech is timed in the debug log. The last row is the engine's own benchmark
-([`crates/okur-core/examples/big_page_keys.rs`](crates/okur-core/examples/big_page_keys.rs)),
-from the [performance review](docs/backlog/performance-review-2026-10-20.md) of 2026-10-20.
+Our near-term engineering priorities are safe Windows startup and shutdown, native speech and settings, real application qualification, and a solid native macOS foundation. The longer-term direction includes consistent multilingual reading, application-specific navigation and a carefully scoped extension architecture. Planned capabilities are not promised release features.
 
-### Repository map
+See [OpenSpec](openspec), the [architecture and feasibility notes](docs/allaloud/feasibility.md), and the [roadmap](docs/allaloud/roadmap.md).
 
-- [`crates/okur-core`](crates/okur-core): the engine. The accessibility object model, the
-  virtual buffer, keys, focus, live regions, speech phrased as JAWS phrases it, settings,
-  and what Okur's dialogs hold. Platform-neutral.
-- [`crates/okur-windows`](crates/okur-windows): the Windows driver: the event tracer, keyboard
-  hook, speech engines, application actions and the settings files. A macOS driver will sit
-  beside it.
-- [`crates/okur-windows-model`](crates/okur-windows-model): Windows' accessibility data as
-  data: the trace and snapshot formats and their conversion into the engine's events, shared
-  by the live driver and parity replay, and built on every OS.
-- [`crates/okur-corpus`](crates/okur-corpus): parity replay, accepted divergences,
-  invariants, the corpus manifest and the latency summary.
-- [`crates/okur`](crates/okur): the screen reader (`okur.exe`: `run`, `quit`, `doctor`,
-  `voices`; and `okur-sr.exe`, the build installed with UI Access).
-- [`crates/okur-lab`](crates/okur-lab): the verification harness, never installed for users
-  (`okur-lab.exe`: `parity`, `live-parity`, `evidence`, `trace`, `snapshot`, `latency`, `keys`,
-  `jaws-history`, and more), with `okur-lab-keys.exe`, the lab machine's key sender with UI
-  Access for JAWS's own dialogs.
-- [`crates/okur-setup`](crates/okur-setup): installs and uninstalls Okur (its start at
-  sign-in, its Ease of Access registration) and the development signing script; not yet for
-  users.
-- [`crates/okur-ui`](crates/okur-ui): draws Okur's own windows (its dialogs and the Virtual
-  Viewer on screen) natively, in a process of its own.
-- [`crates/okur-ui-model`](crates/okur-ui-model): what Okur and `okur-ui` say to each other.
-- [`crates/okur-speech-recorder`](crates/okur-speech-recorder): the SR Speech Recorder voice,
-  which records what JAWS sends its synthesizer.
-- [`crates/xa11y`](crates/xa11y): the cross-platform accessibility layer, vendored from
-  [xa11y](https://github.com/xa11y/xa11y) and extended here
-  ([`VENDORED.md`](crates/xa11y/VENDORED.md)).
-- [`corpus/`](corpus): fixtures, scenarios, recorded JAWS evidence, event traces, snapshots,
-  the generated manifest and baselines. [`corpus/pending/`](corpus/pending) holds scenarios
-  waiting to be recorded.
-- [`skills/jaws-reference/`](skills/jaws-reference): the recording toolkit for the lab
-  machine.
-- [`docs/`](docs): plans, handoffs and references.
+## Help shape AllAloud
 
-### How the work is organized
+We especially welcome blind and low-vision users, accessibility testers, Rust developers, and people experienced with UI Automation, AXUIElement, AT-SPI, speech synthesis, or accessible native UI.
 
-The project is developed by AI coding agents, session after session.
-[`AGENTS.md`](AGENTS.md) is their guide and points to the current plan and the latest
-handoff. The [verification loop](docs/references/verification-loop.md) describes the lab
-machines, recording JAWS evidence and live checks.
+You can contribute without writing code: describe a broken keyboard workflow, create a small accessible test page, verify a behavior on your own system, improve documentation or translate an interface. A precise, reproducible example is enormously useful.
 
----
+- [Contribution guide](CONTRIBUTING.md)
+- [Open issues](https://github.com/AllAloud/allaloud/issues)
+- [Development and agent guide](AGENTS.md)
+- [Privacy policy](PRIVACY.md)
 
-## How AI agents build it
+## Origins and attribution
 
-Clean-room design is an old idea: one team describes what a system does, and another, which
-has never seen its insides, builds a new one from that description. Here the description is
-**JAWS itself, observed as a black box**, and the builders are AI coding agents (Claude Code,
-among others) working in a loop with a verification harness.
+AllAloud is an independent project founded on the excellent work of [Okur](https://github.com/monatis/okur), by M. Yusuf Sarıgöz and contributors. The initial import preserved the upstream history, source, corpus, license and notices at commit [50fce381](https://github.com/monatis/okur/commit/50fce3817aed72b9178d4a0a3886cf6cef727f90). The [historical upstream README](https://github.com/AllAloud/allaloud/blob/441906e18811c320589a0016503ab18506bfb10a/README.md#upstream-documentation-okur) remains available for reference; its historical figures are not AllAloud release claims.
 
-That only works if the agents' claims can be checked. An agent can confidently report
-"parity achieved" about code that does nothing of the kind, and on 2026-10-14 an audit of
-this project found exactly that: parity claims no tool had ever computed. Since then the rule
-is simple: **talk is cheap; the harness decides.** No behavior counts until a tool compares it
-with recorded JAWS evidence, and every number in a commit or handoff is pasted tool output.
-
-### The lab
-
-- **The development machine** builds and tests the code, replays recorded evidence, and runs
-  the screen reader live.
-- **`old-pc`, the reference lab,** a separate Windows 10 machine running **JAWS
-  2025.2505.43.400** with Chrome, used only as a black box. The harness presses keys there and
-  records what JAWS says.
-
-The agents reach the lab through **[OpenDesk](https://github.com/monatis/opendesk)**, our
-open-source remote-desktop harness for AI agents. Files move between the machines through a
-shared folder, and every transfer is checked by hash.
-
-JAWS's speech history keeps text before JAWS processes symbols, so it is not quite what a
-user hears. The **SR Speech Recorder** is a SAPI 5 voice JAWS speaks through on the lab
-machine: it logs every utterance, with pitch changes such as JAWS's higher pitch for capital
-letters, and hands the text on to a real voice. A tracer also records the accessibility events
-Windows raised during each trial, so replay feeds the engine the same events JAWS saw. The
-tracer runs with administrator rights, as JAWS does, so it sees JAWS's own dialogs whole.
-Web pages open in a signed-out Chrome profile of the lab's own, so no person's name shows in
-window titles or recordings.
-
-Okur can also run live on the lab machine through the same scenarios, and
-`okur-lab live-parity` compares what it said with JAWS, step by step. That measures what replay
-cannot, such as Okur's own dialogs.
-
-### The loop
-
-1. **Discover** a gap, from a user report, a JAWS manual or keystroke list, or JAWS's
-   observed behavior.
-2. **Record the reference:** a fixture (a web page or a small Windows app) and a scenario of
-   keystrokes, run on `old-pc` several times, keeping JAWS's speech, synthesizer text, event
-   traces and provenance.
-3. **Implement** the behavior from scratch, with per-application behavior in named modules,
-   as JAWS keeps it in application scripts.
-4. **Test:** replay every recorded scenario through the engine (`okur-lab parity`) and compare
-   each step with JAWS. Results are ratcheted. Where JAWS errs by accident, the step is
-   written down as an accepted divergence instead of copied.
-5. **Prove it live:** run the screen reader against real applications with a debug log, and
-   measure its responsiveness (`okur-lab latency`).
-
-### Integrity rules
-
-From [`AGENTS.md`](AGENTS.md), enforced by tests, the commit gate and CI where a machine can
-enforce them:
-1. Evidence is written only by capture tooling on the lab machine; never by hand.
-2. Evidence and engine code never land in the same commit.
-3. Generated artifacts (the corpus manifest, the parity and invariant baselines) are
-   regenerated, never edited.
-4. Every parity number or "verified" claim quotes the command that produced it.
-5. `cargo test` is hermetic. Live checks are separate.
-6. A known but unimplemented JAWS behavior becomes a test asserting it, marked as a known gap.
-7. No fixture-shaped special cases: code never branches on a test page's text or a machine's
-   window titles.
-
-## Platforms
-
-| Platform | Tier | Status |
-|---|---|---|
-| Windows 10 and 11 | 1 | Runs today: UI Automation, IAccessible2, MSAA and WinEvents; low-level keyboard hook; OneCore and SAPI 5 speech; Okur's own dialogs as native Win32 dialogs |
-| macOS | 1 | The accessibility layer (AXUIElement) is in place; the keyboard event tap, event listener and speech come once the everyday gaps on Windows are closed |
-| Linux | 2 | The accessibility layer (AT-SPI2) is in place; best effort |
-
-Every OS-dependent part is a trait in the core (keyboard hook, speech output, accessibility
-events, application actions), with a mock for tests. The engine never knows which platform it
-runs on. Platform patterns were learned from NVDA's open source code; everything the user
-hears follows JAWS.
-
-## Clean room and interoperability
-
-- No source code, scripts, binaries or decompiled code from Freedom Scientific are copied,
-  bundled or examined. Everything here was written from scratch.
-- JAWS is observed only from the outside: keystrokes in, speech out, on fixtures this project
-  wrote.
-- The project's position is that keystrokes, announcement phrasing and navigation models are
-  functional methods of operation, an interoperability interface users depend on, and that
-  observing a program's behavior to build a compatible one is legitimate.
-
-JAWS, Freedom Scientific and Vispero are trademarks of Vispero. Okur is independent and is
-not affiliated with or endorsed by them. Okur never uses these names as its own: its
-messages, dialogs, settings, command-line options and installer say "Okur" where JAWS names
-itself, and name JAWS only to compare with it.
-
-## Privacy
-
-Okur collects nothing and makes no network connections. What it reads, and its settings and
-logs, stay on your computer. See the [privacy policy](PRIVACY.md).
+We retain upstream attribution while pursuing AllAloud's own product direction, specifications and independent qualification. JAWS is a trademark of its respective owner; AllAloud is not affiliated with or endorsed by Freedom Scientific or Vispero. No proprietary JAWS source, scripts or binaries are part of the implementation.
 
 ## License
 
-Okur is licensed under the [Apache License, Version 2.0](LICENSE); see also [`NOTICE`](NOTICE).
-The vendored xa11y crates in [`crates/xa11y`](crates/xa11y) keep their MIT license
-([`crates/xa11y/LICENSE`](crates/xa11y/LICENSE)).
+[Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for upstream and third-party attribution. Vendored xa11y retains its [MIT license](crates/xa11y/LICENSE).
