@@ -62,7 +62,6 @@ mod reader {
     const PROPERTIES: &[UIA_PROPERTY_ID] = &[
         UIA_ControlTypePropertyId,
         UIA_NamePropertyId,
-        UIA_ValueValuePropertyId,
         UIA_BoundingRectanglePropertyId,
         UIA_IsOffscreenPropertyId,
         UIA_IsEnabledPropertyId,
@@ -237,9 +236,7 @@ mod reader {
         fn read_row_element(&mut self, element: &IUIAutomationElement, control_type: i32) {
             match control_type {
                 EDIT | DOCUMENT if self.fields_by_line => {
-                    // SAFETY: cached property of a valid element.
-                    let password = unsafe { element.CachedIsPassword() }.is_ok_and(|b| b.as_bool());
-                    if password {
+                    if !crate::uia_bridge::text_acquisition_allowed(element) {
                         return;
                     }
                     match visible_lines(element) {
@@ -253,9 +250,7 @@ mod reader {
                     }
                 }
                 EDIT | COMBOBOX | SPINNER => {
-                    // SAFETY: cached property of a valid element.
-                    let password = unsafe { element.CachedIsPassword() }.is_ok_and(|b| b.as_bool());
-                    if !password {
+                    if crate::uia_bridge::text_acquisition_allowed(element) {
                         if let Some(value) = string(element, UIA_ValueValuePropertyId) {
                             self.push(element, control_type, value);
                         }
@@ -316,11 +311,9 @@ mod reader {
                 // view"), a list's items after it, as JAWS's Scan Cursor reads them [obs,
                 // 1022/s13-s17].
                 EDIT | COMBOBOX if self.fields_by_line => {
-                    // SAFETY: cached property of a valid element.
-                    let password = unsafe { element.CachedIsPassword() }.is_ok_and(|b| b.as_bool());
                     let text = string(element, UIA_NamePropertyId)
                         .or_else(|| {
-                            (control_type == EDIT && !password)
+                            (control_type == EDIT)
                                 .then(|| string(element, UIA_ValueValuePropertyId))
                                 .flatten()
                         })
@@ -412,6 +405,9 @@ mod reader {
     /// element: a WPF text box at 125% placed its line 40 pixels above itself, over the button
     /// before it (old-pc, 2026-10-24), and the element's own place is then the better one.
     fn visible_lines(element: &IUIAutomationElement) -> Option<Vec<ScreenItem>> {
+        if !crate::uia_bridge::text_acquisition_allowed(element) {
+            return None;
+        }
         // SAFETY: UIA client calls on valid objects.
         unsafe {
             let place = element.CachedBoundingRectangle().ok()?;

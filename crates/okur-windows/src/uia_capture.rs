@@ -10,12 +10,13 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, GetWindowTextW};
 
-/// Properties fetched for every node in one `BuildUpdatedCache` round trip.
+/// Metadata fetched for every node in one `BuildUpdatedCache` round trip.
+/// Raw Value/RangeValue are obtained only for admitted live elements.
 const PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_ControlTypePropertyId,
     UIA_LocalizedControlTypePropertyId,
     UIA_NamePropertyId,
-    UIA_ValueValuePropertyId,
+    UIA_IsValuePatternAvailablePropertyId,
     UIA_ValueIsReadOnlyPropertyId,
     UIA_AriaRolePropertyId,
     UIA_AriaPropertiesPropertyId,
@@ -32,7 +33,7 @@ const PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_ToggleToggleStatePropertyId,
     UIA_ExpandCollapseExpandCollapseStatePropertyId,
     UIA_SelectionItemIsSelectedPropertyId,
-    UIA_RangeValueValuePropertyId,
+    UIA_IsRangeValuePatternAvailablePropertyId,
     UIA_RangeValueMinimumPropertyId,
     UIA_RangeValueMaximumPropertyId,
     UIA_PositionInSetPropertyId,
@@ -67,7 +68,18 @@ pub(crate) fn cached(el: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> Option<V
 }
 
 pub(crate) fn string(el: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> Option<String> {
-    cached(el, id)
+    let value = if id == UIA_ValueValuePropertyId {
+        // Never request raw values in metadata cache batches. Revalidate the
+        // same live element before a content-bearing property call.
+        if !crate::uia_bridge::text_acquisition_allowed(el) {
+            return None;
+        }
+        // SAFETY: content admission passed; the handle is live and full.
+        unsafe { el.GetCurrentPropertyValueEx(id, true) }.ok()
+    } else {
+        cached(el, id)
+    };
+    value
         .and_then(|v| BSTR::try_from(&v).ok())
         .map(|b| b.to_string())
         .filter(|s| !s.is_empty())
@@ -78,7 +90,16 @@ pub(crate) fn int(el: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> Option<i32>
 }
 
 fn float(el: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> Option<f64> {
-    cached(el, id).and_then(|v| f64::try_from(&v).ok())
+    let value = if id == UIA_RangeValueValuePropertyId {
+        if !crate::uia_bridge::text_acquisition_allowed(el) {
+            return None;
+        }
+        // SAFETY: content admission passed for this handle.
+        unsafe { el.GetCurrentPropertyValueEx(id, true) }.ok()
+    } else {
+        cached(el, id)
+    };
+    value.and_then(|v| f64::try_from(&v).ok())
 }
 
 pub(crate) fn boolean(el: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> Option<bool> {
@@ -90,7 +111,9 @@ fn read_node(el: &IUIAutomationElement, depth: usize) -> UiaNode {
         control_type: int(el, UIA_ControlTypePropertyId).unwrap_or_default(),
         localized_control_type: string(el, UIA_LocalizedControlTypePropertyId),
         name: string(el, UIA_NamePropertyId),
-        value: string(el, UIA_ValueValuePropertyId),
+        value: boolean(el, UIA_IsValuePatternAvailablePropertyId)
+            .filter(|&available| available)
+            .and_then(|_| string(el, UIA_ValueValuePropertyId)),
         value_is_read_only: boolean(el, UIA_ValueIsReadOnlyPropertyId),
         aria_role: string(el, UIA_AriaRolePropertyId),
         aria_properties: string(el, UIA_AriaPropertiesPropertyId),
@@ -108,7 +131,9 @@ fn read_node(el: &IUIAutomationElement, depth: usize) -> UiaNode {
         toggle_state: int(el, UIA_ToggleToggleStatePropertyId),
         expand_collapse_state: int(el, UIA_ExpandCollapseExpandCollapseStatePropertyId),
         is_selected: boolean(el, UIA_SelectionItemIsSelectedPropertyId),
-        range_value: float(el, UIA_RangeValueValuePropertyId),
+        range_value: boolean(el, UIA_IsRangeValuePatternAvailablePropertyId)
+            .filter(|&available| available)
+            .and_then(|_| float(el, UIA_RangeValueValuePropertyId)),
         range_minimum: float(el, UIA_RangeValueMinimumPropertyId),
         range_maximum: float(el, UIA_RangeValueMaximumPropertyId),
         position_in_set: int(el, UIA_PositionInSetPropertyId).filter(|&v| v > 0),
@@ -138,12 +163,16 @@ fn read_node(el: &IUIAutomationElement, depth: usize) -> UiaNode {
     };
     // A closed WPF combo box gives its choice only through its selection: JAWS says it
     // ("Rule Type Combo box Contains" [obs, 775/s6]).
-    if node.control_type == okur_windows_model::uia_snapshot::CT_COMBOBOX && node.value.is_none() {
+    if node.control_type == okur_windows_model::uia_snapshot::CT_COMBOBOX
+        && node.value.is_none()
+        && !node.is_password
+        && crate::uia_bridge::text_acquisition_allowed(el)
+    {
         node.value = selected_name(el);
     }
 
     // Bound recursion on pathological trees; Chrome documents are far shallower.
-    if depth < 256 {
+    if !node.is_password && depth < 256 {
         // SAFETY: the cache request used TreeScope_Subtree, so cached children exist.
         if let Ok(children) = unsafe { el.GetCachedChildren() } {
             let len = unsafe { children.Length() }.unwrap_or(0);
@@ -367,12 +396,11 @@ fn selected_name(el: &IUIAutomationElement) -> Option<String> {
         if selection.Length().ok()? < 1 {
             return None;
         }
-        let name = selection
-            .GetElement(0)
-            .ok()?
-            .CurrentName()
-            .ok()?
-            .to_string();
+        let item = selection.GetElement(0).ok()?;
+        if !crate::uia_bridge::text_acquisition_allowed(&item) {
+            return None;
+        }
+        let name = item.CurrentName().ok()?.to_string();
         let name = name.trim();
         (!name.is_empty()).then(|| name.to_owned())
     }
@@ -627,7 +655,8 @@ const CHILD_PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_NamePropertyId,
     UIA_SelectionItemIsSelectedPropertyId,
     UIA_AutomationIdPropertyId,
-    UIA_ValueValuePropertyId,
+    UIA_IsValuePatternAvailablePropertyId,
+    UIA_IsPasswordPropertyId,
 ];
 
 /// `element` (already fetched) and its control-view children to `depth`, each level's
@@ -655,7 +684,7 @@ fn read_level(
 ) -> Option<UiaNode> {
     *budget = budget.checked_sub(1)?;
     let mut node = read_node(element, usize::MAX);
-    if depth == 0 {
+    if depth == 0 || node.is_password {
         return Some(node);
     }
     // SAFETY: UIA client queries on valid automation objects.
@@ -727,7 +756,8 @@ const ITEM_PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_ControlTypePropertyId,
     UIA_LocalizedControlTypePropertyId,
     UIA_NamePropertyId,
-    UIA_ValueValuePropertyId,
+    UIA_IsValuePatternAvailablePropertyId,
+    UIA_IsPasswordPropertyId,
     UIA_ValueIsReadOnlyPropertyId,
     UIA_ClassNamePropertyId,
     UIA_AutomationIdPropertyId,
@@ -798,6 +828,9 @@ fn read_window_tree(
         let (condition, item_request) = items;
         *budget = budget.checked_sub(1)?;
         let mut node = read_node(element, usize::MAX);
+        if node.is_password {
+            return Some(node);
+        }
         // SAFETY: UIA client queries on valid automation objects.
         let children =
             unsafe { element.FindAllBuildCache(TreeScope_Children, condition, item_request) };
@@ -834,7 +867,7 @@ fn read_window_tree(
             .filter(|h| !h.is_invalid())
             .is_some_and(crate::screen_lines::owner_drawn);
     }
-    if depth == 0 {
+    if depth == 0 || node.is_password {
         return Some(node);
     }
     // SAFETY: UIA tree walking on valid elements.
@@ -1056,7 +1089,7 @@ fn read_subtree(
 ) -> Option<UiaNode> {
     *budget = budget.checked_sub(1)?;
     let mut node = read_node(element, usize::MAX);
-    if depth == 0 {
+    if depth == 0 || node.is_password {
         return Some(node);
     }
     // SAFETY: UIA tree walking on valid elements.
@@ -1162,7 +1195,7 @@ fn capture_client() -> Result<IUIAutomation, PlatformError> {
 }
 
 /// Captures the first `Document` element in the foreground window (e.g. a Chrome tab's
-/// web content) with its entire raw-view subtree, in a single cached request.
+/// web content) with its raw-view metadata cached, then guarded content reads.
 pub fn capture_foreground_document(
     fixture_sha256: Option<String>,
     process_version: Option<String>,
@@ -1215,7 +1248,7 @@ fn capture_document_with(
             .SetTreeScope(TreeScope_Subtree)
             .map_err(|e| err("SetTreeScope", e))?;
         request
-            .SetAutomationElementMode(AutomationElementMode_None)
+            .SetAutomationElementMode(AutomationElementMode_Full)
             .map_err(|e| err("SetAutomationElementMode", e))?;
     }
     let cached_root =
@@ -1271,7 +1304,7 @@ pub(crate) fn page_elements(uia: &IUIAutomation, ids: &[String]) -> Vec<UiaNode>
                 });
             }
             let condition = condition?;
-            let request = request_for(uia, AutomationElementMode_None, PROPERTIES)?;
+            let request = request_for(uia, AutomationElementMode_Full, PROPERTIES)?;
             request.SetTreeScope(TreeScope_Subtree).ok()?;
             request.SetTreeFilter(&uia.RawViewCondition().ok()?).ok()?;
             let elements = document
@@ -1346,4 +1379,26 @@ pub fn focused_element_summary() -> String {
         .last()
         .map(|n| format!("{:?} (control type {})", n.name, n.control_type))
         .unwrap_or_else(|| "none".to_owned())
+}
+
+#[cfg(test)]
+mod privacy_cache_tests {
+    use super::*;
+
+    #[test]
+    fn metadata_batches_do_not_acquire_raw_values() {
+        for properties in [
+            PROPERTIES,
+            CHILD_PROPERTIES,
+            ITEM_PROPERTIES,
+            SIBLING_PROPERTIES,
+        ] {
+            assert!(!properties.contains(&UIA_ValueValuePropertyId));
+            assert!(!properties.contains(&UIA_RangeValueValuePropertyId));
+        }
+        for properties in [PROPERTIES, CHILD_PROPERTIES, ITEM_PROPERTIES] {
+            assert!(properties.contains(&UIA_IsPasswordPropertyId));
+            assert!(properties.contains(&UIA_IsValuePatternAvailablePropertyId));
+        }
+    }
 }

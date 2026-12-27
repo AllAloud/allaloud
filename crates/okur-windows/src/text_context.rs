@@ -59,7 +59,7 @@ mod reader {
             // A field whose paragraphs are objects of their own (Google Docs with braille
             // support) is read as one text through UIA.
             Ok(Some(state)) if state.text.contains(crate::ia2_bridge::EMBEDDED_OBJECT_CHAR) => {
-                read_uia(uia)
+                read_uia_with(uia, true)
                     .map(with_paragraph_alignment)
                     .or_else(|| Some(from_ia2(state)))
             }
@@ -67,7 +67,9 @@ mod reader {
             // A Chromium page whose focused object has no text.
             Ok(None) => None,
             // Not a Chromium window.
-            Err(_) => read_uia(uia).map(with_edit_font).or_else(read_win32_edit),
+            Err(_) => read_uia_with(uia, true)
+                .map(with_edit_font)
+                .or_else(|| read_win32_edit(uia)),
         }
     }
 
@@ -97,7 +99,9 @@ mod reader {
     /// The focused field of an application other than a page: a browser's own controls (its
     /// address bar), whose page still names a focus of its own, which is not the one typed in.
     pub fn read_focused_outside_page(uia: &IUIAutomation) -> Option<TextContext> {
-        read_uia(uia).map(with_edit_font).or_else(read_win32_edit)
+        read_uia_with(uia, true)
+            .map(with_edit_font)
+            .or_else(|| read_win32_edit(uia))
     }
 
     /// The focused field's text, caret and selection alone, which the reads after a key
@@ -106,7 +110,7 @@ mod reader {
     /// key (performance review 2026-11-02, live path finding 7). Read whole once settled
     /// ([`read_focused_outside_page`]).
     pub fn read_place_outside_page(uia: &IUIAutomation) -> Option<TextContext> {
-        read_uia_with(uia, false).or_else(read_win32_edit)
+        read_uia_with(uia, false).or_else(|| read_win32_edit(uia))
     }
 
     /// The text the focused element shows on the screen, through UIA's visible ranges: a
@@ -117,6 +121,9 @@ mod reader {
         // SAFETY: UIA client calls on valid objects.
         unsafe {
             let focused = uia.GetFocusedElement().ok()?;
+            if !crate::uia_bridge::text_acquisition_allowed(&focused) {
+                return None;
+            }
             let pattern: IUIAutomationTextPattern =
                 focused.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
             let ranges = pattern.GetVisibleRanges().ok()?;
@@ -524,7 +531,7 @@ mod reader {
 
     /// A Win32 edit control read with window messages, as for subclassed edits that UIA's
     /// edit proxy does not recognize (WinForms `WindowsForms10.EDIT…`, rich edits).
-    fn read_win32_edit() -> Option<TextContext> {
+    fn read_win32_edit(uia: &IUIAutomation) -> Option<TextContext> {
         use windows::Win32::Foundation::{LPARAM, WPARAM};
         use windows::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, SMTO_ABORTIFHUNG};
         const WM_GETTEXT: u32 = 0x000D;
@@ -535,6 +542,19 @@ mod reader {
         unsafe {
             let (hwnd, class) = focused_window()?;
             if !class.contains("EDIT") {
+                return None;
+            }
+            let focused = uia.GetFocusedElement().ok()?;
+            if !crate::uia_bridge::text_acquisition_allowed(&focused)
+                || focused.CurrentNativeWindowHandle().ok()? != hwnd
+            {
+                return None;
+            }
+            // Native EDIT may be protected even if its UIA proxy says false.
+            // Check style on the exact HWND before asking for its text or length.
+            if !crate::uia_bridge::native_window_text_allowed(hwnd)
+                || focused_window().is_none_or(|(current, _)| current != hwnd)
+            {
                 return None;
             }
             let ask = |msg: u32, wparam: usize, lparam: isize| {
@@ -893,7 +913,9 @@ mod reader {
                 let Ok(child) = children.GetElement(index) else {
                     continue;
                 };
-                if child.CurrentControlType().ok() != Some(UIA_HyperlinkControlTypeId) {
+                if child.CurrentControlType().ok() != Some(UIA_HyperlinkControlTypeId)
+                    || !crate::uia_bridge::text_acquisition_allowed(&child)
+                {
                     continue;
                 }
                 let Ok(link) = pattern.RangeFromChild(&child) else {
@@ -1117,6 +1139,9 @@ mod reader {
         pattern: &IUIAutomationTextPattern,
         cell: &IUIAutomationElement,
     ) -> Option<String> {
+        if !crate::uia_bridge::text_acquisition_allowed(cell) {
+            return None;
+        }
         // SAFETY: UIA client calls on valid objects.
         unsafe {
             pattern
@@ -1277,6 +1302,9 @@ mod reader {
                     focused
                 }
             };
+            if !crate::uia_bridge::text_acquisition_allowed(&document) {
+                return None;
+            }
             let pattern: IUIAutomationTextPattern =
                 document.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
             let at = pattern.DocumentRange().ok()?;
@@ -1363,6 +1391,9 @@ mod reader {
         let document = word_document(uia, window)?;
         // SAFETY: UIA client calls on valid objects.
         unsafe {
+            if !crate::uia_bridge::text_acquisition_allowed(&document) {
+                return None;
+            }
             let pattern: IUIAutomationTextPattern =
                 document.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
             let whole = pattern.DocumentRange().ok()?;
@@ -1503,6 +1534,9 @@ mod reader {
                     focused
                 }
             };
+            if !crate::uia_bridge::text_acquisition_allowed(&document) {
+                return None;
+            }
             let pattern: IUIAutomationTextPattern =
                 document.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
             // The document's tables, which number a cell's table.
@@ -1750,16 +1784,15 @@ mod reader {
             .to_owned()
     }
 
-    fn read_uia(uia: &IUIAutomation) -> Option<TextContext> {
-        read_uia_with(uia, true)
-    }
-
     /// The focused element's text through UIA; with `whole`, the font, the caret's word and
     /// Word's structure too.
     fn read_uia_with(uia: &IUIAutomation, whole: bool) -> Option<TextContext> {
         // SAFETY: UIA client calls on valid objects.
         unsafe {
             let focused = uia.GetFocusedElement().ok()?;
+            if !crate::uia_bridge::text_acquisition_allowed(&focused) {
+                return None;
+            }
             let pattern: IUIAutomationTextPattern =
                 focused.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
             let document = pattern.DocumentRange().ok()?;

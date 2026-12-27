@@ -14,38 +14,81 @@ use windows::Win32::System::Ole::{
 use windows::Win32::System::Variant::{VARENUM, VARIANT, VT_ARRAY, VT_I4, VT_R8};
 use windows::Win32::UI::Accessibility::*;
 
-/// Whether the focused control explicitly reports protected input, including
-/// native edit controls whose UIA proxy omits the password property.
-pub fn focused_is_password(uia: &IUIAutomation) -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongW,
-        GetWindowThreadProcessId, GUITHREADINFO, GWL_STYLE,
-    };
-    // SAFETY: read-only queries; Win32 output buffers are initialized and sized.
+/// A provider's missing or malformed IsPassword value is not evidence that
+/// content may be acquired. Do not coerce VT_EMPTY, integers or reserved
+/// unsupported-property values into false.
+fn explicitly_unprotected(value: &windows::Win32::System::Variant::VARIANT) -> bool {
+    use windows::Win32::System::Variant::VT_BOOL;
+    // SAFETY: inspect the discriminant on an initialized VARIANT; only the
+    // actual Boolean arm is interpreted.
     unsafe {
-        if uia
-            .GetFocusedElement()
+        (*value.Anonymous.Anonymous).vt == VT_BOOL
+            && (*value.Anonymous.Anonymous).Anonymous.boolVal.0 == 0
+    }
+}
+
+pub(crate) fn text_acquisition_allowed(element: &IUIAutomationElement) -> bool {
+    use windows::Win32::UI::Accessibility::UIA_IsPasswordPropertyId;
+    // SAFETY: content-free property query on the same valid UIA element
+    // whose text would be requested. Ignore default false for unsupported
+    // properties. A failed query cannot authorize a content read.
+    unsafe {
+        if !element
+            .GetCurrentPropertyValueEx(UIA_IsPasswordPropertyId, true)
             .ok()
-            .and_then(|element| element.CurrentIsPassword().ok())
-            .is_some_and(|value| value.as_bool())
+            .is_some_and(|value| explicitly_unprotected(&value))
+        {
+            return false;
+        }
+        // A native edit's UIA proxy may falsely report IsPassword=false.
+        // A null handle denotes a virtual provider element; a failed
+        // handle/class query is not sufficient to admit content.
+        element
+            .CurrentNativeWindowHandle()
+            .ok()
+            .is_some_and(|hwnd| hwnd.0.is_null() || native_window_text_allowed(hwnd))
+    }
+}
+
+pub(crate) fn native_window_text_allowed(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::Foundation::{GetLastError, SetLastError, ERROR_SUCCESS};
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowLongW, GWL_STYLE};
+    let mut class = [0u16; 128];
+    // SAFETY: output buffer is initialized and sized; style read only.
+    unsafe {
+        let count = GetClassNameW(hwnd, &mut class);
+        let Some(class) = usize::try_from(count)
+            .ok()
+            .filter(|&n| n > 0)
+            .and_then(|n| class.get(..n))
+        else {
+            return false;
+        };
+        if !String::from_utf16_lossy(class)
+            .to_ascii_uppercase()
+            .contains("EDIT")
         {
             return true;
         }
-        let thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
-        let mut info = GUITHREADINFO {
-            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
-            ..Default::default()
-        };
-        if GetGUIThreadInfo(thread, &mut info).is_err() {
-            return false;
-        }
-        let mut class = [0u16; 128];
-        let length = usize::try_from(GetClassNameW(info.hwndFocus, &mut class)).unwrap_or(0);
-        class.get(..length).is_some_and(|name| {
-            String::from_utf16_lossy(name)
-                .to_ascii_uppercase()
-                .contains("EDIT")
-        }) && GetWindowLongW(info.hwndFocus, GWL_STYLE) & 0x20 != 0
+        const ES_PASSWORD: i32 = 0x20;
+        SetLastError(ERROR_SUCCESS);
+        let style = GetWindowLongW(hwnd, GWL_STYLE);
+        (style != 0 || GetLastError() == ERROR_SUCCESS) && style & ES_PASSWORD == 0
+    }
+}
+
+#[cfg(test)]
+mod privacy_tests {
+    use super::explicitly_unprotected;
+    use windows::Win32::System::Variant::VARIANT;
+
+    #[test]
+    fn only_explicit_boolean_false_admits_text_acquisition() {
+        assert!(explicitly_unprotected(&VARIANT::from(false)));
+        assert!(!explicitly_unprotected(&VARIANT::from(true)));
+        assert!(!explicitly_unprotected(&VARIANT::default()));
+        assert!(!explicitly_unprotected(&VARIANT::from(0i32)));
+        assert!(!explicitly_unprotected(&VARIANT::from(1i32)));
     }
 }
 
