@@ -1,0 +1,32 @@
+ALLALOUD | Settings Preview
+Qualification only - not a beta release, not a screen reader.
+
+This package contains an experimental native settings surface and no ordinary
+reader executable. Its Finder launcher always opens the in-memory settings-only
+preview; it does not ask for speech, Accessibility or Input Monitoring access.
+Keep VoiceOver and your established accessibility tools available.
+
+Before opening, compare BUILD.json and SOURCE_COMMIT to the independently
+reviewed CI receipt; verify every SHA256SUMS entry using:
+  shasum -a 256 -c SHA256SUMS
+Then verify the app's ad hoc signature:
+  codesign --verify --strict --deep "AllAloud Settings Preview.app"
+
+The archive is ad hoc signed, not Developer ID signed or notarized. Gatekeeper
+may decline to open it. Do not disable Gatekeeper, broadly alter security
+settings, install profiles or grant additional permissions just for this preview.
+If access is blocked, stop and use the supervised local source-build test instead.
+
+If explicitly authorized to test, open AllAloud Settings Preview.app from Finder.
+Use Settings (Command-comma) to reopen the settings window, native controls,
+Apply/Cancel/Done and Quit (Command-Q). Apply changes are in-memory only and
+disappear when the preview exits. See QUALIFICATION.md for keyboard, VoiceOver
+and appearance checks; an isolated persistent path is a separate explicit
+terminal-only test, not part of Finder first launch.
+
+Rollback: Quit this preview only, confirm it has closed, then remove just the
+extracted preview folder. No installed reader, production settings, profile,
+speech, launch agent or permission changes are performed. Report failures;
+do not launch any ordinary reader as a workaround.
+
+Apache-2.0 and upstream notices are in the app Resources folder.

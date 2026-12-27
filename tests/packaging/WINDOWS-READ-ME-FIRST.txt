@@ -1,0 +1,30 @@
+ALLALOUD | Windows supervised preflight
+Qualification only - not a beta release or an installer.
+
+This archive verifies a bounded no-activation reader preflight on an authorized
+interactive Windows desktop. It does not test ordinary reading or speech.
+Keep your established screen reader running and available. Do not double-click
+okur.exe, run an ordinary reader command, install files, or elevate permissions.
+
+1. Confirm the architecture and source commit in BUILD.json against the
+   independently reviewed CI receipt. Extract to a new local test folder.
+2. Verify SHA256SUMS against all extracted files (PowerShell Get-FileHash
+   -Algorithm SHA256 -LiteralPath <file>). Confirm each hash matches and no
+   additional files exist.
+3. Read QUALIFICATION.md. The approved verification script requires PowerShell 7
+   and an explicitly authorized ordinary test desktop. Do not run it on a
+   shared, remote, privileged or unattended desktop.
+4. From PowerShell 7 in the extracted folder, only after the authorized test
+   and SHA-256 confirmation, run (replace EXPECTED_SHA256 with the verified
+   binary hash from the independent CI receipt):
+     .\verify-supervised-preview.ps1 -Executable .\okur.exe -ExpectedSha256 EXPECTED_SHA256
+   If any gate fails, stop; do not run the ordinary reader as a workaround.
+
+Recovery: the supervisor owns only its child and its unique preview lease. Follow
+the exact lease-scoped stop from QUALIFICATION.md if needed. Keep the incumbent
+reader available. Close the test terminal and remove only this extracted folder
+after all test processes have stopped. No installed profile, startup entry,
+screen-reader SPI flag or permission is changed by this approved preflight.
+
+Unsigned qualification build. No installer, UIAccess, Authenticode or production
+distribution guarantee. Apache-2.0 and upstream notices are included.

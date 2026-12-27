@@ -1,0 +1,108 @@
+"""Synthetic, non-executable packaging fixtures; native programs are never run."""
+import hashlib
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+import zipfile
+
+import qualification as q
+
+
+def fake_pe(machine=0x8664, *, characteristics=2, optional_magic=0x20B, raw=512):
+    # Synthetic header-plus-section; this fixture cannot be used as a reader.
+    data = bytearray(544)
+    data[:2] = b"MZ"
+    struct.pack_into("<I", data, 60, 64)
+    data[64:68] = b"PE\0\0"
+    struct.pack_into("<HHIIIHH", data, 68, machine, 1, 0, 0, 0, 112, characteristics)
+    struct.pack_into("<H", data, 88, optional_magic)
+    struct.pack_into("<II", data, 216, 32, raw)
+    return bytes(data)
+
+
+class Packaging(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.addCleanup(self.temp.cleanup)
+
+    def test_pe_architectures_and_rejections(self):
+        path = self.root / "okur.exe"
+        for machine in q.MACHINES.values():
+            path.write_bytes(fake_pe(machine))
+            self.assertEqual(q.pe_machine(path), machine)
+        for invalid in (
+            b"MZ", bytes(512), fake_pe(0x014c), fake_pe(characteristics=0x2002),
+            fake_pe(characteristics=0), fake_pe(optional_magic=0x10B),
+            fake_pe(raw=0), fake_pe(raw=2**32-1), fake_pe()[:511],
+        ):
+            path.write_bytes(invalid)
+            with self.assertRaises(ValueError):
+                q.pe_machine(path)
+
+    def test_exact_manifest_and_extra_file_refusal(self):
+        stage = self.root / "stage"
+        q.fresh_directory(stage)
+        (stage / "folder").mkdir()
+        member = stage / "folder" / "Name with spaces.txt"
+        member.write_text("fixture")
+        q.seal(stage)
+        q.verify(stage)
+        member.write_text("tamper")
+        with self.assertRaises(ValueError):
+            q.verify(stage)
+        member.write_text("fixture")
+        (stage / "extra").write_text("extra")
+        with self.assertRaises(ValueError):
+            q.verify(stage)
+        (stage / "extra").unlink()
+        member.unlink()
+        with self.assertRaises(ValueError):
+            q.verify(stage)
+
+    def test_symlink_and_existing_destination_refusal(self):
+        stage = self.root / "stage"
+        q.fresh_directory(stage)
+        with self.assertRaises(ValueError):
+            q.fresh_directory(stage)
+        (stage / "dangling").symlink_to(self.root / "missing")
+        with self.assertRaises(ValueError):
+            q.seal(stage)
+
+    def test_expected_hash_and_path(self):
+        binary = self.root / "okur.exe"
+        binary.write_bytes(fake_pe())
+        output = self.root / "copy"
+        with self.assertRaises(ValueError):
+            q.copy_qualified(binary, "0"*64, output)
+        self.assertFalse(output.exists())
+        q.copy_qualified(binary, q.digest(binary), output)
+        self.assertEqual(q.digest(output), q.digest(binary))
+
+    @patch.object(q, "source_sha", return_value="1"*40)
+    @patch.object(q, "tracked_file", side_effect=lambda source, target: target.write_text(source))
+    def test_windows_archive_exact_content_and_wrong_arch(self, _tracked, _source):
+        binary = self.root / "okur.exe"
+        binary.write_bytes(fake_pe())
+        stage = self.root / "stage"
+        archive = self.root / "archive.zip"
+        with self.assertRaises(ValueError):
+            q.windows(binary, q.digest(binary), "arm64", stage, archive)
+        self.assertFalse(stage.exists())
+        q.windows(binary, q.digest(binary), "x64", stage, archive)
+        q.verify(stage)
+        with zipfile.ZipFile(archive) as bundle:
+            self.assertEqual(set(bundle.namelist()),
+                             {name for name, _ in q.files(stage)} | {q.MANIFEST})
+            self.assertIn("READ-ME-FIRST.txt", bundle.namelist())
+            self.assertIn("verify-supervised-preview.ps1", bundle.namelist())
+            self.assertNotIn("START-ALLALOUD.cmd", bundle.namelist())
+            self.assertEqual(hashlib.sha256(bundle.read("okur.exe")).hexdigest(), q.digest(binary))
+        with self.assertRaises(ValueError):
+            q.windows(binary, q.digest(binary), "x64", stage, archive)
+
+
+if __name__ == "__main__":
+    unittest.main()
