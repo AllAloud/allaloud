@@ -20,6 +20,10 @@ pub mod doctor;
 pub mod folders;
 #[cfg(target_os = "linux")]
 pub mod linux;
+#[cfg(windows)]
+mod preview;
+#[cfg(any(test, windows))]
+mod preview_policy;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod run;
 #[cfg(windows)]
