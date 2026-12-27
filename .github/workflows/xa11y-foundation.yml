@@ -120,3 +120,32 @@ jobs:
           cargo build --locked -p okur --bin okur
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-FileHash -Algorithm SHA256 -LiteralPath target/debug/okur.exe
+      - name: Validate supervisor script syntax (do not run it on hosted desktop)
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $parseErrors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '.agents/scripts/verify-supervised-preview.ps1').Path, [ref]$tokens, [ref]$parseErrors)
+          if ($parseErrors.Count -ne 0) { $parseErrors | Out-String | Write-Error; exit 1 }
+      - name: Stage native preflight qualification inputs (not a release)
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'windows-preflight'
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          Copy-Item -LiteralPath 'target/debug/okur.exe' -Destination $stage
+          Copy-Item -LiteralPath '.agents/scripts/verify-supervised-preview.ps1' -Destination $stage
+          Copy-Item -LiteralPath 'docs/allaloud/xa11y-windows-supervised-preflight-20261227.md' -Destination (Join-Path $stage 'QUALIFICATION.md')
+          Set-Content -LiteralPath (Join-Path $stage 'SOURCE_COMMIT') -Value $env:GITHUB_SHA
+          $hashes = @('okur.exe', 'verify-supervised-preview.ps1') | ForEach-Object {
+            $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $stage $_)).Hash.ToLowerInvariant()
+            "$sha  $_"
+          }
+          Set-Content -LiteralPath (Join-Path $stage 'SHA256SUMS') -Value $hashes
+          Set-Content -LiteralPath (Join-Path $stage 'READ-ME-FIRST.txt') -Value 'Qualification only. Do not start the ordinary reader or install this binary. Use the verified PowerShell preflight on an authorized interactive test desktop; see QUALIFICATION.md.'
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath (Join-Path $env:RUNNER_TEMP 'AllAloud-windows-preflight.zip')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qualification-only-windows-preflight-${{ matrix.os }}-${{ github.sha }}
+          path: ${{ runner.temp }}/AllAloud-windows-preflight.zip
+          if-no-files-found: error
+          retention-days: 7
