@@ -1214,6 +1214,31 @@ impl ScreenReaderEngine {
             self.last_typed = None;
             self.last_key = None;
             self.typed_word.clear();
+            // Explicit virtual line navigation is not protected input. A
+            // single-line password control in Auto Forms Mode has no
+            // vertical text navigation: leave it without reading a caret
+            // or moving that caret via the native provider. After leaving,
+            // continue pure virtual Up/Down until actual focus changes.
+            if event.modifiers.is_empty()
+                && event.text.is_none()
+                && self.app_mode == AppMode::VirtualBuffer
+                && !self.virtual_cursor_off
+                && self.web_application.is_none()
+                && matches!(event.key, Key::UpArrow | Key::DownArrow)
+            {
+                if self.forms_mode {
+                    return self
+                        .arrow_out_of_field(event)
+                        .unwrap_or(KeyAction::PassThrough);
+                }
+                let command = if event.key == Key::DownArrow {
+                    crate::command::Command::SayNextLine
+                } else {
+                    crate::command::Command::SayPriorLine
+                };
+                let _ = self.execute(command);
+                return KeyAction::Consume;
+            }
             return KeyAction::PassThrough;
         }
         // A key pressed while one of Okur's dialogs is on its way is the dialog's.

@@ -715,6 +715,52 @@ mod protected_input_tests {
     }
 
     #[test]
+    fn virtual_password_navigation_does_not_read_or_move_protected_caret() {
+        let capture = Capture::default();
+        let mut password = AomNode::new(2, Role::Edit)
+            .with_name("Password")
+            .with_value("synthetic secret");
+        password.attributes.insert("password".into(), "true".into());
+        let root = AomNode::new(0, Role::Document).with_children(vec![
+            AomNode::new(1, Role::Paragraph).with_text("Before"),
+            password,
+            AomNode::new(3, Role::Paragraph).with_text("After"),
+        ]);
+        let mut engine = ScreenReaderEngine::new(
+            VirtualCursor::new(VirtualBuffer::from_aom(&root)),
+            Box::new(capture.clone()),
+        );
+        engine.app_mode = crate::engine::AppMode::VirtualBuffer;
+        let actions = crate::actions::RecordingActions::default();
+        engine.set_actions(Box::new(actions.clone()));
+        engine.cursor.move_to_node_id(2);
+        let announced = engine.arrow_onto_field(true).unwrap_or_default();
+        assert!(announced.contains("Password"));
+        assert!(!announced.contains("synthetic secret"));
+        assert!(engine.forms_mode && engine.protected_input);
+        assert!(engine.last_text.is_none());
+        assert_eq!(actions.requests(), vec![("focus".to_owned(), 2)]);
+        let mut typed = KeyEvent::new(Key::Alpha('Q'), Modifiers::none(), true);
+        typed.text = Some('q');
+        assert_eq!(engine.handle_key_event(&typed), KeyAction::PassThrough);
+        // The vertical arrow is a virtual navigation command, not an
+        // attempt to acquire secret contents or advance the native caret.
+        let down = KeyEvent::new(Key::DownArrow, Modifiers::none(), true);
+        assert_eq!(engine.handle_key_event(&down), KeyAction::Consume);
+        assert!(!engine.forms_mode);
+        assert!(engine.protected_input);
+        assert!(engine.last_text.is_none());
+        assert_eq!(actions.requests(), vec![("focus".to_owned(), 2)]);
+        let speech = capture
+            .0
+            .lock()
+            .map(|lines| lines.join(" "))
+            .unwrap_or_default();
+        assert!(speech.contains("After"));
+        assert!(!speech.contains("synthetic secret"));
+    }
+
+    #[test]
     fn protected_and_denied_focus_never_echo_or_keep_input() {
         let capture = Capture::default();
         let root = AomNode::new(0, Role::Document);

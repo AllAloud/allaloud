@@ -888,6 +888,20 @@ impl ScreenReaderEngine {
                 typed_in && attribute("readonly") != Some("true")
             })?
             .clone();
+        // Password fields are never an input for the caret/value cache.
+        // Use public role/label metadata only, even if a stale snapshot has
+        // a value. Mark the predicted focus protected until native focus
+        // updates the engine's admission state.
+        let password = node
+            .attributes
+            .get("password")
+            .is_some_and(|value| value == "true");
+        if password {
+            node.value = None;
+            let mut protected = crate::event::FocusEvent::new(Role::Edit);
+            protected.password = true;
+            self.update_input_protection(&protected);
+        }
         // Down back onto the field Up left, straight back or a few lines later: JAWS turns forms
         // mode on with its sound alone, saying nothing, and the next arrow reads the field's
         // line where its caret was [obs, 626/s5, s6, s9; 567/s12; 632/s7]. Up back onto a
@@ -899,9 +913,11 @@ impl ScreenReaderEngine {
             self.page_focus_is_field = true;
             return Some(String::new());
         }
-        // What was typed in it, which the captured page does not have.
-        if let Some(text) = self.field_texts.get(&node.id) {
-            node.value = Some(text.clone());
+        // What was typed in an ordinary field, which the captured page does not have.
+        if !password {
+            if let Some(text) = self.field_texts.get(&node.id) {
+                node.value = Some(text.clone());
+            }
         }
         // The field as its focus is said, but for its description, which the next arrow reads
         // as a line of its own (280/s9), and an empty field's "blank" (280/s5).
@@ -951,7 +967,7 @@ impl ScreenReaderEngine {
         if let Some(actions) = &self.actions {
             // The caret put in the field the focus was given to: not given, the field focused
             // before would have taken it (the code review of 2026-11-09, fifth pass, 9).
-            if actions.focus(&node) {
+            if actions.focus(&node) && !password && !self.protected_input {
                 actions.move_caret(&context, caret);
             }
         }
@@ -959,7 +975,7 @@ impl ScreenReaderEngine {
         self.arrow_focus = Some(node.id);
         self.last_page_focus = Some(node.id);
         self.page_focus_is_field = true;
-        self.last_text = Some(context);
+        self.last_text = (!password).then_some(context);
         self.forms_mode = true;
         self.cursor.forms_mode_active = true;
         Some(said)
@@ -970,11 +986,13 @@ impl ScreenReaderEngine {
         let Some(id) = self.last_page_focus else {
             return;
         };
-        let is_field = self
-            .cursor
-            .buffer
-            .node(id)
-            .is_some_and(|n| n.role == Role::Edit);
+        let is_field = self.cursor.buffer.node(id).is_some_and(|n| {
+            n.role == Role::Edit
+                && !n
+                    .attributes
+                    .get("password")
+                    .is_some_and(|value| value == "true")
+        });
         if let (true, Some(context)) = (is_field, self.last_text.as_ref()) {
             self.field_texts.insert(id, context.text.clone());
         }
@@ -998,24 +1016,53 @@ impl ScreenReaderEngine {
         {
             return None;
         }
-        let field = self
+        let node = self
             .last_page_focus
             .and_then(|id| self.cursor.buffer.node(id))
-            .filter(|n| n.role == Role::Edit)
-            .map(|n| n.id);
+            .filter(|n| n.role == Role::Edit)?;
+        let field = node.id;
+        let password = node
+            .attributes
+            .get("password")
+            .is_some_and(|value| value == "true");
+        let single_line = node
+            .attributes
+            .get("multiline")
+            .is_none_or(|value| value != "true");
+        let at_edge = if self.protected_input {
+            // Vertical arrows on known single-line password controls can
+            // leave Auto Forms Mode without acquiring their text or caret.
+            // Unknown/denied and multiline password inputs still fail open.
+            // A subsequent ordinary virtual field may have been reached
+            // through arrow_onto_field while the OS focus still reports the
+            // password. Its predicted caret is from the captured page, not
+            // a native text read. Permit leaving at that virtual edge only.
+            if password {
+                single_line
+            } else if self.arrow_focus == Some(field) {
+                self.last_text.as_ref().is_some_and(|context| {
+                    if down {
+                        context.caret >= context.text.chars().count()
+                    } else {
+                        context.caret == 0
+                    }
+                })
+            } else {
+                false
+            }
+        } else {
+            let context = self.last_text.as_ref()?;
+            if down {
+                context.caret >= context.text.chars().count()
+            } else {
+                context.caret == 0
+            }
+        };
         tracing::debug!(
-            ?field,
-            caret = self.last_text.as_ref().map(|t| t.caret),
-            length = self.last_text.as_ref().map(|t| t.text.chars().count()),
+            field,
+            at_edge,
             "an arrow in a page's field: its caret's edge?"
         );
-        let field = field?;
-        let context = self.last_text.as_ref()?;
-        let at_edge = if down {
-            context.caret >= context.text.chars().count()
-        } else {
-            context.caret == 0
-        };
         if !at_edge {
             return None;
         }

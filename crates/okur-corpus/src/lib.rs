@@ -145,6 +145,34 @@ mod tests {
         assert_eq!(divergences::check(&steps), Ok(()));
     }
 
+    #[test]
+    fn protected_forms_navigation_preserves_recorded_matches() {
+        let dir = corpus_dir();
+        for api in [snapshots::PARITY_API, snapshots::Api::Atspi] {
+            let report = parity::run_matching(&dir, api, &["280-".into(), "282-".into()]);
+            assert!(report.errors.is_empty(), "{:?}", report.errors);
+            let mut checked = 0;
+            for step in report.steps.iter().filter(|step| {
+                let Some((scenario, id)) = step.key.split_once('/') else {
+                    return false;
+                };
+                let expected = [
+                    "s11", "s12", "s13", "s14", "s15", "s16", "s17", "s18", "s19", "s20",
+                ];
+                (scenario.starts_with("280-") && expected.contains(&id))
+                    || (scenario.starts_with("282-") && ["s26", "s27", "s28"].contains(&id))
+            }) {
+                checked += 1;
+                assert!(
+                    step.matched,
+                    "{api:?}: {} got {:?}; reference {:?}",
+                    step.key, step.engine, step.jaws_variants
+                );
+            }
+            assert_eq!(checked, 13, "missing selected corpus steps");
+        }
+    }
+
     /// JAWS's element lists hold the elements JAWS lists, worded as JAWS words them: the first
     /// items and the count JAWS showed on the same pages [obs, 231-245].
     #[test]

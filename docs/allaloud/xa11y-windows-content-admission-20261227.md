@@ -147,3 +147,33 @@ driver/model/lab, including all target tests, passed; both new portable
 protected-input and denied-focus mapping regressions executed and passed
 (2/2). The structural UIA line count fell to 249 outside the bridge and
 remains 24 inside it, so the monotonic gate is lowered rather than waived.
+
+## Protected Auto Forms navigation regression and correction
+
+Hosted candidate e364afdb (run 52177757566) preserved the new privacy
+regressions but the broad fail-open branch trapped the virtual cursor at
+the signup fixture's password control. Both Ia2 and AT-SPI corpus gates
+reported 280-web-forms-arrows-auto-forms/s12–s20. The initial targeted
+correction recovered those steps but exposed 282-web-forms-arrows-auto-forms-up/s26–s28:
+the OS focus still identified the password after the virtual cursor
+moved to an ordinary field. These are navigation regressions, not evidence
+that secret entry should be permitted to reach the speech queue.
+
+The correction separates ordinary protected typing (still fail open, no
+echo or retained text) from explicit Up/Down virtual navigation. In Auto Forms
+Mode a known single-line password field can be left vertically without
+querying its text/caret or issuing a native caret move. Predicted protected
+focus redacts even a stale captured value. The virtual cursor may continue
+through ordinary controls using only the captured page's predicted caret;
+until actual focus admission changes, native input stays protected. Unknown
+or multiline protected field input does not gain an invented boundary.
+Neither corpus evidence nor parity baseline was modified; the new targeted
+test asserts the original 13 matched steps on both APIs and the engine
+regression tests maintain no-echo/retention guarantees and check that a
+protected field's native caret is not moved.
+
+Local correction verified December 28: targeted protected navigation corpus
+assertions PASS (13 steps × 2 APIs); full Ia2 and AT-SPI baseline parity
+tests PASS (2/2); both protected-input tests PASS (2/2); strict Clippy on
+core/corpus all targets/features PASS. No baseline or captured fixture
+changes. Hosted same-commit qualification remains required.
