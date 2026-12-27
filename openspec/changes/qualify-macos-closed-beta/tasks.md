@@ -8,6 +8,7 @@
 ## 3. Speech and accessible settings
 - [ ] 3.1 Verify actual native English/Hebrew/Russian speech and all ML-01..09 P0 acceptance including pairwise switches, Unicode/RTL, offline privacy, bounded input, voice/rate persistence and actual blind listening; distinguish logical vs audible evidence.
 - [ ] 3.2 Verify keyboard-accessible settings UI, high contrast/scaling, save/reopen/restart, selected voice and rate, isolated profile recovery after corrupted settings, permission denial or loss.
+- [ ] 3.3 Qualify the native AppKit helper and settings-only preview: the shared typed dialog protocol, accessible labels, keyboard operation, Apply/Cancel/Done and independent Quit, fresh isolated-profile persistence, native host spawn and dispatch to a flat registry-backed controller; reject unsupported tree/wizard scopes rather than imitating them. Verify native layout, VoiceOver and restart persistence on Apple Silicon before acceptance.
 ## 4. Packaging, review
 - [ ] 4.1 Qualify native application package and accessible onboarding, documented signing status, checksums, safe rollback; no Apple Developer purchase or notarization assumption. No additional screen recording permission without explicit necessity and approval.
 - [ ] 4.2 Record same-workload output parity, latency/tails, CPU/RSS, app and audio results, failures and actual hardware/OS/build. Fix regressions or obtain explicit owner disposition.

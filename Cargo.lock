@@ -1345,6 +1345,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "okur-macos-ui"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "okur-core",
+ "okur-runtime",
+ "okur-ui-model",
+ "serde_json",
+]
+
+[[package]]
 name = "okur-model"
 version = "0.1.0"
 dependencies = [

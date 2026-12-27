@@ -64,6 +64,10 @@
       "kind": "platform",
       "allow": ["okur-core", "okur-model", "xa11y-core", "xa11y-macos"]
     },
+    "okur-macos-ui": {
+      "kind": "program",
+      "allow": ["okur-core", "okur-runtime", "okur-ui-model"]
+    },
     "okur-corpus": {
       "kind": "lab",
       "portable": true,
