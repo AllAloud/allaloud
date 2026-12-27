@@ -172,7 +172,7 @@ impl ScreenReaderEngine {
     /// What the user did in the manager or a dialog it opened.
     pub(super) fn handle_dictionary_event(&mut self, message: &FromUi) -> Option<String> {
         let mut state = self.dictionary_manager.take()?;
-        tracing::debug!(?message, rules = state.entries.len(), "dictionary event");
+        tracing::debug!(rules = state.entries.len(), "dictionary event");
         let open = match state.child.take() {
             Some(child) => self.dictionary_child_event(&mut state, child, message),
             None => self.dictionary_manager_event(&mut state, message),

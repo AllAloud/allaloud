@@ -128,8 +128,16 @@ mod windows_lines {
         String::from_utf16_lossy(buf.get(..usize::try_from(n).unwrap_or(0)).unwrap_or(&[]))
     }
 
-    /// A control's text through WM_GETTEXT, which reaches edits in other processes.
+    /// Read only native label/title controls. Editable and unknown/custom
+    /// controls must use the separately admitted accessibility text path;
+    /// WM_GETTEXT may otherwise bypass protected-field classification.
     pub(crate) fn text_of(hwnd: HWND) -> String {
+        let class = class_of(hwnd).to_ascii_uppercase();
+        if !matches!(class.as_str(), "STATIC" | "BUTTON" | "#32770")
+            || !crate::uia_bridge::native_window_text_allowed(hwnd)
+        {
+            return String::new();
+        }
         let mut buf = vec![0u16; 2048];
         let mut copied = 0usize;
         // SAFETY: the buffer outlives the call and its length is passed with it.

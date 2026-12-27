@@ -121,19 +121,35 @@ mod reader {
         // SAFETY: UIA client calls on valid objects.
         unsafe {
             let focused = uia.GetFocusedElement().ok()?;
-            if !crate::uia_bridge::text_acquisition_allowed(&focused) {
+            if !crate::uia_bridge::text_acquisition_allowed(&focused)
+                || !crate::uia_bridge::focused_native_window_allowed()
+            {
                 return None;
             }
+            let still_admitted = || {
+                uia.GetFocusedElement().ok().is_some_and(|current| {
+                    uia.CompareElements(&focused, &current)
+                        .is_ok_and(|same| same.as_bool())
+                        && crate::uia_bridge::text_acquisition_allowed(&current)
+                        && crate::uia_bridge::focused_native_window_allowed()
+                })
+            };
             let pattern: IUIAutomationTextPattern =
                 focused.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
             let ranges = pattern.GetVisibleRanges().ok()?;
+            let count = ranges.Length().ok()?;
+            if !(0..=1024).contains(&count) || !still_admitted() {
+                return None;
+            }
             let mut rows = Vec::new();
-            for i in 0..ranges.Length().ok()? {
+            let mut remaining = MAX_TEXT_CHARS as usize;
+            for i in 0..count {
                 let range = ranges.GetElement(i).ok()?;
                 let row = range.GetText(MAX_TEXT_CHARS).ok()?.to_string();
+                remaining = remaining.checked_sub(row.encode_utf16().count())?;
                 rows.push(row.trim_end_matches(['\r', '\n']).replace("\r\n", "\n"));
             }
-            Some(rows.join("\n"))
+            still_admitted().then(|| rows.join("\n"))
         }
     }
 
@@ -552,9 +568,16 @@ mod reader {
             }
             // Native EDIT may be protected even if its UIA proxy says false.
             // Check style on the exact HWND before asking for its text or length.
-            if !crate::uia_bridge::native_window_text_allowed(hwnd)
-                || focused_window().is_none_or(|(current, _)| current != hwnd)
-            {
+            let still_admitted = || {
+                crate::uia_bridge::native_window_text_allowed(hwnd)
+                    && focused_window().is_some_and(|(current, _)| current == hwnd)
+                    && uia.GetFocusedElement().ok().is_some_and(|current| {
+                        uia.CompareElements(&focused, &current)
+                            .is_ok_and(|same| same.as_bool())
+                            && crate::uia_bridge::text_acquisition_allowed(&current)
+                    })
+            };
+            if !still_admitted() {
                 return None;
             }
             let ask = |msg: u32, wparam: usize, lparam: isize| {
@@ -570,9 +593,15 @@ mod reader {
                 );
                 (sent.0 != 0).then_some(result)
             };
-            let len = ask(WM_GETTEXTLENGTH, 0, 0)?.min(MAX_TEXT_CHARS as usize);
+            let len = ask(WM_GETTEXTLENGTH, 0, 0)?;
+            if len > MAX_TEXT_CHARS as usize || !still_admitted() {
+                return None;
+            }
             let mut buf = vec![0u16; len + 1];
             let copied = ask(WM_GETTEXT, buf.len(), buf.as_mut_ptr() as isize)?;
+            if !still_admitted() {
+                return None;
+            }
             let text = String::from_utf16_lossy(buf.get(..copied.min(len))?);
             // RichEdit returns `\r\n` to WM_GETTEXT but counts a line break as one character
             // in EM_GETSEL: give the text its own bare `\r` breaks so offsets line up.
@@ -592,6 +621,9 @@ mod reader {
             )?;
             let start = i32::try_from(start).ok()?;
             let end = i32::try_from(end).ok()?;
+            if !still_admitted() {
+                return None;
+            }
             Some(TextContext {
                 caret: utf16_to_chars(&text, start),
                 selection: (start < end)
@@ -1790,20 +1822,39 @@ mod reader {
         // SAFETY: UIA client calls on valid objects.
         unsafe {
             let focused = uia.GetFocusedElement().ok()?;
-            if !crate::uia_bridge::text_acquisition_allowed(&focused) {
+            if !crate::uia_bridge::text_acquisition_allowed(&focused)
+                || !crate::uia_bridge::focused_native_window_allowed()
+            {
                 return None;
             }
             let pattern: IUIAutomationTextPattern =
                 focused.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
+            let still_admitted = || {
+                uia.GetFocusedElement().ok().is_some_and(|current| {
+                    uia.CompareElements(&focused, &current)
+                        .is_ok_and(|same| same.as_bool())
+                        && crate::uia_bridge::text_acquisition_allowed(&current)
+                        && crate::uia_bridge::focused_native_window_allowed()
+                })
+            };
             let document = pattern.DocumentRange().ok()?;
+            if !still_admitted() {
+                return None;
+            }
             let text = document.GetText(MAX_TEXT_CHARS).ok()?.to_string();
+            if !still_admitted() {
+                return None;
+            }
             let selection = pattern.GetSelection().ok()?.GetElement(0).ok()?;
             // Only the caret is counted from the document's start; the selection's end and the
             // caret's word are counted from the caret, over their own short texts. Each count
             // from the start had the text up to there sent again, four times per read and per
             // poll after a key (performance review 2026-10-23, P3).
             let start = offset_of(&document, &selection, TextPatternRangeEndpoint_Start)?;
-            let end = start + chars_of(&selection)?;
+            let end = start.checked_add(chars_of(&selection)?)?;
+            if !still_admitted() {
+                return None;
+            }
             if !whole {
                 return Some(TextContext {
                     text,
@@ -1844,11 +1895,15 @@ mod reader {
                     windows::Win32::UI::Accessibility::TextUnit_Line,
                 )
             };
+            let font = uia_font(&selection);
+            if !still_admitted() {
+                return None;
+            }
             Some(TextContext {
                 text,
                 caret: start,
                 selection: (start < end).then_some((start, end)),
-                font: uia_font(&selection),
+                font,
                 word,
                 misspelled: Vec::new(),
                 structure,

@@ -608,22 +608,10 @@ fn win32_list_position(hwnd: HWND, class: &str) -> Option<[i32; 2]> {
     };
     let ask = |msg: u32| ask_with(msg, WPARAM(0), LPARAM(0));
     let count = ask(get_count).filter(|&n| n > 0)?;
-    let index = ask(get_sel).filter(|&i| i >= 0).or_else(|| {
-        // An editable combo box's typed text selects nothing: its position is that of
-        // the list item with the same text (JAWS on the Run dialog: "C: | 1 of 6").
-        const CB_FINDSTRINGEXACT: u32 = 0x0158;
-        if !upper.contains("COMBOBOX") {
-            return None;
-        }
-        let text = crate::screen_lines::control_text(hwnd);
-        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-        ask_with(
-            CB_FINDSTRINGEXACT,
-            WPARAM(usize::MAX),
-            LPARAM(wide.as_ptr() as isize),
-        )
-        .filter(|&i| i >= 0)
-    })?;
+    // Editable combo boxes with no selected index used to fall back to
+    // WM_GETTEXT and CB_FINDSTRINGEXACT without a protected-field witness.
+    // Do not infer an item from unadmitted input.
+    let index = ask(get_sel).filter(|&i| i >= 0)?;
     Some([index, count])
 }
 

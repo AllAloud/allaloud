@@ -328,7 +328,7 @@ impl ScreenReaderEngine {
                 label = msg::key_label_chord(shift.as_str(), label.as_str()).to_string();
             }
         }
-        tracing::debug!(%label, "key label");
+        tracing::debug!("key label");
         self.speech.speak_key_label(&label);
     }
 
@@ -345,7 +345,7 @@ impl ScreenReaderEngine {
     }
 
     fn speak_echo(&mut self, echo: &str) {
-        tracing::debug!(%echo, "typing echo");
+        tracing::debug!(chars = echo.chars().count(), "typing echo");
         self.speech.speak_echo(echo);
     }
 

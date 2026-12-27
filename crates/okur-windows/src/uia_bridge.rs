@@ -17,13 +17,19 @@ use windows::Win32::UI::Accessibility::*;
 /// A provider's missing or malformed IsPassword value is not evidence that
 /// content may be acquired. Do not coerce VT_EMPTY, integers or reserved
 /// unsupported-property values into false.
-fn explicitly_unprotected(value: &windows::Win32::System::Variant::VARIANT) -> bool {
+pub(crate) fn password_property(value: &VARIANT) -> Option<bool> {
     use windows::Win32::System::Variant::VT_BOOL;
     // SAFETY: inspect the discriminant on an initialized VARIANT; only the
     // actual Boolean arm is interpreted.
     unsafe {
-        (*value.Anonymous.Anonymous).vt == VT_BOOL
-            && (*value.Anonymous.Anonymous).Anonymous.boolVal.0 == 0
+        if (*value.Anonymous.Anonymous).vt != VT_BOOL {
+            return None;
+        }
+        match (*value.Anonymous.Anonymous).Anonymous.boolVal.0 {
+            0 => Some(false),
+            -1 => Some(true),
+            _ => None,
+        }
     }
 }
 
@@ -36,7 +42,8 @@ pub(crate) fn text_acquisition_allowed(element: &IUIAutomationElement) -> bool {
         if !element
             .GetCurrentPropertyValueEx(UIA_IsPasswordPropertyId, true)
             .ok()
-            .is_some_and(|value| explicitly_unprotected(&value))
+            .and_then(|value| password_property(&value))
+            .is_some_and(|protected| !protected)
         {
             return false;
         }
@@ -59,7 +66,7 @@ pub(crate) fn native_window_text_allowed(hwnd: windows::Win32::Foundation::HWND)
         let count = GetClassNameW(hwnd, &mut class);
         let Some(class) = usize::try_from(count)
             .ok()
-            .filter(|&n| n > 0)
+            .filter(|&n| n > 0 && n < class.len() - 1)
             .and_then(|n| class.get(..n))
         else {
             return false;
@@ -77,18 +84,42 @@ pub(crate) fn native_window_text_allowed(hwnd: windows::Win32::Foundation::HWND)
     }
 }
 
+/// A virtual focused element can have no native HWND of its own. Independently
+/// reject a protected/unknown Win32 focus before focused text acquisition.
+pub(crate) fn focused_native_window_allowed() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
+    };
+    // SAFETY: content-free queries, initialized out-structure, no input hooks.
+    unsafe {
+        let foreground = GetForegroundWindow();
+        if foreground.is_invalid() {
+            return false;
+        }
+        let thread = GetWindowThreadProcessId(foreground, None);
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        thread != 0
+            && GetGUIThreadInfo(thread, &mut info).is_ok()
+            && !info.hwndFocus.is_invalid()
+            && native_window_text_allowed(info.hwndFocus)
+    }
+}
+
 #[cfg(test)]
 mod privacy_tests {
-    use super::explicitly_unprotected;
+    use super::password_property;
     use windows::Win32::System::Variant::VARIANT;
 
     #[test]
     fn only_explicit_boolean_false_admits_text_acquisition() {
-        assert!(explicitly_unprotected(&VARIANT::from(false)));
-        assert!(!explicitly_unprotected(&VARIANT::from(true)));
-        assert!(!explicitly_unprotected(&VARIANT::default()));
-        assert!(!explicitly_unprotected(&VARIANT::from(0i32)));
-        assert!(!explicitly_unprotected(&VARIANT::from(1i32)));
+        assert_eq!(password_property(&VARIANT::from(false)), Some(false));
+        assert_eq!(password_property(&VARIANT::from(true)), Some(true));
+        assert_eq!(password_property(&VARIANT::default()), None);
+        assert_eq!(password_property(&VARIANT::from(0i32)), None);
+        assert_eq!(password_property(&VARIANT::from(1i32)), None);
     }
 }
 
@@ -118,8 +149,19 @@ unsafe fn copy_vector<T: Copy>(
     vartype: VARENUM,
     max_elements: usize,
 ) -> Option<Vec<T>> {
-    let owned = OwnedArray(sa);
-    if owned.0.is_null()
+    let _owned = OwnedArray(sa);
+    // SAFETY: the guard owns and retains this array for the duration of the copy.
+    unsafe { copy_borrowed_vector(sa, vartype, max_elements) }
+}
+
+/// SAFETY: borrowed valid SAFEARRAY (or null), kept alive by its owner;
+/// T must be the scalar type corresponding to vartype.
+unsafe fn copy_borrowed_vector<T: Copy>(
+    sa: *mut SAFEARRAY,
+    vartype: VARENUM,
+    max_elements: usize,
+) -> Option<Vec<T>> {
+    if sa.is_null()
         || unsafe { SafeArrayGetDim(sa) } != 1
         || unsafe { SafeArrayGetElemsize(sa) } as usize != std::mem::size_of::<T>()
         || unsafe { SafeArrayGetVartype(sa) }.ok()? != vartype
@@ -153,6 +195,20 @@ pub fn runtime_id(element: &IUIAutomationElement) -> Option<Vec<i32>> {
     // SAFETY: ownership transferred by GetRuntimeId, documented VT_I4.
     unsafe { copy_vector::<i32>(element.GetRuntimeId().ok()?, VT_I4, 256) }
         .filter(|ids| !ids.is_empty())
+}
+
+/// Decode the RuntimeId in the metadata cache, without a per-node provider
+/// call or destruction of the VARIANT-owned SAFEARRAY.
+pub(crate) fn cached_runtime_id(value: &VARIANT) -> Option<Vec<i32>> {
+    // SAFETY: check the variant discriminant before borrowing its array;
+    // value owns the array and remains borrowed throughout the bounded copy.
+    unsafe {
+        if (*value.Anonymous.Anonymous).vt != VT_ARRAY | VT_I4 {
+            return None;
+        }
+        copy_borrowed_vector::<i32>((*value.Anonymous.Anonymous).Anonymous.parray, VT_I4, 256)
+            .filter(|ids| !ids.is_empty())
+    }
 }
 
 /// The element below (or at) `root` whose RuntimeId is `id`: one search, run in the provider.
@@ -470,6 +526,31 @@ pub fn text_range_rectangles(range: &IUIAutomationTextRange) -> Vec<(i32, i32, i
 #[cfg(test)]
 mod array_tests {
     use super::*;
+
+    #[test]
+    fn variant_cached_runtime_id_can_be_borrowed_repeatedly() -> windows::core::Result<()> {
+        let mut value = VARIANT::default();
+        // SAFETY: OleAut creates the scalar array; the VARIANT takes ownership
+        // immediately, so error paths and eventual Drop release it exactly once.
+        unsafe {
+            let array = SafeArrayCreateVector(VT_I4, 0, 2);
+            if array.is_null() {
+                return Err(windows::core::Error::from(
+                    windows::Win32::Foundation::E_OUTOFMEMORY,
+                ));
+            }
+            (*value.Anonymous.Anonymous).vt = VT_ARRAY | VT_I4;
+            (*value.Anonymous.Anonymous).Anonymous.parray = array;
+            for (index, id) in [12i32, 34].iter().enumerate() {
+                let index = index as i32;
+                SafeArrayPutElement(array, &index, (id as *const i32).cast())?;
+            }
+        }
+        assert_eq!(cached_runtime_id(&value), Some(vec![12, 34]));
+        assert_eq!(cached_runtime_id(&value), Some(vec![12, 34]));
+        assert!(cached_runtime_id(&VARIANT::from(0i32)).is_none());
+        Ok(())
+    }
 
     #[test]
     fn scalar_arrays_validate_type_bounds_and_empty_data() {

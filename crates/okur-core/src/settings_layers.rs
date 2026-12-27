@@ -327,7 +327,7 @@ fn merge_readable(values: &mut Values, layer: &Values) {
         if readable(&tried) {
             *values = tried;
         } else {
-            tracing::warn!(setting = %path.join("."), value = %value, "setting not read: Okur's value applies");
+            tracing::warn!(setting = %path.join("."), "setting not read: Okur's value applies");
         }
     }
 }

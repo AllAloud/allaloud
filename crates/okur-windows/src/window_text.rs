@@ -137,6 +137,16 @@ mod reader {
             };
             self.budget = left;
             let control_type = int(element, UIA_ControlTypePropertyId).unwrap_or_default();
+            let password = crate::uia_capture::cached(element, UIA_IsPasswordPropertyId)
+                .and_then(|value| crate::uia_bridge::password_property(&value));
+            if password == Some(true)
+                || (matches!(control_type, EDIT | DOCUMENT | COMBOBOX | SPINNER)
+                    && !crate::uia_bridge::text_acquisition_allowed(element))
+            {
+                // Metadata labels are retained elsewhere. Do not descend into
+                // a sensitive viewer root whose contents are not admitted.
+                return;
+            }
             // SAFETY: cached properties of a valid element.
             let offscreen = unsafe { element.CachedIsOffscreen() }.is_ok_and(|b| b.as_bool());
             // A modern app's frame draws its title bar as a window of its own.

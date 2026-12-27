@@ -15,8 +15,10 @@ use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow
 const PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_ControlTypePropertyId,
     UIA_LocalizedControlTypePropertyId,
+    UIA_RuntimeIdPropertyId,
     UIA_NamePropertyId,
     UIA_IsValuePatternAvailablePropertyId,
+    UIA_IsTextPatternAvailablePropertyId,
     UIA_ValueIsReadOnlyPropertyId,
     UIA_AriaRolePropertyId,
     UIA_AriaPropertiesPropertyId,
@@ -71,7 +73,11 @@ pub(crate) fn string(el: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> Option<S
     let value = if id == UIA_ValueValuePropertyId {
         // Never request raw values in metadata cache batches. Revalidate the
         // same live element before a content-bearing property call.
-        if !crate::uia_bridge::text_acquisition_allowed(el) {
+        if cached(el, UIA_IsPasswordPropertyId)
+            .and_then(|value| crate::uia_bridge::password_property(&value))
+            == Some(true)
+            || !crate::uia_bridge::text_acquisition_allowed(el)
+        {
             return None;
         }
         // SAFETY: content admission passed; the handle is live and full.
@@ -91,7 +97,11 @@ pub(crate) fn int(el: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> Option<i32>
 
 fn float(el: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> Option<f64> {
     let value = if id == UIA_RangeValueValuePropertyId {
-        if !crate::uia_bridge::text_acquisition_allowed(el) {
+        if cached(el, UIA_IsPasswordPropertyId)
+            .and_then(|value| crate::uia_bridge::password_property(&value))
+            == Some(true)
+            || !crate::uia_bridge::text_acquisition_allowed(el)
+        {
             return None;
         }
         // SAFETY: content admission passed for this handle.
@@ -146,27 +156,79 @@ impl BulkBudget {
     }
 }
 
+fn admits_descendants(
+    password: Option<bool>,
+    sensitive: bool,
+    live_check: impl FnOnce() -> bool,
+) -> bool {
+    password != Some(true) && (!sensitive || live_check())
+}
+
 fn read_node(
     el: &IUIAutomationElement,
     depth: usize,
     mut budget: Option<&mut BulkBudget>,
-) -> Result<UiaNode, PlatformError> {
+) -> Result<(UiaNode, bool), PlatformError> {
     if let Some(budget) = budget.as_deref_mut() {
         budget.visit(depth)?;
     }
+    let control_type = int(el, UIA_ControlTypePropertyId).unwrap_or_default();
+    let password = cached(el, UIA_IsPasswordPropertyId)
+        .and_then(|value| crate::uia_bridge::password_property(&value));
+    let value_available = boolean(el, UIA_IsValuePatternAvailablePropertyId) == Some(true);
+    let text_available = boolean(el, UIA_IsTextPatternAvailablePropertyId) == Some(true);
+    let range_available = boolean(el, UIA_IsRangeValuePatternAvailablePropertyId) == Some(true);
+    let sensitive = control_type == UIA_EditControlTypeId.0
+        || control_type == UIA_ComboBoxControlTypeId.0
+        || control_type == UIA_DocumentControlTypeId.0
+        || value_available
+        || text_available
+        || range_available;
+    // Accessible labels of ordinary static controls remain available. Denied
+    // sensitive containers are not interpreted as readable document subtrees.
+    if let Some(budget) = budget.as_deref() {
+        budget.check_time()?;
+    }
+    let descend = admits_descendants(password, sensitive, || {
+        crate::uia_bridge::text_acquisition_allowed(el)
+            && (boolean(el, UIA_HasKeyboardFocusPropertyId) != Some(true)
+                || crate::uia_bridge::focused_native_window_allowed())
+    });
+    if budget.is_some() && control_type == UIA_DocumentControlTypeId.0 && !descend {
+        return Err(PlatformError::EventListenerError(
+            "UIA document content admission denied".into(),
+        ));
+    }
+    if let Some(budget) = budget.as_deref() {
+        budget.check_time()?;
+    }
+    let value = (descend && value_available)
+        .then(|| string(el, UIA_ValueValuePropertyId))
+        .flatten();
+    if let Some(budget) = budget.as_deref() {
+        budget.check_time()?;
+    }
+    let range_value = (descend && range_available)
+        .then(|| float(el, UIA_RangeValueValuePropertyId))
+        .flatten();
     let mut node = UiaNode {
-        control_type: int(el, UIA_ControlTypePropertyId).unwrap_or_default(),
+        control_type,
         localized_control_type: string(el, UIA_LocalizedControlTypePropertyId),
         name: string(el, UIA_NamePropertyId),
-        value: boolean(el, UIA_IsValuePatternAvailablePropertyId)
-            .filter(|&available| available)
-            .and_then(|_| string(el, UIA_ValueValuePropertyId)),
+        value,
         value_is_read_only: boolean(el, UIA_ValueIsReadOnlyPropertyId),
         aria_role: string(el, UIA_AriaRolePropertyId),
         aria_properties: string(el, UIA_AriaPropertiesPropertyId),
         class_name: string(el, UIA_ClassNamePropertyId),
         automation_id: string(el, UIA_AutomationIdPropertyId),
-        runtime_id: crate::uia_bridge::runtime_id(el),
+        runtime_id: cached(el, UIA_RuntimeIdPropertyId)
+            .and_then(|value| crate::uia_bridge::cached_runtime_id(&value))
+            .or_else(|| {
+                budget
+                    .is_none()
+                    .then(|| crate::uia_bridge::runtime_id(el))
+                    .flatten()
+            }),
         heading_level: int(el, UIA_HeadingLevelPropertyId),
         landmark_type: int(el, UIA_LandmarkTypePropertyId).filter(|&v| v != 0),
         localized_landmark_type: string(el, UIA_LocalizedLandmarkTypePropertyId),
@@ -178,9 +240,7 @@ fn read_node(
         toggle_state: int(el, UIA_ToggleToggleStatePropertyId),
         expand_collapse_state: int(el, UIA_ExpandCollapseExpandCollapseStatePropertyId),
         is_selected: boolean(el, UIA_SelectionItemIsSelectedPropertyId),
-        range_value: boolean(el, UIA_IsRangeValuePatternAvailablePropertyId)
-            .filter(|&available| available)
-            .and_then(|_| float(el, UIA_RangeValueValuePropertyId)),
+        range_value,
         range_minimum: float(el, UIA_RangeValueMinimumPropertyId),
         range_maximum: float(el, UIA_RangeValueMaximumPropertyId),
         position_in_set: int(el, UIA_PositionInSetPropertyId).filter(|&v| v > 0),
@@ -199,7 +259,7 @@ fn read_node(
         bounds: None,
         is_enabled: boolean(el, UIA_IsEnabledPropertyId).unwrap_or(true),
         is_offscreen: boolean(el, UIA_IsOffscreenPropertyId).unwrap_or(false),
-        is_password: boolean(el, UIA_IsPasswordPropertyId).unwrap_or(false),
+        is_password: password == Some(true),
         is_required_for_form: boolean(el, UIA_IsRequiredForFormPropertyId).unwrap_or(false),
         is_keyboard_focusable: boolean(el, UIA_IsKeyboardFocusablePropertyId).unwrap_or(false),
         has_keyboard_focus: boolean(el, UIA_HasKeyboardFocusPropertyId).unwrap_or(false),
@@ -212,7 +272,7 @@ fn read_node(
     // ("Rule Type Combo box Contains" [obs, 775/s6]).
     if node.control_type == okur_windows_model::uia_snapshot::CT_COMBOBOX
         && node.value.is_none()
-        && !node.is_password
+        && descend
         && crate::uia_bridge::text_acquisition_allowed(el)
     {
         node.value = selected_name(el);
@@ -220,7 +280,7 @@ fn read_node(
 
     if let Some(budget) = budget {
         budget.check_time()?;
-        if !node.is_password {
+        if descend {
             // SAFETY: the bulk cache request used TreeScope_Subtree. Microsoft
             // documents a successful null child collection for leaves. The
             // windows-core binding represents this as Error::empty (S_OK),
@@ -242,7 +302,7 @@ fn read_node(
                         let child = unsafe { children.GetElement(i) }
                             .map_err(|e| err("cached child", e))?;
                         node.children
-                            .push(read_node(&child, depth + 1, Some(budget))?);
+                            .push(read_node(&child, depth + 1, Some(budget))?.0);
                     }
                 }
                 Err(e) if e.code().0 == 0 => {}
@@ -251,7 +311,7 @@ fn read_node(
         }
         budget.check_time()?;
     }
-    Ok(node)
+    Ok((node, descend))
 }
 
 pub(crate) fn window_text(hwnd: windows::Win32::Foundation::HWND) -> (String, String) {
@@ -286,12 +346,16 @@ pub(crate) fn automation_within(
     let uia: IUIAutomation =
         unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) }
             .map_err(|e| err("create CUIAutomation8", e))?;
-    if let Ok(uia2) = uia.cast::<IUIAutomation2>() {
-        // SAFETY: plain setters on a valid client.
-        unsafe {
-            let _ = uia2.SetConnectionTimeout(connection_ms);
-            let _ = uia2.SetTransactionTimeout(transaction_ms);
-        }
+    let uia2 = uia
+        .cast::<IUIAutomation2>()
+        .map_err(|e| err("bounded UIA client", e))?;
+    // SAFETY: plain setters on a valid client. A failed timeout configuration
+    // is not a bounded provider and must not be silently accepted.
+    unsafe {
+        uia2.SetConnectionTimeout(connection_ms)
+            .map_err(|e| err("UIA connection timeout", e))?;
+        uia2.SetTransactionTimeout(transaction_ms)
+            .map_err(|e| err("UIA transaction timeout", e))?;
     }
     Ok(uia)
 }
@@ -395,20 +459,23 @@ pub(crate) fn focus_chain_from(
             {
                 break;
             }
-            let Ok(mut node) = read_node(&el, 0, None) else {
+            let Ok((mut node, descend)) = read_node(&el, 0, None) else {
                 break;
             };
-            if node.control_type == okur_windows_model::uia_snapshot::CT_LIST && node.name.is_none()
+            if descend
+                && node.control_type == okur_windows_model::uia_snapshot::CT_LIST
+                && node.name.is_none()
             {
                 node.label = text_before(&walker, &request, &el).or_else(|| control_text(&el));
             }
             // An unnamed dialog (Settings' InfoBar) by its first text.
-            if node.is_dialog == Some(true) && node.name.is_none() {
+            if descend && node.is_dialog == Some(true) && node.name.is_none() {
                 node.label = first_text(&walker, &request, &el);
             }
             // An unnamed WPF group box by its header, its first text, without the
             // access-key mark: JAWS names "Received Notification" [obs, 775/s6].
-            if node.control_type == okur_windows_model::uia_snapshot::CT_GROUP
+            if descend
+                && node.control_type == okur_windows_model::uia_snapshot::CT_GROUP
                 && node.name.is_none()
                 && node.class_name.as_deref() == Some("GroupBox")
             {
@@ -573,7 +640,7 @@ pub(crate) fn focus_context_of(
                     break;
                 }
                 if let Ok(el) = siblings.GetElement(index) {
-                    if let Ok(node) = read_node(&el, 0, None) {
+                    if let Ok((node, _)) = read_node(&el, 0, None) {
                         found.push(node);
                     }
                 }
@@ -715,6 +782,7 @@ const SIBLING_PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_ControlTypePropertyId,
     UIA_NamePropertyId,
     UIA_HasKeyboardFocusPropertyId,
+    UIA_IsPasswordPropertyId,
 ];
 
 /// What announcements read of a focused element's children (list-view columns, tree
@@ -728,6 +796,7 @@ const CHILD_PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_SelectionItemIsSelectedPropertyId,
     UIA_AutomationIdPropertyId,
     UIA_IsValuePatternAvailablePropertyId,
+    UIA_IsTextPatternAvailablePropertyId,
     UIA_IsPasswordPropertyId,
 ];
 
@@ -755,8 +824,8 @@ fn read_level(
     budget: &mut usize,
 ) -> Option<UiaNode> {
     *budget = budget.checked_sub(1)?;
-    let mut node = read_node(element, 0, None).ok()?;
-    if depth == 0 || node.is_password {
+    let (mut node, descend) = read_node(element, 0, None).ok()?;
+    if depth == 0 || !descend {
         return Some(node);
     }
     // SAFETY: UIA client queries on valid automation objects.
@@ -829,6 +898,7 @@ const ITEM_PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_LocalizedControlTypePropertyId,
     UIA_NamePropertyId,
     UIA_IsValuePatternAvailablePropertyId,
+    UIA_IsTextPatternAvailablePropertyId,
     UIA_IsPasswordPropertyId,
     UIA_ValueIsReadOnlyPropertyId,
     UIA_ClassNamePropertyId,
@@ -899,8 +969,8 @@ fn read_window_tree(
     {
         let (condition, item_request) = items;
         *budget = budget.checked_sub(1)?;
-        let mut node = read_node(element, 0, None).ok()?;
-        if node.is_password {
+        let (mut node, descend) = read_node(element, 0, None).ok()?;
+        if !descend {
             return Some(node);
         }
         // SAFETY: UIA client queries on valid automation objects.
@@ -923,7 +993,7 @@ fn read_window_tree(
         return Some(node);
     }
     *budget = budget.checked_sub(1)?;
-    let mut node = read_node(element, 0, None).ok()?;
+    let (mut node, descend) = read_node(element, 0, None).ok()?;
     // A Win32 combo box's place in its whole list, which Say Window says after it ("38 of
     // 187" [obs, 665/s3]): its list's items are read where shown only.
     if node.control_type == UIA_ComboBoxControlTypeId.0 && node.position_in_set.is_none() {
@@ -939,7 +1009,7 @@ fn read_window_tree(
             .filter(|h| !h.is_invalid())
             .is_some_and(crate::screen_lines::owner_drawn);
     }
-    if depth == 0 || node.is_password {
+    if depth == 0 || !descend {
         return Some(node);
     }
     // SAFETY: UIA tree walking on valid elements.
@@ -1160,8 +1230,8 @@ fn read_subtree(
     budget: &mut usize,
 ) -> Option<UiaNode> {
     *budget = budget.checked_sub(1)?;
-    let mut node = read_node(element, 0, None).ok()?;
-    if depth == 0 || node.is_password {
+    let (mut node, descend) = read_node(element, 0, None).ok()?;
+    if depth == 0 || !descend {
         return Some(node);
     }
     // SAFETY: UIA tree walking on valid elements.
@@ -1330,7 +1400,7 @@ fn capture_document_with(
         unsafe { document.BuildUpdatedCache(&request) }.map_err(|e| err("BuildUpdatedCache", e))?;
 
     let mut budget = BulkBudget::new(started, budget_ms);
-    let root = read_node(&cached_root, 0, Some(&mut budget))?;
+    let (root, _) = read_node(&cached_root, 0, Some(&mut budget))?;
     Ok(UiaSnapshot {
         provenance: SnapshotProvenance {
             format_version: SNAPSHOT_FORMAT_VERSION,
@@ -1394,7 +1464,7 @@ pub(crate) fn page_elements(uia: &IUIAutomation, ids: &[String]) -> Vec<UiaNode>
             let mut nodes = Vec::new();
             for i in 0..count {
                 let element = elements.GetElement(i).ok()?;
-                nodes.push(read_node(&element, 0, Some(&mut budget)).ok()?);
+                nodes.push(read_node(&element, 0, Some(&mut budget)).ok()?.0);
             }
             Some(nodes)
         }
@@ -1464,6 +1534,23 @@ pub fn focused_element_summary() -> String {
 #[cfg(test)]
 mod privacy_cache_tests {
     use super::*;
+
+    #[test]
+    fn sensitive_roots_require_live_admission_but_static_labels_remain_available() {
+        let mut checks = 0;
+        assert!(!admits_descendants(Some(true), true, || {
+            checks += 1;
+            true
+        }));
+        assert!(admits_descendants(None, false, || {
+            checks += 1;
+            false
+        }));
+        assert_eq!(checks, 0);
+        assert!(!admits_descendants(None, true, || false));
+        assert!(!admits_descendants(Some(false), true, || false));
+        assert!(admits_descendants(None, true, || true));
+    }
 
     #[test]
     fn bulk_budget_rejects_depth_count_and_expired_conversion() {

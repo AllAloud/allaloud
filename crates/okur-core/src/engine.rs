@@ -1179,7 +1179,6 @@ impl ScreenReaderEngine {
         let moved = self.app_mode == AppMode::VirtualBuffer && self.cursor.offset != offset;
         if moved {
             tracing::debug!(
-                key = ?event.key,
                 from = offset,
                 to = self.cursor.offset,
                 "the virtual cursor moved by a key"
@@ -1329,7 +1328,6 @@ impl ScreenReaderEngine {
         let stopped = started.elapsed();
         if stopped > std::time::Duration::from_millis(50) {
             tracing::warn!(
-                key = ?event.key,
                 page_ms = page_applied.as_millis(),
                 stop_ms = (stopped - page_applied).as_millis(),
                 "slow start of a key"
@@ -1596,11 +1594,7 @@ impl ScreenReaderEngine {
             // In a page's application region every key is the page's (JAWS on the dev box:
             // Escape closes VS Code's command palette).
             if self.web_application.is_some() {
-                tracing::debug!(
-                    application = ?self.web_application,
-                    key = ?event.key,
-                    "forms mode in a page's application region: the page's key"
-                );
+                tracing::debug!("forms mode in a page's application region: the page's key");
                 // Typing and caret keys are read in its text fields only: on its buttons and
                 // lists the page answers keys itself, and JAWS says nothing for them.
                 if self.page_focus_is_field {
@@ -2174,12 +2168,7 @@ impl ScreenReaderEngine {
                     && !self.in_own_dialog(focus)
                     && !self.reaches_dialog_focus_target(focus) =>
             {
-                tracing::debug!(
-                    role = ?focus.role,
-                    name = ?focus.name,
-                    window = ?focus.window_title,
-                    "focus taken in quietly, returning from a dialog"
-                );
+                tracing::debug!("focus taken in quietly, returning from a dialog");
                 self.quietly(|engine| engine.handle_focus_event(focus));
                 None
             }

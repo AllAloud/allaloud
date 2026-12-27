@@ -69,3 +69,50 @@ sources before allocating a Rust text string; logs only counts. Equal-text
 live identity, causal deduplication (#2), native notification privacy and
 overflow policy are not closed by this change. Exact integrated Windows GNU
 strict Clippy passed for app and driver; native and portable replay CI required.
+
+## Independent review remediation
+
+The first integrated native hosted run
+[52174608885](https://github.com/AllAloud/allaloud/actions/runs/52174608885)
+on 9eccb5e7 passed all five jobs (Windows x64/ARM64 test execution and full
+link, Apple Silicon SDK/fixture link, Linux portable replay and strict
+integrity). That earlier commit did not include the later supervisor
+preflight, bulk limits, log hardening or integrated Mac speech fixture.
+
+An independent read-only review of the later integration found conservative
+admission still inconsistent for sensitive-root traversal, native focused
+edit HWNDs, legacy WM_GETTEXT and multiline diagnostic fields. The subsequent
+remediation:
+- Separates accessible static labels from potentially sensitive editable,
+  document, combo, value and text-pattern roots. Cached explicit protection
+  always denies content; unknown sensitive roots require live admission.
+  Denied document roots are errors, not completed empty documents. Cached
+  accessible labels remain metadata under the ordinary provider contract.
+- Uses exact focused HWND class/style as an additional check; rejects
+  ambiguous class names, repeatedly rechecks focused element/handle at the
+  native edit and UIA text acquisition/publication boundaries, and limits
+  visible text ranges and units. Legacy raw WM_GETTEXT is label/title only;
+  an editable combo with no selected index no longer guesses from unadmitted
+  raw text.
+- Uses the cached RuntimeId variant in bulk trees rather than another live
+  GetRuntimeId call per node; validates type and bounds and borrows its
+  SAFEARRAY without freeing the VARIANT-owned memory. Timeout configuration
+  failure refuses the provider instead of being silently ignored. Adds
+  time checks before value stages.
+- Removes additional typed echo, focus/name/title, dictionary event and
+  settings-value diagnostic payloads. Does not claim a comprehensive
+  information-flow proof or remove explicitly requested local speech output.
+- Adds tests for strict password tri-state, sensitive vs static traversal,
+  cached RuntimeId ownership, metadata content exclusions and conversion
+  budget. Strict Windows GNU cross-target Clippy (app/driver including
+  tests) passed on the remediation before the combined hosted run.
+
+Native qualification still must establish provider behavior, privacy of
+metadata/name/description for protected subtrees (UIA labels are not
+authenticated), stale/permission races, ordinary keyboard/speech behavior
+and performance. The initial bulk metadata allocation is not bounded by the
+conversion counter; synchronous OS operations cannot be forcibly preempted
+by the deadline. Unknown sensitive controls and unadmitted non-label Win32
+fallbacks may lose legacy functionality: do not silently loosen admission to
+recover it, and do not declare feature parity until real tests show it.
+No device was activated or private content inspected for this work.

@@ -76,7 +76,7 @@ jobs:
           echo "$GITHUB_SHA" > "$stage/SOURCE_COMMIT"
           (
             cd "$stage"
-            shasum -a 256 macos-lab AllAloudValidation.app/Contents/MacOS/AllAloudValidation AllAloudValidation.app/Contents/Info.plist > SHA256SUMS
+            find . -type f ! -name SHA256SUMS -print0 | xargs -0 shasum -a 256 > SHA256SUMS
             shasum -a 256 -c SHA256SUMS
           )
           tar -czf "$RUNNER_TEMP/AllAloud-macos-fixture-arm64.tar.gz" -C "$stage" .
@@ -120,6 +120,19 @@ jobs:
           cargo build --locked -p okur --bin okur
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-FileHash -Algorithm SHA256 -LiteralPath target/debug/okur.exe
+          $stream = [IO.File]::OpenRead((Resolve-Path target/debug/okur.exe).Path)
+          $reader = [IO.BinaryReader]::new($stream)
+          try {
+            if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Invalid DOS signature.' }
+            $stream.Position = 0x3c
+            $stream.Position = $reader.ReadUInt32()
+            if ($reader.ReadUInt32() -ne 0x00004550) { throw 'Invalid PE signature.' }
+            $machine = $reader.ReadUInt16()
+            $expected = if ('${{ matrix.os }}' -eq 'windows-11-arm') { 0xaa64 } else { 0x8664 }
+            if ($machine -ne $expected) { throw 'Native PE architecture mismatch.' }
+          } finally {
+            $reader.Dispose()
+          }
       - name: Validate supervisor script syntax (do not run it on hosted desktop)
         shell: pwsh
         run: |
@@ -136,12 +149,12 @@ jobs:
           Copy-Item -LiteralPath '.agents/scripts/verify-supervised-preview.ps1' -Destination $stage
           Copy-Item -LiteralPath 'docs/allaloud/xa11y-windows-supervised-preflight-20261227.md' -Destination (Join-Path $stage 'QUALIFICATION.md')
           Set-Content -LiteralPath (Join-Path $stage 'SOURCE_COMMIT') -Value $env:GITHUB_SHA
-          $hashes = @('okur.exe', 'verify-supervised-preview.ps1') | ForEach-Object {
+          Set-Content -LiteralPath (Join-Path $stage 'READ-ME-FIRST.txt') -Value 'Qualification only. Do not start the ordinary reader or install this binary. Use the verified PowerShell preflight on an authorized interactive test desktop; see QUALIFICATION.md.'
+          $hashes = @('okur.exe', 'verify-supervised-preview.ps1', 'SOURCE_COMMIT', 'QUALIFICATION.md', 'READ-ME-FIRST.txt') | ForEach-Object {
             $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $stage $_)).Hash.ToLowerInvariant()
             "$sha  $_"
           }
           Set-Content -LiteralPath (Join-Path $stage 'SHA256SUMS') -Value $hashes
-          Set-Content -LiteralPath (Join-Path $stage 'READ-ME-FIRST.txt') -Value 'Qualification only. Do not start the ordinary reader or install this binary. Use the verified PowerShell preflight on an authorized interactive test desktop; see QUALIFICATION.md.'
           Compress-Archive -Path (Join-Path $stage '*') -DestinationPath (Join-Path $env:RUNNER_TEMP 'AllAloud-windows-preflight.zip')
       - uses: actions/upload-artifact@v4
         with:
