@@ -1691,8 +1691,11 @@ impl IUIAutomationNotificationEventHandler_Impl for UiaNotificationHandler_Impl 
     ) -> windows::core::Result<()> {
         use windows::Win32::Foundation::{LPARAM, WPARAM};
         use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
-        let text = display.to_string();
-        if text.trim().is_empty() {
+        // The provider supplies the BSTR; do not copy an unbounded event
+        // payload, or a background application's notification, into Rust.
+        const MAX_NOTIFICATION_UNITS: usize = 16_384;
+        let units = display.len();
+        if units == 0 || units > MAX_NOTIFICATION_UNITS {
             return Ok(());
         }
         // SAFETY: a property read on the element UIA passed in.
@@ -1704,15 +1707,18 @@ impl IUIAutomationNotificationEventHandler_Impl for UiaNotificationHandler_Impl 
         if pid == 0 || !(foreground_processes().contains(&pid) || is_notification_host(pid)) {
             // What an application behind says stays out of the log: only its length
             // (performance review 2026-10-25, 20).
-            let chars = text.chars().count();
             tracing::debug!(
                 pid,
-                chars,
+                units,
                 "UIA notification from a process behind, not taken"
             );
             return Ok(());
         }
-        tracing::debug!(%text, "UIA notification");
+        let text = display.to_string();
+        if text.trim().is_empty() {
+            return Ok(());
+        }
+        tracing::debug!(units, "UIA notification");
         if let Ok(mut queue) = UIA_NOTIFICATIONS.lock() {
             if queue.len() >= MAX_UIA_FOCUSED {
                 queue.pop_front();
@@ -2622,7 +2628,7 @@ fn record_at(
                 }
                 None => {
                     let layout = crate::screen_lines::dialog_layout(window);
-                    tracing::debug!(text = ?layout.text, "dialog read");
+                    tracing::debug!("dialog read");
                     let tree = state.uia.as_ref().and_then(|uia| {
                         window_subtree(uia, root)
                             .map(okur_windows_model::event_trace::without_nested_tree_items)

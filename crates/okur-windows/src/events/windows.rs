@@ -388,7 +388,7 @@ fn start_page_worker(
                             Ok(root) => {
                                 let title = root.name.clone().unwrap_or_default();
                                 let ms = started.elapsed().as_millis();
-                                tracing::debug!(%title, ms, "page read again for the focus");
+                                tracing::debug!(ms, "page read again for the focus");
                                 let _ =
                                     sender.send(AccessibilityEvent::DocumentLoaded { title, root });
                             }
@@ -403,12 +403,12 @@ fn start_page_worker(
                             let ms = started.elapsed().as_millis();
                             match request {
                                 PageRequest::Refresh(_) | PageRequest::Changes(_) => {
-                                    tracing::debug!(%title, ms, "page refreshed")
+                                    tracing::debug!(ms, "page refreshed")
                                 }
                                 PageRequest::Refine(_)
                                 | PageRequest::Focus(_)
                                 | PageRequest::Load(_) => {
-                                    tracing::debug!(%title, ms, "page refined")
+                                    tracing::debug!(ms, "page refined")
                                 }
                             }
                             let _ = sender.send(AccessibilityEvent::DocumentLoaded { title, root });
@@ -491,9 +491,9 @@ fn load_page_if_new(
     // 2026-11-02); the page worker reads it once it has.
     let window = ForegroundWindow::now();
     let loading = page_loading(window);
-    tracing::debug!(%title, loading, "new page focused");
+    tracing::debug!(loading, "new page focused");
     if loading {
-        tracing::debug!(%title, "page still loading: the page worker reads it once loaded");
+        tracing::debug!("page still loading: the page worker reads it once loaded");
         let _ = pages.send(PageRequest::Load(window));
         return;
     }
@@ -501,7 +501,7 @@ fn load_page_if_new(
     match crate::actions::capture_foreground_page_quick() {
         Ok(root) => {
             let ms = started.elapsed().as_millis();
-            tracing::debug!(%title, ms, "page loaded");
+            tracing::debug!(ms, "page loaded");
             let _ = sender.send(AccessibilityEvent::DocumentLoaded { title, root });
             let _ = pages.send(PageRequest::Refine(ForegroundWindow::now()));
         }

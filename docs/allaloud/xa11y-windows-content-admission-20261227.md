@@ -55,3 +55,17 @@ regression exercises count, depth and deadline rejection; exact Windows GNU
 strict Clippy of both the app and driver (including tests) passed.
 Native document publication, completion, provider errors and tail latency
 still need fixture measurement. Do not interpret this as closing issue #3.
+
+## Content-free normal diagnostics
+
+The inherited runtime debug path logged the raw key and its text even on ordinary
+typing. It also logged speech strings, dialog text, notification payloads and
+page titles. These diagnostic fields have been removed or replaced by counts
+and timing, without changing the engine's speech or key decisions. Explicit
+local console speech and deliberate diagnostic recording are separate outputs,
+not permitted proof of a privacy-safe general live capture. The UIA notification
+callback now rejects over-16,384-unit/empty payloads and unadmitted background
+sources before allocating a Rust text string; logs only counts. Equal-text
+live identity, causal deduplication (#2), native notification privacy and
+overflow policy are not closed by this change. Exact integrated Windows GNU
+strict Clippy passed for app and driver; native and portable replay CI required.

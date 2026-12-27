@@ -1152,7 +1152,7 @@ impl ScreenReaderEngine {
             .ok()
             .and_then(|open| open.iter().find(|d| d.id == id).map(|d| d.title.clone()));
         if let (Some(title), Some(actions)) = (title, self.actions.as_ref()) {
-            tracing::debug!(id, %title, "a dialog's first focus looked for");
+            tracing::debug!(id, "a dialog's first focus looked for");
             actions.look_for_dialog_focus(&title);
         }
     }

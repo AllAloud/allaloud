@@ -97,7 +97,7 @@ impl ScreenReaderEngine {
             }
             return None;
         }
-        tracing::debug!(key = ?event.key, "a key held for the dialog asked for");
+        tracing::debug!("a key held for the dialog asked for");
         self.held_for_dialog.as_mut()?.keys.push(event.clone());
         if over {
             // The keys held go first, this one after them.

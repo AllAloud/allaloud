@@ -485,7 +485,7 @@ pub async fn run(
         let Some(mut eng) = guard else {
             let action =
                 busy_key_action(&event, OKUR_KEYS.load(std::sync::atomic::Ordering::Relaxed));
-            tracing::warn!(key = ?event.key, ?action, "engine busy: key not handled");
+            tracing::warn!(?action, "engine busy: key not handled");
             return action;
         };
         {
@@ -500,7 +500,6 @@ pub async fn run(
             let held = started.elapsed();
             if waited > SLOW_ENGINE || held > SLOW_ENGINE {
                 tracing::warn!(
-                    key = ?event.key,
                     waited_ms = waited.as_millis(),
                     held_ms = held.as_millis(),
                     "slow key handling"
@@ -508,12 +507,6 @@ pub async fn run(
             }
             if event.is_down {
                 tracing::debug!(
-                    key = ?event.key,
-                    text = ?event.text,
-                    ctrl = event.modifiers.ctrl,
-                    shift = event.modifiers.shift,
-                    alt = event.modifiers.alt,
-                    insert = event.modifiers.insert,
                     ?action,
                     mode = ?eng.app_mode,
                     forms = eng.forms_mode,
@@ -764,16 +757,14 @@ pub async fn run(
                     }
                     spoken
                 };
-                // Copied for the log and the console only when one of them takes it
-                // (performance review 2026-10-23, T19).
-                let shown = console_lines.is_some() || tracing::enabled!(tracing::Level::DEBUG);
-                if let Some(msg) = spoken.filter(|_| shown) {
-                    // One line per utterance, so the debug log stays line-oriented.
-                    let msg = msg
-                        .replace(['\u{001d}', '\u{001e}'], "")
-                        .replace('\n', " | ");
-                    tracing::debug!(%msg, "spoken for event");
+                // Local console speech is an explicit user-facing output.
+                // Diagnostic logs never include the utterance or raw input.
+                if let Some(msg) = spoken {
+                    tracing::debug!(chars = msg.chars().count(), "spoken for event");
                     if let Some(console) = &console_lines {
+                        let msg = msg
+                            .replace(['\u{001d}', '\u{001e}'], "")
+                            .replace('\n', " | ");
                         let _ = console.send(format!("[Event Spoken] {msg}"));
                     }
                 }

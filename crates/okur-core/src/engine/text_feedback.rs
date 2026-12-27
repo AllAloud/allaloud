@@ -527,7 +527,7 @@ impl ScreenReaderEngine {
                 speech = format!("{speech}\n{}", msg::position(index, count));
             }
         }
-        tracing::debug!(?key, %speech, "edit speech");
+        tracing::debug!(?key, chars = speech.chars().count(), "edit speech");
         self.edit_read_in_console = self
             .last_native_focus
             .as_ref()
