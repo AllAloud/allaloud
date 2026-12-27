@@ -17,6 +17,19 @@ fn run() -> i32 {
                 77
             }
         }
+        Some("--speech-smoke") if args.next().is_none() => {
+            let (speech, status) = okur_macos::speech_probe::synthetic_speech();
+            let passed = status == 0 && speech.passed();
+            println!(
+                "{{\"event\":\"speech_smoke\",\"passed\":{passed},\"observations\":{},\"first_onset_ms\":{},\"recovery_onset_ms\":{},\"audible_verified\":false}}",
+                speech.observations, speech.first_onset_ms, speech.recovery_onset_ms
+            );
+            if passed {
+                0
+            } else {
+                1
+            }
+        }
         Some("--fixture-text" | "--fixture-protected" | "--fixture-background") => {
             let Some(pid) = args
                 .next()
@@ -67,7 +80,7 @@ fn run() -> i32 {
             }
         }
         _ => {
-            eprintln!("Usage: macos-lab --preflight | --fixture-text PID [expected-caret] | --fixture-protected PID | --fixture-background PID");
+            eprintln!("Usage: macos-lab --preflight | --speech-smoke | --fixture-text PID [expected-caret] | --fixture-protected PID | --fixture-background PID");
             2
         }
     }

@@ -2,6 +2,7 @@
 //! An opt-in fixture checkpoint, not an ordinary screen reader.
 pub mod commands;
 pub mod model;
+pub mod speech_probe;
 pub mod speech_queue;
 pub mod tap_policy;
 pub mod text;
