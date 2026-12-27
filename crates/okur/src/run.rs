@@ -223,7 +223,13 @@ pub async fn run(config: RunConfig) {
     };
     let reason = match okur_runtime::host::run(platform, config, exits).await {
         Ok(reason) => reason,
-        Err(e) => fail(console, &format!("Failed to install keyboard hook: {e}")),
+        Err(e) => {
+            // Startup can fail before or after partial native registration.
+            // Retire the platform flag, stop endpoint and desktop lease before
+            // fail() exits the process and bypasses destructors.
+            system.stop();
+            fail(console, &format!("Reader input lifecycle failed: {e}"))
+        }
     };
     tracing::debug!(?reason, "the screen reader stopped");
     system.stop();

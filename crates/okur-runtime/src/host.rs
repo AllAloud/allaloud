@@ -340,6 +340,57 @@ pub fn say_to_console(console: bool, line: &str) {
     tracing::info!("{line}");
 }
 
+/// The accessibility source must attest readiness before keyboard interception.
+/// A failed start is also a stop request (an adapter may have partially
+/// registered). No later hook activation on unavailable event sources.
+fn start_input_sources(
+    hook: &mut dyn KeyboardHook,
+    events: &mut dyn EventSource,
+    sink: EventSink,
+    callback: crate::HookCallback,
+) -> Result<(), RuntimeError> {
+    if let Err(error) = events.start(sink) {
+        let _ = events.stop();
+        return Err(error);
+    }
+    if !events.is_active() {
+        let _ = events.stop();
+        return Err(RuntimeError::EventSource(
+            "accessibility source not ready".into(),
+        ));
+    }
+    if let Err(error) = hook.start(callback) {
+        let _ = hook.stop();
+        let _ = events.stop();
+        return Err(error);
+    }
+    if !hook.is_active() {
+        let _ = hook.stop();
+        let _ = events.stop();
+        return Err(RuntimeError::Hook("keyboard source not ready".into()));
+    }
+    if !events.is_active() {
+        let _ = hook.stop();
+        let _ = events.stop();
+        return Err(RuntimeError::EventSource(
+            "accessibility source lost during input startup".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Stop keyboard interception first, but always attempt native event
+/// retirement even if the hook reports an error. Never report clean shutdown
+/// if either native owner cannot attest retirement.
+fn stop_input_sources(
+    hook: &mut dyn KeyboardHook,
+    events: &mut dyn EventSource,
+) -> Result<(), RuntimeError> {
+    let hook_result = hook.stop();
+    let event_result = events.stop();
+    hook_result.and(event_result)
+}
+
 /// Runs the screen reader until a way out comes ([`Exits`]), and returns why, its last words
 /// said: the program then ends the process. An error is a keyboard hook that did not start.
 pub async fn run(
@@ -473,60 +524,62 @@ pub async fn run(
         }
     }
 
-    // Install low-level keyboard hook
+    // Native event readiness must precede keyboard interception.
     let engine_cb = Arc::clone(&engine);
 
-    hook.start(Box::new(move |event| {
-        // Windows silently removes a low-level keyboard hook that once exceeds
-        // LowLevelHooksTimeout, so the hook never waits long for the engine: a key
-        // that finds it busy for 150 ms passes to the application, unless it is Okur's.
-        let arrived = std::time::Instant::now();
-        let guard = take_for_key(&engine_cb, arrived);
-        let Some(mut eng) = guard else {
-            let action =
-                busy_key_action(&event, OKUR_KEYS.load(std::sync::atomic::Ordering::Relaxed));
-            tracing::warn!(?action, "engine busy: key not handled");
-            return action;
-        };
-        {
-            let waited = arrived.elapsed();
-            let started = std::time::Instant::now();
-            let action = unless_it_panics("key", || eng.handle_key_event(&event))
-                .unwrap_or(KeyAction::PassThrough);
-            OKUR_KEYS.store(
-                okur_keys(&eng.settings.keyboard),
-                std::sync::atomic::Ordering::Relaxed,
-            );
-            let held = started.elapsed();
-            if waited > SLOW_ENGINE || held > SLOW_ENGINE {
-                tracing::warn!(
-                    waited_ms = waited.as_millis(),
-                    held_ms = held.as_millis(),
-                    "slow key handling"
+    start_input_sources(
+        &mut *hook,
+        &mut *event_listener,
+        EventSink::new(event_tx),
+        Box::new(move |event| {
+            // Windows silently removes a low-level keyboard hook that once exceeds
+            // LowLevelHooksTimeout, so the hook never waits long for the engine: a key
+            // that finds it busy for 150 ms passes to the application, unless it is Okur's.
+            let arrived = std::time::Instant::now();
+            let guard = take_for_key(&engine_cb, arrived);
+            let Some(mut eng) = guard else {
+                let action =
+                    busy_key_action(&event, OKUR_KEYS.load(std::sync::atomic::Ordering::Relaxed));
+                tracing::warn!(?action, "engine busy: key not handled");
+                return action;
+            };
+            {
+                let waited = arrived.elapsed();
+                let started = std::time::Instant::now();
+                let action = unless_it_panics("key", || eng.handle_key_event(&event))
+                    .unwrap_or(KeyAction::PassThrough);
+                OKUR_KEYS.store(
+                    okur_keys(&eng.settings.keyboard),
+                    std::sync::atomic::Ordering::Relaxed,
                 );
+                let held = started.elapsed();
+                if waited > SLOW_ENGINE || held > SLOW_ENGINE {
+                    tracing::warn!(
+                        waited_ms = waited.as_millis(),
+                        held_ms = held.as_millis(),
+                        "slow key handling"
+                    );
+                }
+                if event.is_down {
+                    tracing::debug!(
+                        ?action,
+                        mode = ?eng.app_mode,
+                        forms = eng.forms_mode,
+                        waited_us = waited.as_micros(),
+                        held_us = held.as_micros(),
+                        "key"
+                    );
+                }
+                action
             }
-            if event.is_down {
-                tracing::debug!(
-                    ?action,
-                    mode = ?eng.app_mode,
-                    forms = eng.forms_mode,
-                    waited_us = waited.as_micros(),
-                    held_us = held.as_micros(),
-                    "key"
-                );
-            }
-            action
-        }
-    }))?;
+        }),
+    )?;
 
-    // Start OS-level accessibility event listener
-    let mut event_task = None;
-    if let Err(e) = event_listener.start(EventSink::new(event_tx)) {
-        tracing::warn!("Could not start OS accessibility event listener: {}", e);
-    } else {
+    // Process events from the already registered listener.
+    let event_task = {
         let engine_events = Arc::clone(&engine);
         let console_lines = console.then(spawn_console);
-        event_task = Some(tokio::spawn(async move {
+        tokio::spawn(async move {
             let idle = std::time::Duration::from_millis(150);
             // Since when no event but the mouse's has come: the mouse moving, up to 20 times
             // a second, put off the idle work (speech deferred until no event supersedes it,
@@ -769,8 +822,8 @@ pub async fn run(
                     }
                 }
             }
-        }));
-    }
+        })
+    };
 
     if console {
         println!("\nOkur is running.");
@@ -807,11 +860,8 @@ pub async fn run(
 
     // The keyboard first, so that no key is held back while Okur goes; then nothing more
     // is read or said but Okur's last words.
-    let _ = hook.stop();
-    let _ = event_listener.stop();
-    if let Some(task) = event_task {
-        task.abort();
-    }
+    let retirement = stop_input_sources(&mut *hook, &mut *event_listener);
+    event_task.abort();
     // The engine, within a while: a handler stuck holding it left a process with no keyboard
     // and no speech that held the desktop's lock, until a new start ended it (performance
     // review 2026-11-02, speech finding 11).
@@ -839,6 +889,7 @@ pub async fn run(
     if let Some(ui) = ui_closer {
         ui.close(std::time::Duration::from_millis(500));
     }
+    retirement?;
     Ok(reason)
 }
 
@@ -847,6 +898,186 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
+
+    #[derive(Clone, Copy)]
+    enum Admission {
+        Ready,
+        Inactive,
+        Lost,
+        Failed,
+    }
+
+    struct FakeEvents {
+        trace: Arc<Mutex<Vec<&'static str>>>,
+        admission: Admission,
+        probes: std::sync::atomic::AtomicUsize,
+        fail_stop: bool,
+    }
+
+    impl EventSource for FakeEvents {
+        fn start(&mut self, _: EventSink) -> Result<(), RuntimeError> {
+            self.trace
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push("event-start");
+            if matches!(self.admission, Admission::Failed) {
+                Err(RuntimeError::EventSource("registration-failed".into()))
+            } else {
+                Ok(())
+            }
+        }
+        fn stop(&mut self) -> Result<(), RuntimeError> {
+            self.trace
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push("event-stop");
+            if self.fail_stop {
+                Err(RuntimeError::EventSource("retirement-failed".into()))
+            } else {
+                Ok(())
+            }
+        }
+        fn is_active(&self) -> bool {
+            let n = self
+                .probes
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            matches!(self.admission, Admission::Ready)
+                || (matches!(self.admission, Admission::Lost) && n == 0)
+        }
+    }
+
+    struct FakeHook {
+        trace: Arc<Mutex<Vec<&'static str>>>,
+        admission: Admission,
+        fail_stop: bool,
+    }
+
+    impl KeyboardHook for FakeHook {
+        fn start(&mut self, _: crate::HookCallback) -> Result<(), RuntimeError> {
+            self.trace
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push("hook-start");
+            if matches!(self.admission, Admission::Failed) {
+                Err(RuntimeError::Hook("hook-registration-failed".into()))
+            } else {
+                Ok(())
+            }
+        }
+        fn stop(&mut self) -> Result<(), RuntimeError> {
+            self.trace
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push("hook-stop");
+            if self.fail_stop {
+                Err(RuntimeError::Hook("retirement-failed".into()))
+            } else {
+                Ok(())
+            }
+        }
+        fn is_active(&self) -> bool {
+            matches!(self.admission, Admission::Ready)
+        }
+    }
+
+    #[test]
+    fn input_sources_refuse_and_rollback_before_live_interception() {
+        for (event_admission, hook_admission, accepted, expected) in [
+            (
+                Admission::Failed,
+                Admission::Ready,
+                false,
+                &["event-start", "event-stop"][..],
+            ),
+            (
+                Admission::Inactive,
+                Admission::Ready,
+                false,
+                &["event-start", "event-stop"][..],
+            ),
+            (
+                Admission::Ready,
+                Admission::Failed,
+                false,
+                &["event-start", "hook-start", "hook-stop", "event-stop"][..],
+            ),
+            (
+                Admission::Ready,
+                Admission::Inactive,
+                false,
+                &["event-start", "hook-start", "hook-stop", "event-stop"][..],
+            ),
+            (
+                Admission::Lost,
+                Admission::Ready,
+                false,
+                &["event-start", "hook-start", "hook-stop", "event-stop"][..],
+            ),
+            (
+                Admission::Ready,
+                Admission::Ready,
+                true,
+                &["event-start", "hook-start"][..],
+            ),
+        ] {
+            let trace = Arc::new(Mutex::new(Vec::new()));
+            let mut events = FakeEvents {
+                trace: Arc::clone(&trace),
+                admission: event_admission,
+                probes: std::sync::atomic::AtomicUsize::new(0),
+                fail_stop: false,
+            };
+            let mut hook = FakeHook {
+                trace: Arc::clone(&trace),
+                admission: hook_admission,
+                fail_stop: false,
+            };
+            let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
+            let result = start_input_sources(
+                &mut hook,
+                &mut events,
+                EventSink::new(sender),
+                Box::new(|_| KeyAction::PassThrough),
+            );
+            assert_eq!(result.is_ok(), accepted);
+            assert_eq!(
+                trace
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .as_slice(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn input_source_retirement_attempts_both_and_reports_errors() {
+        for (hook_error, event_error) in
+            [(true, false), (false, true), (true, true), (false, false)]
+        {
+            let trace = Arc::new(Mutex::new(Vec::new()));
+            let mut events = FakeEvents {
+                trace: Arc::clone(&trace),
+                admission: Admission::Ready,
+                probes: std::sync::atomic::AtomicUsize::new(0),
+                fail_stop: event_error,
+            };
+            let mut hook = FakeHook {
+                trace: Arc::clone(&trace),
+                admission: Admission::Ready,
+                fail_stop: hook_error,
+            };
+            let result = stop_input_sources(&mut hook, &mut events);
+            assert_eq!(result.is_err(), hook_error || event_error);
+            assert_eq!(
+                trace
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .as_slice(),
+                &["hook-stop", "event-stop"],
+            );
+        }
+    }
 
     /// The engine left poisoned by a panic while it was held: the next key and the next event
     /// still take it, as they find it (performance review 2026-10-23, T8).

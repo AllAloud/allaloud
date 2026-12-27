@@ -5,11 +5,11 @@
 //! ([`EventConverter`]), so the live screen reader consumes
 //! the event stream the harness records, replays and verifies against JAWS.
 
+use super::readiness::{self, Gate, Owner, StopOnDrop};
 use crate::event_capture::run_live;
 use okur_core::AccessibilityEvent;
 use okur_runtime::{EventSink, EventSource, RuntimeError};
 use okur_windows_model::event_trace::{EventConverter, TraceEvent};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 /// UIA `Document` control type.
@@ -32,6 +32,8 @@ enum PageRequest {
     /// A new page focused while it still loads: read as a focus's once Chromium no longer
     /// marks it busy, so that its summary and reading are the whole page's.
     Load(ForegroundWindow),
+    /// Retire the worker even while its other senders remain alive.
+    Stop,
 }
 
 /// The longest a new page is waited for while it loads: a page whose last pictures or
@@ -99,12 +101,20 @@ fn take_changed_parts() -> Option<Vec<i32>> {
 /// Reads the changed parts of the page in `window` again, through IA2, and sends them together
 /// as [`AccessibilityEvent::PagePartsLoaded`], spliced with one rebuild. False when one cannot be read: the caller reads the
 /// whole page.
-fn read_changed_parts(window: ForegroundWindow, objects: &[i32], sender: &EventSink) -> bool {
+fn read_changed_parts(
+    window: ForegroundWindow,
+    objects: &[i32],
+    sender: &EventSink,
+    gate: &Gate,
+) -> bool {
     use windows::Win32::Foundation::HWND;
     let started = std::time::Instant::now();
     let top = HWND(window.0 as *mut core::ffi::c_void);
     let mut parts = Vec::with_capacity(objects.len());
     for &object in objects {
+        if !gate.active() {
+            return false;
+        }
         match crate::ia2_bridge::capture_chromium_object(top, object) {
             Ok(node) => parts.push(okur_windows_model::ia2_snapshot::ia2_to_aom(&node)),
             Err(e) => {
@@ -118,12 +128,16 @@ fn read_changed_parts(window: ForegroundWindow, objects: &[i32], sender: &EventS
         ms = started.elapsed().as_millis(),
         "page parts read again"
     );
+    if !gate.active() {
+        return false;
+    }
     let _ = sender.send(AccessibilityEvent::PagePartsLoaded(parts));
     true
 }
 
 /// The running listener's page worker, for the engine's page requests.
-static PAGE_REQUESTS: std::sync::Mutex<Option<std::sync::mpsc::Sender<PageRequest>>> =
+type PageSender = std::sync::mpsc::Sender<PageRequest>;
+static PAGE_REQUESTS: std::sync::Mutex<Option<(PageSender, Arc<Gate>)>> =
     std::sync::Mutex::new(None);
 
 /// Asks the page worker for a capture of the window in front now. False when no listener
@@ -133,9 +147,9 @@ fn request_page(request: fn(ForegroundWindow) -> PageRequest) -> bool {
         .lock()
         .ok()
         .and_then(|pages| {
-            pages
-                .as_ref()
-                .map(|tx| tx.send(request(ForegroundWindow::now())).is_ok())
+            pages.as_ref().map(|(tx, gate)| {
+                gate.active() && tx.send(request(ForegroundWindow::now())).is_ok()
+            })
         })
         .unwrap_or(false)
 }
@@ -169,17 +183,33 @@ impl ForegroundWindow {
     }
 }
 
+const START_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 pub struct WindowsAccessibilityEventListener {
-    stop: Arc<AtomicBool>,
+    gate: Option<Arc<Gate>>,
+    owner: Option<Arc<Owner>>,
     thread: Option<std::thread::JoinHandle<()>>,
+    page_sender: Option<PageSender>,
+    page_thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl WindowsAccessibilityEventListener {
     pub fn new() -> Self {
         Self {
-            stop: Arc::new(AtomicBool::new(false)),
+            gate: None,
+            owner: None,
             thread: None,
+            page_sender: None,
+            page_thread: None,
         }
+    }
+
+    fn stop_on_error(&mut self, error: RuntimeError) -> Result<(), RuntimeError> {
+        if let Err(stop_error) = self.stop() {
+            tracing::warn!(%stop_error, "native event startup teardown incomplete");
+        }
+        Err(error)
     }
 }
 
@@ -191,52 +221,180 @@ impl Default for WindowsAccessibilityEventListener {
 
 impl EventSource for WindowsAccessibilityEventListener {
     fn start(&mut self, sender: EventSink) -> Result<(), RuntimeError> {
-        if self.thread.is_some() {
+        if self.is_active() {
             return Ok(());
         }
-        self.stop.store(false, Ordering::Relaxed);
-        let stop = Arc::clone(&self.stop);
-        let pages = start_page_worker(sender.clone())?;
-        if let Ok(mut requests) = PAGE_REQUESTS.lock() {
-            *requests = Some(pages.clone());
+        if self.owner.is_some() {
+            self.stop()?;
         }
+        let owner = Owner::claim().ok_or_else(|| {
+            RuntimeError::EventSource(
+                "native accessibility event owner unavailable (held or restart required)".into(),
+            )
+        })?;
+        let gate = Arc::new(Gate::starting());
+        self.owner = Some(Arc::clone(&owner));
+        self.gate = Some(Arc::clone(&gate));
+
+        let (pages, page_thread, page_ready) =
+            match start_page_worker(sender.clone(), Arc::clone(&gate), Arc::clone(&owner)) {
+                Ok(worker) => worker,
+                Err(error) => return self.stop_on_error(error),
+            };
+        self.page_sender = Some(pages.clone());
+        self.page_thread = Some(page_thread);
+        let page_result = match page_ready.recv_timeout(START_WAIT) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(reason)) => Err(reason),
+            Err(_) => Err("page-worker-readiness-timeout-or-loss"),
+        };
+        if let Err(reason) = page_result {
+            return self.stop_on_error(RuntimeError::EventSource(reason.into()));
+        }
+
+        // Request routes remain disabled until the native registration commit.
+        let published = if let Ok(mut requests) = PAGE_REQUESTS.lock() {
+            *requests = Some((pages.clone(), Arc::clone(&gate)));
+            true
+        } else {
+            false
+        };
+        if !published {
+            return self.stop_on_error(RuntimeError::EventSource(
+                "page worker route unavailable".into(),
+            ));
+        }
+
+        let (ready, native_ready) = readiness::handshake(Arc::clone(&gate));
+        let native_gate = Arc::clone(&gate);
         let thread = std::thread::Builder::new()
             .name("okur-winevents".to_owned())
             .spawn(move || {
+                // Keep the global native owner until this thread really exits.
+                let _owner = owner;
+                let _retire = StopOnDrop(Arc::clone(&native_gate));
                 let mut page: Option<String> = None;
                 let mut converter = EventConverter::default();
                 let changes = sender.clone();
+                let change_gate = Arc::clone(&native_gate);
                 let page_changed = move |change: crate::event_capture::PageChange| {
+                    if !change_gate.active() {
+                        return;
+                    }
                     note_page_change(change);
                     if change.notify {
                         let _ = changes.send(AccessibilityEvent::PageChanged);
                     }
                 };
+                let event_gate = Arc::clone(&native_gate);
                 let sink = move |event: TraceEvent| {
-                    deliver(&event, &mut converter, &mut page, &sender, &pages)
+                    if event_gate.active() {
+                        deliver(
+                            &event,
+                            &mut converter,
+                            &mut page,
+                            &sender,
+                            &pages,
+                            &event_gate,
+                        )
+                    }
                 };
-                let count = run_live(Box::new(sink), Box::new(page_changed), &stop);
+                let count = run_live(
+                    Box::new(sink),
+                    Box::new(page_changed),
+                    native_gate,
+                    native_ready,
+                );
                 tracing::debug!(count, "WinEvent listener stopped");
-            })
-            .map_err(|e| RuntimeError::EventSource(e.to_string()))?;
+            });
+        let thread = match thread {
+            Ok(thread) => thread,
+            Err(e) => return self.stop_on_error(RuntimeError::EventSource(e.to_string())),
+        };
         self.thread = Some(thread);
+        if let Err(reason) = ready.await_ready(START_WAIT) {
+            return self.stop_on_error(RuntimeError::EventSource(reason.into()));
+        }
         Ok(())
     }
 
     fn stop(&mut self) -> Result<(), RuntimeError> {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(thread) = self.thread.take() {
-            crate::join_within(thread, std::time::Duration::from_secs(2));
+        if self.owner.is_none() {
+            return Ok(());
         }
-        // The worker ends with its last sender.
+        if let Some(gate) = &self.gate {
+            gate.stop();
+        }
         if let Ok(mut requests) = PAGE_REQUESTS.lock() {
-            *requests = None;
+            requests.take();
+        }
+        if let Some(pages) = self.page_sender.take() {
+            let _ = pages.send(PageRequest::Stop);
+        }
+
+        // Do not detach a still-live worker and mint another owner. The
+        // object and both worker threads each hold the claim until retirement.
+        let deadline = std::time::Instant::now() + STOP_WAIT;
+        while self
+            .thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
+            || self
+                .page_thread
+                .as_ref()
+                .is_some_and(|thread| !thread.is_finished())
+        {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(RuntimeError::EventSource(
+                    "native event owner teardown incomplete".into(),
+                ));
+            }
+            std::thread::sleep(remaining.min(std::time::Duration::from_millis(10)));
+        }
+        let event_joined = self
+            .thread
+            .take()
+            .is_none_or(|thread| thread.join().is_ok());
+        let page_joined = self
+            .page_thread
+            .take()
+            .is_none_or(|thread| thread.join().is_ok());
+        if let Ok(mut parts) = CHANGED_PARTS.lock() {
+            *parts = ChangedParts::default();
+        }
+        let registration_retired = self.gate.as_ref().is_none_or(|gate| !gate.faulted());
+        self.gate.take();
+        self.owner.take();
+        if !registration_retired {
+            return Err(RuntimeError::EventSource(
+                "native event unregistration failed; restart required".into(),
+            ));
+        }
+        if !(event_joined && page_joined) {
+            return Err(RuntimeError::EventSource(
+                "native event owner panicked".into(),
+            ));
         }
         Ok(())
     }
 
     fn is_active(&self) -> bool {
-        self.thread.is_some()
+        self.gate.as_ref().is_some_and(|gate| gate.active())
+            && self
+                .thread
+                .as_ref()
+                .is_some_and(|thread| !thread.is_finished())
+            && self
+                .page_thread
+                .as_ref()
+                .is_some_and(|thread| !thread.is_finished())
+    }
+}
+
+impl Drop for WindowsAccessibilityEventListener {
+    fn drop(&mut self) {
+        let _ = self.stop();
     }
 }
 
@@ -249,17 +407,24 @@ fn deliver(
     page: &mut Option<String>,
     sender: &EventSink,
     pages: &std::sync::mpsc::Sender<PageRequest>,
+    gate: &Gate,
 ) {
+    if !gate.active() {
+        return;
+    }
     let events = converter.convert(event);
     if events.is_empty() && okur_windows_model::event_trace::is_focus(event) {
         tracing::debug!(class = ?event.window_class, "focus event without a usable focus chain");
     }
     for converted in events {
+        if !gate.active() {
+            break;
+        }
         // The page after a live region change is captured off this thread.
         if matches!(converted, AccessibilityEvent::LiveRegion(_)) {
             let _ = pages.send(PageRequest::Refresh(ForegroundWindow::now()));
         }
-        deliver_one(event, converted, page, sender, pages);
+        deliver_one(event, converted, page, sender, pages, gate);
     }
 }
 
@@ -318,19 +483,56 @@ impl PageRequest {
             PageRequest::Refine(_) => 1,
             PageRequest::Changes(_) => 2,
             PageRequest::Focus(_) | PageRequest::Load(_) => 3,
+            PageRequest::Stop => 4,
         }
     }
 }
 
+type PageWorker = (
+    PageSender,
+    std::thread::JoinHandle<()>,
+    std::sync::mpsc::Receiver<Result<(), &'static str>>,
+);
+
 fn start_page_worker(
     sender: EventSink,
-) -> Result<std::sync::mpsc::Sender<PageRequest>, RuntimeError> {
+    gate: Arc<Gate>,
+    owner: Arc<Owner>,
+) -> Result<PageWorker, RuntimeError> {
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
     let (tx, rx) = std::sync::mpsc::channel::<PageRequest>();
-    std::thread::Builder::new()
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
+    let thread = std::thread::Builder::new()
         .name("okur-page-refresh".to_owned())
         .spawn(move || {
-            crate::com::init_mta();
-            while let Ok(mut request) = rx.recv() {
+            let _owner = owner;
+            let _retire = StopOnDrop(Arc::clone(&gate));
+            // SAFETY: fresh owner thread, no reserved pointer.
+            if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
+                let _ = ready_tx.send(Err("page-worker-com-initialization"));
+                return;
+            }
+            struct Apartment;
+            impl Drop for Apartment {
+                fn drop(&mut self) {
+                    // SAFETY: balance successful initialization on this thread.
+                    unsafe { CoUninitialize() };
+                }
+            }
+            let _apartment = Apartment;
+            if ready_tx.send(Ok(())).is_err() {
+                return;
+            }
+            while !gate.stopped() {
+                let Ok(mut request) = rx.recv() else {
+                    break;
+                };
+                if gate.stopped() || request == PageRequest::Stop {
+                    break;
+                }
+                if !gate.active() {
+                    continue;
+                }
                 if matches!(request, PageRequest::Refresh(_)) {
                     match settle(&rx, REFRESH_QUIET, REFRESH_MAX_DELAY) {
                         Ok(Some(other)) => request = other,
@@ -338,27 +540,35 @@ fn start_page_worker(
                         Err(()) => break,
                     }
                 }
+                if gate.stopped() || request == PageRequest::Stop {
+                    break;
+                }
                 if let PageRequest::Load(window) = request {
                     let started = std::time::Instant::now();
-                    while page_loading(window) && started.elapsed() < LOAD_MAX {
+                    while gate.active() && page_loading(window) && started.elapsed() < LOAD_MAX {
                         std::thread::sleep(std::time::Duration::from_millis(100));
                     }
                     tracing::debug!(
                         ms = started.elapsed().as_millis(),
                         "page waited for while it loaded"
                     );
-                    // Read as a focus's: quickly first, then in full.
                     request = PageRequest::Focus(window);
                 }
-                let (PageRequest::Refresh(window)
-                | PageRequest::Refine(window)
-                | PageRequest::Focus(window)
-                | PageRequest::Changes(window)
-                | PageRequest::Load(window)) = request;
+                if !gate.active() {
+                    break;
+                }
+                let window = match request {
+                    PageRequest::Refresh(window)
+                    | PageRequest::Refine(window)
+                    | PageRequest::Focus(window)
+                    | PageRequest::Changes(window)
+                    | PageRequest::Load(window) => window,
+                    PageRequest::Stop => break,
+                };
                 // Each request in a panic guard: a dead page worker would leave pages unread
                 // for the session (performance review 2026-10-24, 5).
                 let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if ForegroundWindow::now() != window {
+                    if !gate.active() || ForegroundWindow::now() != window {
                         tracing::debug!(
                             ?request,
                             "page request skipped: its window left the front"
@@ -375,10 +585,14 @@ fn start_page_worker(
                         PageRequest::Refresh(_) | PageRequest::Changes(_) | PageRequest::Focus(_)
                     ) {
                         if let Some(objects) = changed {
-                            if read_changed_parts(window, &objects, &sender) {
+                            if gate.active() && read_changed_parts(window, &objects, &sender, &gate)
+                            {
                                 return;
                             }
                         }
+                    }
+                    if !gate.active() {
+                        return;
                     }
                     let started = std::time::Instant::now();
                     if matches!(request, PageRequest::Focus(_)) {
@@ -389,13 +603,18 @@ fn start_page_worker(
                                 let title = root.name.clone().unwrap_or_default();
                                 let ms = started.elapsed().as_millis();
                                 tracing::debug!(ms, "page read again for the focus");
-                                let _ =
-                                    sender.send(AccessibilityEvent::DocumentLoaded { title, root });
+                                if gate.active() {
+                                    let _ = sender
+                                        .send(AccessibilityEvent::DocumentLoaded { title, root });
+                                }
                             }
                             Err(e) => {
                                 tracing::debug!("quick page capture for the focus failed: {e}")
                             }
                         }
+                    }
+                    if !gate.active() {
+                        return;
                     }
                     match crate::actions::capture_foreground_page() {
                         Ok(root) => {
@@ -410,8 +629,12 @@ fn start_page_worker(
                                 | PageRequest::Load(_) => {
                                     tracing::debug!(ms, "page refined")
                                 }
+                                PageRequest::Stop => return,
                             }
-                            let _ = sender.send(AccessibilityEvent::DocumentLoaded { title, root });
+                            if gate.active() {
+                                let _ =
+                                    sender.send(AccessibilityEvent::DocumentLoaded { title, root });
+                            }
                         }
                         Err(e) => tracing::warn!("page refresh failed: {e}"),
                     }
@@ -422,7 +645,7 @@ fn start_page_worker(
             }
         })
         .map_err(|e| RuntimeError::EventSource(e.to_string()))?;
-    Ok(tx)
+    Ok((tx, thread, ready_rx))
 }
 
 fn deliver_one(
@@ -431,7 +654,11 @@ fn deliver_one(
     page: &mut Option<String>,
     sender: &EventSink,
     pages: &std::sync::mpsc::Sender<PageRequest>,
+    gate: &Gate,
 ) {
+    if !gate.active() {
+        return;
+    }
     match &converted {
         AccessibilityEvent::Focus(focus) => {
             tracing::debug!(
@@ -441,7 +668,7 @@ fn deliver_one(
                 "focus event"
             );
             if focus.in_document {
-                load_page_if_new(event, page, sender, pages);
+                load_page_if_new(event, page, sender, pages, gate);
             }
         }
         // The mouse moves many times a second: its moves stay out of the debug log.
@@ -455,7 +682,9 @@ fn deliver_one(
         ),
         other => tracing::debug!(kind = okur_runtime::logging::event_kind(other), "event"),
     }
-    let _ = sender.send(converted);
+    if gate.active() {
+        let _ = sender.send(converted);
+    }
 }
 
 /// Loads a page new to the buffer. Events wait while it is captured, so it is read quickly
@@ -467,7 +696,11 @@ fn load_page_if_new(
     page: &mut Option<String>,
     sender: &EventSink,
     pages: &std::sync::mpsc::Sender<PageRequest>,
+    gate: &Gate,
 ) {
+    if !gate.active() {
+        return;
+    }
     let document = event
         .focus_chain
         .iter()
@@ -488,6 +721,9 @@ fn load_page_if_new(
     // 2026-11-02); the page worker reads it once it has.
     let window = ForegroundWindow::now();
     let loading = page_loading(window);
+    if !gate.active() {
+        return;
+    }
     tracing::debug!(loading, "new page focused");
     if loading {
         tracing::debug!("page still loading: the page worker reads it once loaded");
@@ -499,8 +735,10 @@ fn load_page_if_new(
         Ok(root) => {
             let ms = started.elapsed().as_millis();
             tracing::debug!(ms, "page loaded");
-            let _ = sender.send(AccessibilityEvent::DocumentLoaded { title, root });
-            let _ = pages.send(PageRequest::Refine(ForegroundWindow::now()));
+            if gate.active() {
+                let _ = sender.send(AccessibilityEvent::DocumentLoaded { title, root });
+                let _ = pages.send(PageRequest::Refine(ForegroundWindow::now()));
+            }
         }
         // The page in full through IA2 takes seconds on a big page (3 s on GitHub's): the page
         // worker reads it, and this thread goes on with the focus and the events behind it,
@@ -508,7 +746,9 @@ fn load_page_if_new(
         // after its focus, as a refresh does.
         Err(e) => {
             tracing::debug!("quick page capture failed ({e}); the page worker reads it");
-            let _ = pages.send(PageRequest::Refine(ForegroundWindow::now()));
+            if gate.active() {
+                let _ = pages.send(PageRequest::Refine(ForegroundWindow::now()));
+            }
         }
     }
 }
