@@ -5,8 +5,8 @@
 //! tag=a | text-align=left | MSAA Role=1E" [obs, 1210/s2]. The live driver reads the objects,
 //! parity replay takes them from a page's IA2 snapshot.
 
+use crate::ia2_data::Ia2Node;
 use okur_core::event::ElementDetails;
-use xa11y_windows::ia2::Ia2Node;
 
 /// MSAA's link and document roles, whose value is their address.
 const ROLE_SYSTEM_LINK: i32 = 0x1e;

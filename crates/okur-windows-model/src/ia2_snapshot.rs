@@ -9,7 +9,7 @@ use okur_model::snapshot::SnapshotProvenance;
 use okur_model::web::{web_to_aom, WebMark, WebNode, WebRole, WebStates};
 use serde::{Deserialize, Serialize};
 
-pub use xa11y_windows::ia2::Ia2Node;
+pub use crate::ia2_data::Ia2Node;
 
 /// A captured IA2 document tree plus its provenance.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76,13 +76,13 @@ pub mod ia2_state {
 /// An IA2 object as the web node okur-model converts (okur_model::web): its MSAA role as the
 /// main role, its IA2 role as the finer one, and its MSAA and IA2 state bits, each by name.
 pub fn ia2_to_web(node: &Ia2Node) -> WebNode {
-    use xa11y_windows::ia2::msaa_states::{
+    use crate::ia2_data::msaa_states::{
         STATE_SYSTEM_CHECKED, STATE_SYSTEM_COLLAPSED, STATE_SYSTEM_EXPANDED,
         STATE_SYSTEM_FOCUSABLE, STATE_SYSTEM_FOCUSED, STATE_SYSTEM_INVISIBLE, STATE_SYSTEM_MIXED,
         STATE_SYSTEM_PRESSED, STATE_SYSTEM_PROTECTED, STATE_SYSTEM_READONLY, STATE_SYSTEM_SELECTED,
         STATE_SYSTEM_TRAVERSED, STATE_SYSTEM_UNAVAILABLE,
     };
-    use xa11y_windows::ia2::roles::{
+    use crate::ia2_data::roles::{
         IA2_ROLE_BLOCK_QUOTE, IA2_ROLE_CONTENT_DELETION, IA2_ROLE_CONTENT_INSERTION,
         IA2_ROLE_HEADING, IA2_ROLE_MARK, IA2_ROLE_SECTION, IA2_ROLE_TOGGLE_BUTTON,
     };
@@ -185,9 +185,9 @@ pub fn ia2_to_aom(root: &Ia2Node) -> okur_core::AomNode {
 #[cfg(test)]
 mod tests {
     use super::{ia2_to_aom, msaa_role, Ia2Node};
+    use crate::ia2_data::msaa_states::{STATE_SYSTEM_FOCUSABLE, STATE_SYSTEM_PRESSED};
+    use crate::ia2_data::roles::{IA2_ROLE_SECTION, IA2_ROLE_TOGGLE_BUTTON};
     use okur_core::Role;
-    use xa11y_windows::ia2::msaa_states::{STATE_SYSTEM_FOCUSABLE, STATE_SYSTEM_PRESSED};
-    use xa11y_windows::ia2::roles::{IA2_ROLE_SECTION, IA2_ROLE_TOGGLE_BUTTON};
 
     fn node(msaa: i32, ia2: i32, name: &str, attributes: &[(&str, &str)]) -> Ia2Node {
         Ia2Node {

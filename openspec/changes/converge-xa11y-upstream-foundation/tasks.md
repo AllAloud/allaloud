@@ -18,3 +18,6 @@
 - [ ] 5.2 Verify one source identity/version for all five xa11y crates, remove obsolete vendored runtime path only after successful qualification, retain licensing/history; add non-merging dependency update check and patch retirement plan if applicable.
 - [ ] 5.3 Run cargo fmt --all --check; cargo clippy --workspace --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice; cargo test --workspace; applicable existing platform gates, parity and invariants scripts; openspec validate --all --strict. Document exact OS/SHA/artifacts, no test-result substitution.
 - [ ] 5.4 Independent reviewer confirms both usable native slices and safety, provenance, dependency and performance dispositions; update canonical handoff and cross-reference historical open tasks. Do not release/tag or archive incomplete changes.
+
+## In-progress checkpoint (2026-12-27)
+See [registry foundation checkpoint](../../../docs/allaloud/xa11y-foundation-checkpoint-20261227.md) for the first implementation receipts. Registry graph and portable replay passed; native API adapters, candidate admission and real hardware remain open. No full task is marked complete prematurely.

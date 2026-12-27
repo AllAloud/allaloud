@@ -500,8 +500,9 @@ pub fn run(corpus_dir: &Path, options: ReplayOptions<'_>) -> ReplayReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use okur_linux_model::trace_kind::TraceEventKind as EventKind;
     use serde_json::json;
-    use xa11y_core::{ElementData, EventKind, Role};
+    use xa11y_core::{ElementData, Role};
 
     fn focus(at_ms: u64, role: Role, name: &str) -> AtspiRecord {
         let mut element = ElementData::for_role(role);

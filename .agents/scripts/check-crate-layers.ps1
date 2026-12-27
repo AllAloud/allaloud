@@ -8,8 +8,7 @@
 #   okur-lab.
 # - R4: a portable crate (neutral, or marked "portable") depends (normal or build) on no
 #   platform, program or lab crate but a portable one, so that the portable CI job can build
-#   and test it on macOS and Linux (a vendored crate builds there: okur-windows-model takes
-#   xa11y-windows's IA2 data types).
+#   and test it on macOS and Linux (the recorded IA2 model has no native provider dependency).
 # - R9: a platform's model (okur-windows-model, okur-linux-model, a macOS one) takes no other
 #   platform's model, driver or accessibility backend: what they share is okur-model's
 #   (docs/plans/2026-11-08-structure-for-three-platforms.md, step 2c).
@@ -59,7 +58,7 @@ foreach ($package in $meta.packages) {
         continue
     }
     $rule = $crates[$name]
-    $internal = @($package.dependencies | Where-Object { $_.path -and $_.name -ne $name })
+    $internal = @($package.dependencies | Where-Object { ($_.path -or $_.name -match '^xa11y(-core|-windows|-macos|-linux)?$') -and $_.name -ne $name })
     $edges[$name] = @($internal | Where-Object { $_.kind -ne 'dev' } | ForEach-Object { $_.name } | Sort-Object -Unique)
     foreach ($dep in ($internal | ForEach-Object { $_.name } | Sort-Object -Unique)) {
         if ($rule.allow -contains $dep) { continue }

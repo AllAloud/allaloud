@@ -10,7 +10,7 @@
 
 use std::collections::VecDeque;
 
-use xa11y_core::EventKind;
+use crate::trace_kind::TraceEventKind as EventKind;
 
 use crate::convert::{AtspiRecord, PageRead};
 

@@ -12,6 +12,7 @@ license.workspace = true
 [dependencies]
 okur-core = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 xa11y-core = { workspace = true }
 # A page read over AT-SPI is given as okur-model's web nodes to the conversion Windows parity
 # checks (page.rs); no other platform's model.

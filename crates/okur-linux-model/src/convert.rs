@@ -6,10 +6,11 @@
 //! [`Converter::wants_reread`]), reads it, and hands it the record ([`Converter::convert_read`]).
 //! A replay converts each record as [`EventModel::convert`]: the twin passed over, then the read.
 
+use crate::trace_kind::TraceEventKind as EventKind;
 use okur_core::event::{AccessibilityEvent, ChangeKind, FocusEvent, TextContext};
 use okur_model::event_model::EventModel;
 use serde::{Deserialize, Serialize};
-use xa11y_core::{ElementData, EventKind, Role};
+use xa11y_core::{ElementData, Role};
 
 use crate::focus::{
     focus_event, in_active_window, is_menu_item_role, menu_in, menu_item_focus, native_focus,
@@ -84,6 +85,7 @@ pub struct AtspiRecord {
     /// The application, by its AT-SPI name.
     pub app: String,
     /// The event's object, as the event's snapshot has it.
+    #[serde(default, deserialize_with = "deserialize_trace_target")]
     pub target: Option<ElementData>,
     /// The page's document the target is in, by its key, where it is in one.
     pub document: Option<String>,
@@ -110,6 +112,31 @@ pub struct AtspiRecord {
     /// 2026-11-09, finding 6). None in a record not yet given, and in the traces before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered_ms: Option<u64>,
+}
+
+/// Convert the one old role spelling at the replay boundary, leaving captured
+/// evidence untouched and preserving the exact navigation subtype.
+fn deserialize_trace_target<'de, D>(deserializer: D) -> Result<Option<ElementData>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let mut target = Option::<serde_json::Value>::deserialize(deserializer)?;
+    if let Some(obj) = target.as_mut().and_then(serde_json::Value::as_object_mut) {
+        if obj.get("role").and_then(serde_json::Value::as_str) == Some("Navigation") {
+            obj.insert(
+                "role".to_owned(),
+                serde_json::Value::String("Landmark".to_owned()),
+            );
+            obj.insert(
+                "landmark_type".to_owned(),
+                serde_json::Value::String("navigation".to_owned()),
+            );
+        }
+    }
+    target
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(serde::de::Error::custom)
 }
 
 impl AtspiRecord {

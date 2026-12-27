@@ -15,4 +15,3 @@ okur-model = { workspace = true }
 okur-core = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-xa11y-windows = { workspace = true }

@@ -8,6 +8,13 @@ This product includes software derived from xa11y 0.15.2
 MIT License. The vendored crates in crates/xa11y keep that license; its text is in
 crates/xa11y/LICENSE.
 
+The upstream-first integration checkpoint uses the official MIT-licensed xa11y
+0.17.1 crate family. The MIT notice is retained at crates/xa11y/LICENSE.
+The IAccessible2 IDL notice packaged by xa11y-windows 0.17.1 is reproduced at
+docs/allaloud/licenses/xa11y-0.17.1-IA2-LICENSE.txt.
+The former vendored source is retained for migration review only; it is not a
+workspace member or a runtime dependency of the registry checkpoint.
+
 This product includes color names from X.Org's rgb.txt
 (https://gitlab.freedesktop.org/xorg/app/rgb), Copyright 1985, 1989, 1998 The Open Group and
 Copyright (c) 1994, 2008, Oracle and/or its affiliates. They are in

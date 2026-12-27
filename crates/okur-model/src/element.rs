@@ -40,8 +40,8 @@ pub fn role(role: ElementRole, heading_level: Option<u32>) -> Role {
             level: heading_level.unwrap_or(0),
         },
         ElementRole::Separator => Role::Separator,
-        ElementRole::Navigation => Role::Landmark {
-            landmark_type: "navigation".to_owned(),
+        ElementRole::Landmark => Role::Landmark {
+            landmark_type: "unknown".to_owned(),
         },
         ElementRole::Group | ElementRole::SplitGroup | ElementRole::Menu => Role::Group,
         _ => Role::Generic,
@@ -74,7 +74,18 @@ pub fn states(element: &ElementData) -> NodeStates {
 /// The focus event for the element that took the keyboard focus: its role, name, value and
 /// states.
 pub fn focus_event(element: &ElementData) -> FocusEvent {
-    let mut event = FocusEvent::new(role(element.role, None));
+    let mapped = if element.role == ElementRole::Landmark {
+        Role::Landmark {
+            landmark_type: element
+                .landmark_type
+                .map(|kind| kind.to_snake_case())
+                .unwrap_or("unknown")
+                .to_owned(),
+        }
+    } else {
+        role(element.role, None)
+    };
+    let mut event = FocusEvent::new(mapped);
     event.name = element.name.clone().filter(|n| !n.is_empty());
     // A container's value is its text with U+FFFC where each child sits (a page's document):
     // not a value to say (the Linux lab's first page read said them after the page's name).
@@ -100,6 +111,32 @@ mod tests {
             Role::Heading { level: 2 }
         );
         assert_eq!(role(ElementRole::Unknown, None), Role::Generic);
+    }
+
+    #[test]
+    fn landmarks_preserve_provider_kind_without_guessing() {
+        let mut landmark = ElementData::for_role(ElementRole::Landmark);
+        landmark.landmark_type = Some(xa11y_core::semantics::Landmark::Navigation);
+        assert_eq!(
+            focus_event(&landmark).role,
+            Role::Landmark {
+                landmark_type: "navigation".to_owned()
+            }
+        );
+        landmark.landmark_type = Some(xa11y_core::semantics::Landmark::Main);
+        assert_eq!(
+            focus_event(&landmark).role,
+            Role::Landmark {
+                landmark_type: "main".to_owned()
+            }
+        );
+        landmark.landmark_type = None;
+        assert_eq!(
+            focus_event(&landmark).role,
+            Role::Landmark {
+                landmark_type: "unknown".to_owned()
+            }
+        );
     }
 
     #[test]

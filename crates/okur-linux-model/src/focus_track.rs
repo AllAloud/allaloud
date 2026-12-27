@@ -15,9 +15,10 @@
 //!   value changing when only that changed (GTK's drop-down's item [obs, 304/s9]); a change in
 //!   another application (a clock's label, a browser's tab title) is not the focus's.
 
+use crate::trace_kind::TraceEventKind as EventKind;
 use okur_core::aom::Role;
 use okur_core::event::FocusEvent;
-use xa11y_core::{EventKind, StateFlag};
+use xa11y_core::StateFlag;
 
 /// Whether okur-linux's event loop takes events of `kind`: the focus, a control's checked,
 /// selected or expanded state, a name, a page loaded, a window activated or left. The others are

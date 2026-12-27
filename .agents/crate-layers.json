@@ -8,7 +8,7 @@
     "that removes it; a known edge that is gone must be taken out of the list.",
     "Kinds: neutral (no platform API, no cfg on the platform: tested on every OS), platform (one",
     "OS's driver), program (what users run), lab (the verification harness, never in a",
-    "program's dependencies), vendored (crates/xa11y, VENDORED.md's rules).",
+    "program's dependencies), registry xa11y packages are external dependencies governed by ADR 001.",
     "A crate marked \"portable\" (a lab crate whose dependencies are all neutral) is tested on",
     "macOS and Linux beside the neutral crates: check-crate-layers.ps1 -Portable lists them for",
     "the portable CI job, and its R4 keeps their dependencies portable."
@@ -29,7 +29,7 @@
     "okur-model": { "kind": "neutral", "allow": ["okur-core", "xa11y-core"] },
     "okur-windows-model": {
       "kind": "neutral",
-      "allow": ["okur-core", "okur-model", "xa11y-windows"]
+      "allow": ["okur-core", "okur-model"]
     },
     "okur-windows": {
       "kind": "platform",
@@ -90,15 +90,7 @@
         "xa11y-windows"
       ]
     },
-    "okur-speech-recorder": { "kind": "lab", "allow": [] },
-    "xa11y": {
-      "kind": "vendored",
-      "allow": ["xa11y-core", "xa11y-windows", "xa11y-macos", "xa11y-linux"]
-    },
-    "xa11y-core": { "kind": "neutral", "allow": [] },
-    "xa11y-windows": { "kind": "vendored", "allow": ["xa11y-core"] },
-    "xa11y-macos": { "kind": "vendored", "allow": ["xa11y-core"] },
-    "xa11y-linux": { "kind": "vendored", "allow": ["xa11y-core"] }
+    "okur-speech-recorder": { "kind": "lab", "allow": [] }
   },
   "known_edges": []
 }
