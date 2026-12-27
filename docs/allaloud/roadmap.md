@@ -8,7 +8,7 @@ An efficient, open, offline-first Rust screen reader, initially for Windows x64/
 
 ## One active implementation sequence
 
-One implementer owns a single integration line at a time; the second agent, if available, is an independent reviewer. Do not resurrect dozens of parallel phase branches, duplicate qualification infrastructure, or mechanically merge divergent candidates. Use small reviewed checkpoints and the current handoff. Progress may pause for a specific authorized physical test, but complete reversible work without waiting.
+One implementer owns `integration/xa11y-upstream`, the sole active development branch alongside `main`; the second agent, if available, is an independent reviewer. Do not resurrect dozens of parallel phase branches, duplicate qualification infrastructure, or mechanically merge divergent candidates. Use small reviewed checkpoints and the current handoff. Progress may pause for a specific authorized physical test, but complete reversible work without waiting.
 
 | Sequence | Active change | Exit gate |
 |---|---|---|

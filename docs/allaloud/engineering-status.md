@@ -23,11 +23,24 @@ This snapshot describes exact evidence, not release qualification. No runtime so
 - macOS: native adapter source includes AX lifecycle/actions, keyboard policy/tap, event refetch, speech providers and callback work; platform-only source/lock review is not native qualification. Must build on Apple Silicon; demonstrate actual permissions, secure-input refusal, event and keyboard restoration, real speech/acoustics, app tasks and incumbent coexistence. No additional screen-recording permission by default.
 - Shared: retained inherited functionality plus progress on typed safety and bounded work does not establish daily usability. [Common preview acceptance ledger](https://github.com/AllAloud/allaloud/blob/dbfad15a1d676dddba7c00a5998261127709cc3e/docs/allaloud/architecture/developer-preview-acceptance.csv) lists partial/HOLD Windows and blocked native Mac/Linux rows. No supported release.
 
-## Branch hygiene and source admission
+## Consolidated branch structure and source admission
 
-Keep main, coordinated runtime, latest supervised Windows candidate, latest remote and local Mac migration, reviewed common increments 11–14 and multilingual proposal until admitted replacement and evidence preservation are independently verified. Keep older pilot and baseline commit identities and any referenced artifact manifests. The approximately 153 remote branches include historical OpenSpec variants, Windows review waves (including native-*, preview-*, alpha-*), common preview iterations 1–10, app fixture, experiment and evidence branches; do not merge or run these wholesale. Classify remaining refs as historical reference pending reachability review, not automatically disposable.
+As of 2026-12-27, only `main` and `integration/xa11y-upstream` are active remote branches. [archive/branches-20261227](https://github.com/AllAloud/allaloud/tree/archive/branches-20261227) is a **non-release archive pointer tag**, not a source merge: its manifest records all 153 prior public branch heads (151 unique tips). Each old SHA was independently verified reachable from the tag and a separately restored private git bundle. Recover individual refs from `branch-heads.tsv` or inspect the immutable commits above; never merge the archive pointer tree. Main's recent branding and governance are preserved. The integration branch begins from the new documentation baseline and intentionally contains no unreviewed native merge.
 
-Before retiring any branch or worktree, inventory all remote and local refs, exact commit/tree, ancestry, unpushed/dirty changes and required receipts. Confirm unique commits and artifacts are durably reachable in the correct repository or authorized private archive, clean-room admission and privacy, no open work/dependencies, and owner approval for deletion. No local-only branch, dirty worktree or restricted material may be discarded or uploaded as cleanup. No branch deletion or archive in this consolidation. The next implementer produces a file/commit-level admission ledger (reuse, reimplement, defer, or reject with reason), keeping provenance and independent tests. Do not mechanically merge diverged branches or base solely on a green historical CI badge.
+The coordinated runtime, reviewed Windows candidate and Mac source, common increments 11–14, multilingual proposal, older pilot and fixture receipts are still important as source/evidence references, not active competing implementation branches. The one integration implementer produces a file/commit-level admission ledger (reuse, reimplement, defer, reject with reason), preserving provenance and independent tests. The previous private local-only refs and uncommitted/untracked worktree evidence have been separately backed up with exact identities and working-file checks; they must not be pushed as part of cleanup. Consult the authorized private archive on aiserver where required. Maintain the same privacy boundary in any future restoration. Do not mechanically merge diverged branches or infer native readiness from green historical CI.
+
+### Issue disposition
+
+| Issue | Treatment |
+|---|---|
+| [#1](https://github.com/AllAloud/allaloud/issues/1) | Closed as superseded by #3; the underlying problem is not claimed fixed. |
+| [#2](https://github.com/AllAloud/allaloud/issues/2) | Open: genuine equal-text UIA notification defect; foundation and Windows beta tests. |
+| [#3](https://github.com/AllAloud/allaloud/issues/3) | Open: bounded native document publication; foundation and native application acceptance. |
+| [#4](https://github.com/AllAloud/allaloud/issues/4) | Open: unresolved native text/focus checkpoint, to be verified during convergence. |
+| [#5](https://github.com/AllAloud/allaloud/issues/5) | Open: actual Edge/Firefox native regressions; qualify in Windows phase. |
+| [#6](https://github.com/AllAloud/allaloud/issues/6) | Closed as historical agent coordination superseded by canonical roadmap; technical gates retained. |
+
+No open pull requests at consolidation. The roadmap and active phase OpenSpecs, not historical issue-comment chains, govern the new work. Genuine issues remain open until exact native reproduction and regression evidence support closure.
 
 ## Historical documents
 
