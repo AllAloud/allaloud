@@ -1029,6 +1029,10 @@ pub struct FocusEvent {
     /// 1138/s2].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub password: bool,
+    /// Live native provider could not admit content safely. Distinct from
+    /// an explicitly reported password (do not announce a false role).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub content_denied: bool,
     /// The window's menu bar items ("File", "Edit", ...) and its status bar's parts ("Ln 1,
     /// Col 1", "100%", ...): JAWS's view of the window shows them above and below its text
     /// [obs, 314/s10, s11].
@@ -1257,6 +1261,7 @@ impl FocusEvent {
             in_file_view: false,
             spin_box: false,
             password: false,
+            content_denied: false,
             outer_dialogs: Vec::new(),
             outer_windows: Vec::new(),
             menu_bar: Vec::new(),

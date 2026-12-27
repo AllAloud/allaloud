@@ -403,6 +403,7 @@ mod tests {
     #[test]
     fn a_lists_rows_drawn_are_left_out() {
         let item = |role: i32, states: u32| crate::event_trace::TraceObject {
+            content_denied: false,
             role: Some(role),
             name: Some("Some Program 36.1 MB".to_owned()),
             value: None,

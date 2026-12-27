@@ -107,6 +107,8 @@ pub struct TraceObject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
     pub states: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub content_denied: bool,
     /// MSAA's keyboard shortcut (`accKeyboardShortcut`): a Win32 dialog's controls give their
     /// access key here only ("Alt+r" in Notepad's Font dialog) [obs, 541/s8].
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -116,6 +116,8 @@ pub struct UiaNode {
     pub is_enabled: bool,
     pub is_offscreen: bool,
     pub is_password: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub content_denied: bool,
     pub is_required_for_form: bool,
     pub is_keyboard_focusable: bool,
     pub has_keyboard_focus: bool,

@@ -191,6 +191,14 @@ impl ScreenReaderEngine {
     }
 
     pub fn handle_focus_event(&mut self, focus: &FocusEvent) -> Option<String> {
+        self.update_input_protection(focus);
+        let redacted = self.protected_input.then(|| {
+            let mut focus = focus.clone();
+            focus.text = None;
+            focus.value = None;
+            focus
+        });
+        let focus = redacted.as_ref().unwrap_or(focus);
         // In one of Okur's own dialogs, what it knows of the control it draws.
         let detailed = match self
             .settings_tree

@@ -116,3 +116,34 @@ by the deadline. Unknown sensitive controls and unadmitted non-label Win32
 fallbacks may lose legacy functionality: do not silently loosen admission to
 recover it, and do not declare feature parity until real tests show it.
 No device was activated or private content inspected for this work.
+
+## Shared protected-input and legacy MSAA follow-up
+
+Native text admission alone was insufficient: a protected field could still
+have its ordinary key events interpreted as typing echo in the shared engine.
+A live `content_denied` flag now distinguishes denied/unknown content from
+an actual password role in UIA snapshots, MSAA events, and focus events;
+the optional field is omitted when false, preserving historical trace data.
+Legacy MSAA reads state before `get_accValue` and rejects missing, malformed,
+protected or native-style-denied state. NetUI ancestor value/description
+queries follow the same admission. No raw values are inferred from denied
+inputs. The engine sanitizes denied/protected focus events, clears retained
+field text, pending edit and held-key replay state, suppresses character/word
+echo and text feedback, and passes ordinary keys through instead of queuing
+or interpreting them while this focus is active. Synthetic regressions verify
+protected and unknown-denied typing, stale text and recovery, and the mapping
+of denied input to a label without its value. Recorded corpora and their
+expected outputs have not been rewritten.
+
+This is an engine-side fail-safe, not proof that Windows native input hooks
+can never observe raw keys during a delayed focus transition. Actual scoped
+native admission before keystroke collection, causal generation protection,
+native protected-provider fixtures and non-sensitive application behavior
+remain release gates. No malicious provider guarantees or ordinary reader
+activation are inferred.
+
+Exact integrated local check: strict Windows GNU target Clippy of app,
+driver/model/lab, including all target tests, passed; both new portable
+protected-input and denied-focus mapping regressions executed and passed
+(2/2). The structural UIA line count fell to 249 outside the bridge and
+remains 24 inside it, so the monotonic gate is lowered rather than waived.

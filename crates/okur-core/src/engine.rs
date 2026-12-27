@@ -201,6 +201,8 @@ pub struct ScreenReaderEngine {
     page_focus_is_field: bool,
     /// The last native focus outside menus, re-announced when menus close.
     last_native_focus: Option<FocusEvent>,
+    /// Do not retain or speak typed input after a protected/denied focus.
+    protected_input: bool,
     /// The page of the wizard in front, kept while the focus is on its buttons, which are
     /// the sheet's and on no page.
     wizard_page: Option<String>,
@@ -708,6 +710,7 @@ impl ScreenReaderEngine {
             web_application: None,
             page_focus_is_field: false,
             last_native_focus: None,
+            protected_input: false,
             wizard_page: None,
             last_selected: None,
             combo_items: Vec::new(),
@@ -1191,8 +1194,10 @@ impl ScreenReaderEngine {
                 self.cursor_moved_since_load = true;
             }
         }
-        self.refresh_stale_page();
-        self.update_reading_highlight(moved);
+        if !self.protected_input {
+            self.refresh_stale_page();
+            self.update_reading_highlight(moved);
+        }
         action
     }
 
@@ -1201,6 +1206,14 @@ impl ScreenReaderEngine {
             self.alt_held = event.is_down;
         }
         if !event.is_down {
+            return KeyAction::PassThrough;
+        }
+        // Do not queue or interpret ordinary typing while a protected focus
+        // is active, even if one of the reader's own dialogs was requested.
+        if self.protected_input && !self.settings.keyboard.resolve(event).modifiers.insert {
+            self.last_typed = None;
+            self.last_key = None;
+            self.typed_word.clear();
             return KeyAction::PassThrough;
         }
         // A key pressed while one of Okur's dialogs is on its way is the dialog's.
@@ -1247,7 +1260,11 @@ impl ScreenReaderEngine {
                 self.reload_asked = Some(std::time::Instant::now());
             }
         }
-        self.last_typed = event.text;
+        self.last_typed = if self.protected_input {
+            None
+        } else {
+            event.text
+        };
         self.edit_read_in_console = false;
         self.last_key_tabs = event.key == Key::Tab && !event.modifiers.ctrl && !event.modifiers.alt;
         self.last_key_escapes =
@@ -2097,6 +2114,20 @@ impl ScreenReaderEngine {
 
     /// Handles an incoming accessibility event from the OS event listener.
     pub fn handle_accessibility_event(&mut self, event: &AccessibilityEvent) -> Option<String> {
+        let redacted_focus = if let AccessibilityEvent::Focus(focus) = event {
+            self.update_input_protection(focus);
+            if self.protected_input {
+                let mut focus = focus.clone();
+                focus.text = None;
+                focus.value = None;
+                Some(AccessibilityEvent::Focus(focus))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let event = redacted_focus.as_ref().unwrap_or(event);
         self.sync_speech_mode();
         self.dialog_came(event);
         if let AccessibilityEvent::Focus(focus) = event {

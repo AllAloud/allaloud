@@ -226,6 +226,7 @@ pub fn focus_event_from_chain(
     };
 
     let mut event = okur_core::FocusEvent::new(role);
+    event.content_denied = chain.iter().any(|node| node.content_denied);
     // UI Automation gives a dialog box's group boxes and places, or none where there are none.
     event.dialog_box_read = true;
     if event.role == Role::MenuItem {
@@ -237,7 +238,11 @@ pub fn focus_event_from_chain(
             .is_some_and(|parent| parent.control_type == UIA_MENUBAR);
     }
     event.name = aom.name.clone();
-    event.value = aom.value.clone();
+    event.value = if event.content_denied {
+        None
+    } else {
+        aom.value.clone()
+    };
     // An application grid's cell has its text as its value (a WinForms DataGridView's "Item
     // Row 0" is "Pens" [obs, 545/s1]).
     if native && event.role == Role::TableCell {
@@ -552,6 +557,20 @@ pub(super) fn nested_groups(chain: &[UiaNode]) -> (Vec<okur_core::GroupEntry>, b
 /// Without a provider PositionInSet (WinForms and most Win32 controls report none), the
 /// position is counted among the focused element's siblings of the same control type.
 pub fn focus_event_from_trace(event: &TraceEvent) -> Option<okur_core::FocusEvent> {
+    let mut focus = focus_event_from_trace_inner(event)?;
+    focus.content_denied |= event.focus_chain.iter().any(|node| node.content_denied)
+        || event
+            .object
+            .as_ref()
+            .is_some_and(|object| object.content_denied);
+    if focus.password || focus.content_denied {
+        focus.value = None;
+        focus.text = None;
+    }
+    Some(focus)
+}
+
+fn focus_event_from_trace_inner(event: &TraceEvent) -> Option<okur_core::FocusEvent> {
     // A page's menu item (an ARIA menu): Chrome reports the focus on the menu item and on its
     // document, both with the item focused through UIA, which gives its place: on the menu
     // bar or in a menu, its position, and whether it opens a menu (Google Docs' menus; JAWS

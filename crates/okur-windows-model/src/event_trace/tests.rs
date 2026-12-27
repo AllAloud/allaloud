@@ -492,6 +492,7 @@ fn an_editable_combo_boxs_focus_given_to_its_edit_is_the_edits() {
     event.window_class = Some("ComboBox".to_owned());
     event.focus_window_class = Some("Edit".to_owned());
     event.object = Some(TraceObject {
+        content_denied: false,
         role: Some(0x2E),
         name: Some("Open:".to_owned()),
         value: Some("C:".to_owned()),
@@ -518,6 +519,7 @@ fn an_editable_combo_boxs_focus_given_to_its_edit_is_the_edits() {
 fn a_focus_that_moved_on_before_its_read_is_not_said() {
     let mut passed = focus_event(Vec::new());
     passed.object = Some(TraceObject {
+        content_denied: false,
         role: Some(0x21),
         name: Some("Folder View".to_owned()),
         value: None,
@@ -787,6 +789,7 @@ fn a_page_menu_item_keeps_its_place() {
 
     event.window_class = Some("Chrome_RenderWidgetHostHWND".to_owned());
     event.object = Some(TraceObject {
+        content_denied: false,
         role: Some(MSAA_MENUITEM),
         name: Some("Help".to_owned()),
         value: None,
@@ -807,6 +810,7 @@ fn a_page_menu_item_keeps_its_place() {
 fn an_access_key_comes_from_msaa_when_uia_has_none() {
     let mut event = focus_event(Vec::new());
     event.object = Some(TraceObject {
+        content_denied: false,
         role: None,
         name: Some("Pro".to_owned()),
         value: None,
@@ -1051,6 +1055,7 @@ fn dialog_node(control_type: i32, name: &str) -> UiaNode {
 fn a_command_bars_button_is_read_from_msaa() {
     let object = |role: i32, name: &str, states: u32| {
         Some(TraceObject {
+            content_denied: false,
             role: Some(role),
             name: Some(name.to_owned()),
             value: None,
@@ -1096,6 +1101,7 @@ fn a_lower_ribbon_command_names_its_groups() {
     let event = TraceEvent {
         window_class: Some("NetUIHWND".to_owned()),
         object: Some(TraceObject {
+            content_denied: false,
             role: Some(0x3E),
             name: Some("Paste".to_owned()),
             value: Some("Paste (Ctrl+V)".to_owned()),
@@ -1157,6 +1163,7 @@ fn a_word_ribbon_command_has_its_tip_toggle_and_kind() {
         window_class: Some("NetUIHWND".to_owned()),
         id_object: 103_350_513,
         object: Some(TraceObject {
+            content_denied: false,
             role: Some(role),
             name: Some(name.to_owned()),
             value: None,
@@ -1235,6 +1242,7 @@ fn a_ribbon_gallerys_item_is_a_list_item_with_its_place() {
     let event = TraceEvent {
         window_class: Some("NetUIHWND".to_owned()),
         object: Some(TraceObject {
+            content_denied: false,
             role: Some(0x22),
             name: Some("¶ Heading 2".to_owned()),
             value: None,
@@ -1338,6 +1346,7 @@ fn the_ribbon_taking_the_focus_back_is_on_its_menus() {
         window_class: Some("NetUIHWND".to_owned()),
         id_object: OBJID_CLIENT,
         object: Some(TraceObject {
+            content_denied: false,
             role: Some(MSAA_PROPERTYPAGE),
             name: Some("Ribbon".to_owned()),
             value: Some("Ribbon".to_owned()),
@@ -1400,6 +1409,7 @@ fn a_word_ribbon_command_is_one_focus() {
         window_class: Some("NetUIHWND".to_owned()),
         id_object,
         object: name.map(|name| TraceObject {
+            content_denied: false,
             role: Some(0x2B),
             name: Some(name.to_owned()),
             value: None,
@@ -1477,6 +1487,7 @@ fn alt_on_a_ribbon_focuses_its_selected_tab() {
     let event = TraceEvent {
         window_class: Some("NetUIHWND".to_owned()),
         object: Some(TraceObject {
+            content_denied: false,
             role: Some(0x26),
             name: Some("Ribbon".to_owned()),
             value: Some("Ribbon".to_owned()),
@@ -1797,6 +1808,7 @@ fn a_change_of_the_control_focused_inside_a_window_is_passed_on() {
     const BUTTON: i32 = 50000;
     let object = |name: &str| {
         Some(TraceObject {
+            content_denied: false,
             role: None,
             name: Some(name.to_owned()),
             value: None,
@@ -1890,6 +1902,7 @@ fn a_change_read_after_the_focus_moved_on_is_the_focused_controls() {
     let select = node(COMBO_BOX, "Home branch", true);
     let object = |states: u32| {
         Some(TraceObject {
+            content_denied: false,
             role: Some(46),
             name: Some("Home branch".to_owned()),
             value: Some("Northside".to_owned()),
@@ -1955,6 +1968,7 @@ fn a_toolbar_button_focused_through_msaa_is_the_focus() {
         window_class: Some("ToolbarWindow32".to_owned()),
         id_child: 1,
         object: Some(TraceObject {
+            content_denied: false,
             role: Some(0x2B),
             name: Some("Hide Folders".to_owned()),
             value: None,
@@ -2044,6 +2058,7 @@ fn an_edit_combos_list_item_is_a_selection() {
         window_class: Some("ComboLBox".to_owned()),
         id_child: 39,
         object: Some(TraceObject {
+            content_denied: false,
             role: Some(MSAA_LISTITEM),
             name: Some("Constantia".to_owned()),
             value: None,
@@ -2076,6 +2091,7 @@ fn a_selects_value_change_is_a_change_not_text() {
     let select = node(COMBO_BOX, "Home branch", true);
     let object = |value: &str| {
         Some(TraceObject {
+            content_denied: false,
             role: Some(46),
             name: Some("Home branch".to_owned()),
             value: Some(value.to_owned()),
@@ -2140,6 +2156,7 @@ fn another_objects_value_change_is_not_the_fields_text() {
     let document = TraceEvent {
         hwnd: 1,
         object: Some(TraceObject {
+            content_denied: false,
             role: Some(10),
             name: Some("Microsoft Word Document".to_owned()),
             value: None,
@@ -2156,6 +2173,7 @@ fn another_objects_value_change_is_not_the_fields_text() {
         hwnd,
         id_object,
         object: Some(TraceObject {
+            content_denied: false,
             role: Some(42),
             name: Some(name.to_owned()),
             value: Some("Calibri Light".to_owned()),
@@ -2257,6 +2275,7 @@ fn an_office_dialog_field_is_its_label_as_msaa_has_it() {
             window_title: Some("Go To".to_owned()),
             id_child: 5,
             object: Some(TraceObject {
+                content_denied: false,
                 role: Some(MSAA_TEXT),
                 name: Some("Reference:".to_owned()),
                 value: (!text.is_empty()).then(|| text.to_owned()),
@@ -2270,6 +2289,7 @@ fn an_office_dialog_field_is_its_label_as_msaa_has_it() {
         let from_field = TraceEvent {
             window_class: Some("EDTBX".to_owned()),
             object: Some(TraceObject {
+                content_denied: false,
                 role: Some(0x0A),
                 name: Some(text.to_owned()),
                 value: None,
@@ -2382,4 +2402,18 @@ fn a_balloon_tip_is_said_by_its_msaa_name_and_a_plain_tool_tip_is_not() {
         ..TraceObject::default()
     });
     assert_eq!(converter.convert(&shown), Vec::new());
+}
+
+#[test]
+fn denied_accessibility_input_preserves_label_but_not_value() {
+    let mut edit = node(50004, "Synthetic field label", true);
+    edit.content_denied = true;
+    edit.value = Some("synthetic private value".to_owned());
+    let focus = focus_event_from_chain(&[edit], None, None);
+    assert!(focus.as_ref().is_some_and(|focus| focus.content_denied));
+    assert!(focus.as_ref().is_some_and(|focus| focus.value.is_none()));
+    assert_eq!(
+        focus.and_then(|focus| focus.name).as_deref(),
+        Some("Synthetic field label")
+    );
 }

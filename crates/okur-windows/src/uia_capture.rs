@@ -260,6 +260,7 @@ fn read_node(
         is_enabled: boolean(el, UIA_IsEnabledPropertyId).unwrap_or(true),
         is_offscreen: boolean(el, UIA_IsOffscreenPropertyId).unwrap_or(false),
         is_password: password == Some(true),
+        content_denied: !descend,
         is_required_for_form: boolean(el, UIA_IsRequiredForFormPropertyId).unwrap_or(false),
         is_keyboard_focusable: boolean(el, UIA_IsKeyboardFocusablePropertyId).unwrap_or(false),
         has_keyboard_focus: boolean(el, UIA_HasKeyboardFocusPropertyId).unwrap_or(false),

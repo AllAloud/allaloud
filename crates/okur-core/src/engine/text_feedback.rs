@@ -6,11 +6,36 @@ use crate::messages::msg;
 use crate::speech::SpeechFormatter;
 
 impl ScreenReaderEngine {
+    pub(super) fn update_input_protection(&mut self, focus: &crate::event::FocusEvent) {
+        let protected = focus.password || focus.content_denied;
+        if protected {
+            if !self.protected_input {
+                self.speech.stop();
+            }
+            self.last_text = None;
+            self.pending_edit = None;
+            self.typed_word.clear();
+            self.last_typed = None;
+            self.last_key = None;
+            self.field_texts.clear();
+            // Previously held keys must not be replayed into a protected
+            // target. Subsequent ordinary input goes directly to its app.
+            self.held_for_dialog = None;
+            if let Ok(mut asked) = self.dialog_asked.lock() {
+                *asked = None;
+            }
+        }
+        self.protected_input = protected;
+    }
+
     /// Feedback for a key passed to a text field: keys that move the caret, select or
     /// delete are spoken once the application has handled them (from the field's text
     /// before and after); typed characters are echoed, as JAWS does with its default typing
     /// echo (characters).
     pub(super) fn edit_key_feedback(&mut self, event: &KeyEvent) {
+        if self.protected_input {
+            return;
+        }
         // Alt+Down on a drop-down form field of Word's opens its list: "Open List Box" first,
         // then the list's own words [obs, 1057/s7].
         let m = &event.modifiers;
@@ -253,6 +278,9 @@ impl ScreenReaderEngine {
     /// word echo the word a space ends. Space is named only when characters alone are echoed
     /// [obs, 403/s10, s17, s24].
     pub(super) fn echo_typed(&mut self, c: char) {
+        if self.protected_input {
+            return;
+        }
         use crate::settings::TypingEcho;
         let echo = self.settings.typing_echo;
         if c == ' ' {
@@ -294,6 +322,9 @@ impl ScreenReaderEngine {
     /// spoken; Shift with it, "Shift Tab" [obs, 1167]. Enter in a text field is named by its own
     /// echo, after the word it ends ([`Self::echo_typed`]).
     pub(super) fn echo_key_label(&mut self, event: &crate::input::KeyEvent) {
+        if self.protected_input {
+            return;
+        }
         use crate::Key;
         let m = &event.modifiers;
         // Shift with Tab is named with it, "Shift Tab" [obs, 1167/s9]; no other chord was
@@ -337,6 +368,9 @@ impl ScreenReaderEngine {
     /// Space says "ab" [obs, 403/s24]).
     fn echo_word_end(&mut self) {
         let word = std::mem::take(&mut self.typed_word);
+        if self.protected_input {
+            return;
+        }
         let echo = self.settings.typing_echo;
         let just_said = echo.says_characters() && word.chars().count() == 1;
         if echo.says_words() && !word.is_empty() && !just_said {
@@ -352,6 +386,9 @@ impl ScreenReaderEngine {
     /// Remembers the edit key until the field reports its new text, and asks the platform
     /// to read it (applications do not all report caret moves).
     pub(super) fn expect_text_change(&mut self, key: crate::editing::EditKey) {
+        if self.protected_input {
+            return;
+        }
         tracing::debug!(?key, "edit key; reading the field");
         self.pending_edit = Some(key);
         if let Some(actions) = &self.actions {
@@ -366,6 +403,9 @@ impl ScreenReaderEngine {
     /// A field's text and caret read with no key asking: kept as the field's, its misspellings
     /// kept while its text is the same, as a key's read keeps them.
     pub(super) fn field_text(&mut self, context: &crate::event::TextContext) {
+        if self.protected_input {
+            return;
+        }
         let shown = crate::document::as_shown(context);
         let mut context = shown.unwrap_or_else(|| context.clone());
         if context.misspelled.is_empty() {
@@ -380,6 +420,9 @@ impl ScreenReaderEngine {
         &mut self,
         context: &crate::event::TextContext,
     ) -> Option<String> {
+        if self.protected_input {
+            return None;
+        }
         // A Virtual Viewer waiting for a console's text takes it.
         if let Some(spoken) = self.open_console_viewer(context) {
             return spoken;
@@ -648,5 +691,80 @@ impl ScreenReaderEngine {
         } else {
             format!("{field}\n{line}")
         })
+    }
+}
+
+#[cfg(test)]
+mod protected_input_tests {
+    use super::*;
+    use crate::event::{AccessibilityEvent, FocusEvent, TextContext};
+    use crate::input::{Key, KeyAction, Modifiers};
+    use crate::speech::SpeechOutput;
+    use crate::{AomNode, Role, VirtualBuffer, VirtualCursor};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<String>>>);
+    impl SpeechOutput for Capture {
+        fn speak(&mut self, text: &str, _interrupt: bool) {
+            if let Ok(mut spoken) = self.0.lock() {
+                spoken.push(text.to_owned());
+            }
+        }
+        fn stop(&mut self) {}
+    }
+
+    #[test]
+    fn protected_and_denied_focus_never_echo_or_keep_input() {
+        let capture = Capture::default();
+        let root = AomNode::new(0, Role::Document);
+        let mut engine = ScreenReaderEngine::new(
+            VirtualCursor::new(VirtualBuffer::from_aom(&root)),
+            Box::new(capture.clone()),
+        );
+        engine.app_mode = crate::engine::AppMode::NativeControl;
+        let context = TextContext {
+            text: "synthetic secret".into(),
+            caret: 3,
+            selection: None,
+            font: None,
+            word: None,
+            misspelled: Vec::new(),
+            structure: None,
+            line: None,
+        };
+        for (password, denied) in [(true, false), (false, true)] {
+            let mut focus = FocusEvent::new(Role::Edit).with_name("Synthetic protected input");
+            focus.password = password;
+            focus.content_denied = denied;
+            focus.value = Some(context.text.clone());
+            focus.text = Some(context.clone());
+            engine.handle_accessibility_event(&AccessibilityEvent::Focus(focus));
+            let focus_speech = capture
+                .0
+                .lock()
+                .map(|lines| lines.join(" "))
+                .unwrap_or_default();
+            assert!(!focus_speech.contains("synthetic secret"));
+            if let Ok(mut lines) = capture.0.lock() {
+                lines.clear();
+            }
+            let mut key = KeyEvent::new(Key::Alpha('Q'), Modifiers::none(), true);
+            key.text = Some('q');
+            assert_eq!(engine.handle_key_event(&key), KeyAction::PassThrough);
+            engine.handle_accessibility_event(&AccessibilityEvent::TextContext(context.clone()));
+            assert!(engine.last_text.is_none());
+            assert!(engine.typed_word.is_empty());
+            assert!(engine.last_typed.is_none());
+            let spoken = capture
+                .0
+                .lock()
+                .map(|lines| lines.join(" "))
+                .unwrap_or_default();
+            assert!(spoken.is_empty(), "unexpected protected typing speech");
+        }
+        let focus = FocusEvent::new(Role::Edit).with_name("Ordinary field");
+        engine.handle_accessibility_event(&AccessibilityEvent::Focus(focus));
+        assert!(!engine.protected_input);
     }
 }

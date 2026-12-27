@@ -851,23 +851,30 @@ fn msaa_object(hwnd: HWND, id_object: i32, id_child: i32) -> Option<TraceObject>
         )
         .ok()?;
         let acc = acc?;
+        // Query protection before asking MSAA for value. Unknown state is
+        // not authorization for content, even on a legacy native fallback.
+        let states = acc.get_accState(&child).ok().and_then(|value| {
+            if (*value.Anonymous.Anonymous).vt != windows::Win32::System::Variant::VT_I4 {
+                return None;
+            }
+            i32::try_from(&value).ok().map(|state| state as u32)
+        });
+        let allowed = states.is_some_and(|state| {
+            state & okur_windows_model::ia2_data::msaa_states::STATE_SYSTEM_PROTECTED == 0
+        }) && crate::uia_bridge::native_window_text_allowed(hwnd);
         Some(TraceObject {
             role: acc
                 .get_accRole(&child)
                 .ok()
                 .and_then(|v| i32::try_from(&v).ok()),
             name: acc.get_accName(&child).ok().map(|b| b.to_string()),
-            value: acc
-                .get_accValue(&child)
-                .ok()
+            value: allowed
+                .then(|| acc.get_accValue(&child).ok())
+                .flatten()
                 .map(|b| b.to_string())
                 .filter(|s| !s.is_empty()),
-            states: acc
-                .get_accState(&child)
-                .ok()
-                .and_then(|v| i32::try_from(&v).ok())
-                .map(|s| s as u32)
-                .unwrap_or(0),
+            states: states.unwrap_or(0),
+            content_denied: !allowed,
             shortcut: acc
                 .get_accKeyboardShortcut(&child)
                 .ok()
@@ -980,10 +987,27 @@ fn netui_read(
         let own = VARIANT::from(0i32);
         // SAFETY: property reads on a valid IAccessible.
         let (value, description) = unsafe {
-            (
-                object.get_accValue(&own).ok(),
-                object.get_accDescription(&own).ok(),
-            )
+            let allowed = object
+                .get_accState(&own)
+                .ok()
+                .and_then(|value| {
+                    if (*value.Anonymous.Anonymous).vt != windows::Win32::System::Variant::VT_I4 {
+                        return None;
+                    }
+                    i32::try_from(&value).ok().map(|state| state as u32)
+                })
+                .is_some_and(|state| {
+                    state & okur_windows_model::ia2_data::msaa_states::STATE_SYSTEM_PROTECTED == 0
+                })
+                && crate::uia_bridge::native_window_text_allowed(hwnd);
+            if allowed {
+                (
+                    object.get_accValue(&own).ok(),
+                    object.get_accDescription(&own).ok(),
+                )
+            } else {
+                (None, None)
+            }
         };
         let text = |b: Option<windows::core::BSTR>| {
             b.map(|b| b.to_string()).filter(|t| !t.trim().is_empty())
