@@ -61,6 +61,32 @@ jobs:
           bash tests/macos/build-fixture.sh "$RUNNER_TEMP/AllAloudValidation.app"
           cargo build --locked -p okur-macos --bin macos-lab
           shasum -a 256 target/debug/macos-lab "$RUNNER_TEMP/AllAloudValidation.app/Contents/MacOS/AllAloudValidation"
+      - name: Stage isolated Mac lab (not a release or an ordinary reader)
+        if: matrix.os == 'macos-15'
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/macos-fixture"
+          mkdir -p "$stage"
+          cp target/debug/macos-lab "$stage/"
+          cp -R "$RUNNER_TEMP/AllAloudValidation.app" "$stage/"
+          cp docs/allaloud/xa11y-macos-fixture-checkpoint-20261227.md "$stage/QUALIFICATION.md"
+          codesign --force --sign - "$stage/macos-lab"
+          codesign --verify --strict "$stage/macos-lab"
+          codesign --verify --strict "$stage/AllAloudValidation.app"
+          echo "$GITHUB_SHA" > "$stage/SOURCE_COMMIT"
+          (
+            cd "$stage"
+            shasum -a 256 macos-lab AllAloudValidation.app/Contents/MacOS/AllAloudValidation AllAloudValidation.app/Contents/Info.plist > SHA256SUMS
+            shasum -a 256 -c SHA256SUMS
+          )
+          tar -czf "$RUNNER_TEMP/AllAloud-macos-fixture-arm64.tar.gz" -C "$stage" .
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'macos-15'
+        with:
+          name: qualification-only-macos-fixture-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/AllAloud-macos-fixture-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
   windows:
     name: Windows compilation and hermetic tests (${{ matrix.os }})
     strategy:
