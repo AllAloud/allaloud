@@ -12,7 +12,7 @@ An open-source screen reader in Rust, built around familiar keyboard navigation,
 [![Rust](https://img.shields.io/badge/built%20with-Rust-FFCF66)](rust-toolchain.toml)
 [![Development CI](https://github.com/AllAloud/allaloud/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AllAloud/allaloud/actions/workflows/ci.yml)
 
-[Try the Windows evaluation build](#try-allaloud) · [Contribute](CONTRIBUTING.md) · [Roadmap](docs/allaloud/roadmap.md) · [Report an issue](https://github.com/AllAloud/allaloud/issues/new/choose)
+[Evaluation and safety](#try-allaloud) · [Contribute](CONTRIBUTING.md) · [Roadmap](docs/allaloud/roadmap.md) · [Report an issue](https://github.com/AllAloud/allaloud/issues/new/choose)
 
 ## Why AllAloud?
 
@@ -35,45 +35,20 @@ AllAloud's design puts reliable keyboard input, interruption, recovery and acces
 | Platform | Status |
 | --- | --- |
 | Windows 10/11 (x64, ARM64) | Native experimental builds and portable evaluation workflow. Core tests and recorded replay have run; live accessibility and release qualification remain incomplete. |
-| macOS (Apple Silicon) | Strategic native target. Accessibility primitives and engineering work exist, but no supported screen-reader release on the default branch. |
+| macOS (Apple Silicon) | Native implementation exists in development branches; current integrated build and real-device qualification remain open. |
 | Linux | Experimental native backend. Not qualified as a daily-use screen reader. |
 
-There is no stable AllAloud release yet. Development and review branches may contain newer implementations than the default branch; they are not automatically supported or qualified builds. See [validation](docs/allaloud/validation.md), [Windows evaluation notes](docs/allaloud/windows-validation.md) and the [roadmap](docs/allaloud/roadmap.md).
+There is no stable AllAloud release yet. Development and review branches may contain newer implementations than the default branch; they are not automatically supported or qualified builds. See the [current engineering status](docs/allaloud/engineering-status.md), [roadmap](docs/allaloud/roadmap.md), and historical [Windows evaluation notes](docs/allaloud/windows-validation.md).
 
 ## Try AllAloud
 
 **Evaluation only. Keep your usual screen reader available and know how to stop AllAloud.** The Windows portable build is unsigned, does not have UIAccess, and is not an installer. It cannot read privileged or secure-desktop surfaces.
 
-### Windows portable build
+### Windows and macOS development builds
 
-1. Visit the [experimental Windows Actions workflow](https://github.com/AllAloud/allaloud/actions/workflows/baseline-build.yml). If a suitable run has an unexpired artifact, choose the x64 or ARM64 package matching your Windows architecture. Artifacts may exist even if later qualification steps failed: check the run results, architecture and commit first.
-2. Extract the complete archive into a local folder. Read its `QUICKSTART.txt` and verify `SHA256SUMS.txt`.
-3. Run `START-ALLALOUD.cmd` to start the reader with the laptop layout and isolated experimental settings. Try Insert+T for the window title or Insert+Tab for current focus (CapsLock can substitute for Insert).
-4. Use `STOP-ALLALOUD.cmd` from another window, or Ctrl+C in the reader console, to stop. Test on non-sensitive applications first.
+No qualified public beta package is available yet. Historical artifacts and source builds are engineering inputs, not supported daily-use distributions. The approved next milestone is an independently stoppable supervised session using an isolated profile and non-sensitive ordinary applications. Do not run experimental keyboard hooks on your only accessible desktop. Keep an independent fallback reader and recovery path; if you cannot establish these, wait for a qualified beta.
 
-If no artifact is available, build from source. The existing executable names (`okur.exe`, `okur-ui.exe`) are retained during the identity and packaging transition. Do not run conflicting reader instances on the same desktop.
-
-### Build from source
-
-Install [Rust using rustup](https://rustup.rs/) and the Windows MSVC C++ build tools. The exact toolchain is pinned in [rust-toolchain.toml](rust-toolchain.toml).
-
-```powershell
-git clone https://github.com/AllAloud/allaloud.git
-cd allaloud
-cargo build --locked --release --bin okur --bin okur-ui
-```
-
-To start the Windows build with an isolated profile:
-
-```powershell
-.\target\release\okur.exe run --keyboard-layout laptop --settings "$env:LOCALAPPDATA\AllAloud\experimental-settings"
-```
-
-Stop it from another PowerShell window in the repository:
-
-```powershell
-.\target\release\okur.exe quit
-```
+Developers can consult [AGENTS.md](AGENTS.md), the [current handoff](docs/allaloud/handoff.md), and the [engineering roadmap](docs/allaloud/roadmap.md) for native qualification and build requirements. Historical Windows build instructions and executable names remain documented in the earlier repository revision.
 
 ## Architecture and engineering direction
 
@@ -85,10 +60,10 @@ AllAloud separates reading behavior from native operating-system integration:
 | [Model](crates/okur-model) | Shared accessibility and document representations |
 | [Runtime](crates/okur-runtime) | Runtime boundaries and coordination between the engine and platform services |
 | [Windows](crates/okur-windows), [Linux](crates/okur-linux) | Platform-native accessibility, events and input integration |
-| [xa11y](crates/xa11y) | Vendored cross-platform accessibility bindings |
+| [xa11y](crates/xa11y) | Existing vendored accessibility bindings; planned migration to official registry packages ([ADR 001](openspec/adr/001-xa11y-upstream-first.md)) |
 | [Lab](crates/okur-lab), [corpus](corpus) | Reproducible behavioral comparisons, fixtures and regression evidence |
 
-Our near-term engineering priorities are safe Windows startup and shutdown, native speech and settings, real application qualification, and a solid native macOS foundation. The longer-term direction includes consistent multilingual reading, application-specific navigation and a carefully scoped extension architecture. Planned capabilities are not promised release features.
+Our next milestone is a shared upstream-first accessibility foundation, followed by limited Windows and Apple Silicon macOS closed betas with safe recovery, real application workflows and English, Hebrew and Russian speech. Extensions and other advanced features are deferred. Planned capabilities are not promised release features.
 
 See [OpenSpec](openspec), the [architecture and feasibility notes](docs/allaloud/feasibility.md), and the [roadmap](docs/allaloud/roadmap.md).
 

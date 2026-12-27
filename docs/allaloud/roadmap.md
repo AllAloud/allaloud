@@ -1,24 +1,36 @@
-# Development roadmap
+# AllAloud engineering roadmap — 2026-12-27
 
-Proposals are pending approval. Do not implement speculative runtime changes in
-the foundation task. OpenSpec is the authoritative active task list.
+**Canonical entrypoint.** Read [AGENTS](../../AGENTS.md), [status and branch disposition](engineering-status.md), and [ADR 001](../../openspec/adr/001-xa11y-upstream-first.md). OpenSpec deltas and the checklist for the selected change govern implementation; historical documents and prior receipts are evidence, not alternative instructions. This roadmap changes work order, not the acceptance status of old changes.
 
-| Order | Change | Dependency / acceptance |
+## Product target
+
+An efficient, open, offline-first Rust screen reader, initially for Windows x64/ARM64 and macOS Apple Silicon. Familiar keyboard-first behavior, native speech, concise useful announcements, accessible settings, independent recovery and English/Hebrew/Russian speech are core. Correctness, privacy, safety and real usability take precedence over speed, while measured responsiveness remains essential. The first closed beta is deliberately limited to consenting testers and ordinary desktop applications, not a replacement for everyone's incumbent reader.
+
+## One active implementation sequence
+
+One implementer owns a single integration line at a time; the second agent, if available, is an independent reviewer. Do not resurrect dozens of parallel phase branches, duplicate qualification infrastructure, or mechanically merge divergent candidates. Use small reviewed checkpoints and the current handoff. Progress may pause for a specific authorized physical test, but complete reversible work without waiting.
+
+| Sequence | Active change | Exit gate |
 |---|---|---|
-| P0 | establish-windows-validation-lab | None; diagnose both live failures, independent test stages, preserve gates |
-| P0 | stabilize-windows-baseline | validation lab diagnostic contract; fail-open, shutdown, stress and real app acceptance |
-| P1 | implement-macos-native-foundation | approved design, stable runtime ports and safety contract; real Mac vertical slice |
-| P1 | establish-blindbase-integration-testing | validation lab; synthetic fixtures in public CI, real app only authorized local |
-| P2 | establish-allaloud-identity | Windows packaging and recovery gates; systematic name/settings/manifest migration |
-| P2 | prepare-cross-platform-extension-architecture | native runtime boundaries, provenance and threat model; declarative pilot only |
+| 1 | [converge-xa11y-upstream-foundation](../../openspec/changes/converge-xa11y-upstream-foundation/proposal.md) | Official registry 0.17.1, evidence-backed capability and vendor-diff map, safe integrated Windows and macOS native vertical slices; independent acceptance |
+| 2 | [qualify-windows-closed-beta](../../openspec/changes/qualify-windows-closed-beta/proposal.md) | First ordinary Windows session, then practical x64/ARM64 app and multilingual acceptance, recovery and portable packaging |
+| 3 | [qualify-macos-closed-beta](../../openspec/changes/qualify-macos-closed-beta/proposal.md) | Apple Silicon native app/keyboard/speech/permission and settings acceptance, multilingual, coexistence and accessible package |
 
-Parallel: CI agent and safety/source-review agent can work on separate files
-with agreed diagnostics. macOS design/permission research can proceed independently,
-but no large implementation before approval. BlindBase synthetic fixture design
-can run in parallel; actual private integration manual only. Identity inventory
-can proceed now; renaming after packaging baseline. Extension design after port
-contract; no network dependency. Use separate branches/worktrees, no shared target
-copy or corpus duplication, no private runner for untrusted PRs.
-Human checks: ARM64 Parallels with fallback reader, Windows x64 real Office/Explorer/
-browser, shutdown/coexistence/elevation; macOS accessibility permission, VoiceOver
-coexistence, secure input and speech; accessible installer and recovery.
+The first ordinary native vertical slice is part of step 1, not a reason to defer all real testing until the end. Prioritize Windows first within that change, then Mac; the latest safe Windows and Mac work is evidence/source input, not authority to merge unrelated code. Use the same bounded tests and fixtures across steps; do not expand a lab for its own sake. A qualified beta is not a publication authorization.
+
+## Disposition of older active changes on default branch
+
+| Older OpenSpec change | Scheduling | Treatment / retained requirements |
+|---|---|---|
+| establish-windows-validation-lab | Step 1, then 2 | Reuse existing diagnostics, same-SHA gates, replay, speech and shutdown evidence; only add missing functional tests; never declare old failures closed without equivalent evidence. |
+| stabilize-windows-baseline | Step 1, then 2 | Keep safe hooks/FFI, bounded queues, privacy, failure injection, latency and ordinary native tests; advanced Office and privileged surfaces are outside initial beta, leaving those historical tasks open. |
+| implement-macos-native-foundation | Step 1, then 3 | Reuse reviewed native source and permission/host contracts; requalify current Apple Silicon implementation; no blanket acceptance of old pilot. |
+| establish-blindbase-integration-testing | Step 2, then 3 | Preserve synthetic chessboard/dialog/focus fixture scope; actual private-app checks only on authorized hosts with sanitized results. |
+| establish-allaloud-identity | Steps 2/3 packaging | Main branding done only; executable/settings/portable or native packaging, rollback and accessible install still open; no gratuitous runtime renaming prior to stable packages. |
+| prepare-cross-platform-extension-architecture | Deferred after initial beta | Preserve proposal; do not implement speculative extension/plugin infrastructure now. |
+
+Historical reference benchmarks, ARIA-AT, replay, app fixtures and handoffs are retained and useful when they test the specific admitted contract; do not rerun sprawling obsolete suites solely to check boxes. Existing unchecked items stay unchecked until exact evidence or explicit owner scope disposition; no archive or implied waiver. For overlapping proposals, implement once and cross-reference the evidence; if requirements conflict, stop the conflicting task for independent review and explicit owner decision, not the whole reversible implementation.
+
+## Not in initial beta
+
+Linux/Wayland production, secure desktop/elevation/UIAccess, advanced Office parity, extensions, Braille, OCR, AI services, mandatory network, broad incumbent-reader compatibility guarantees, Intel Mac unless separately qualified. Do not force disabling a user's existing reader; test only controlled coexistence/handover where safe and leave incumbent recovery available. Unsupported behavior is discoverable and fails safely.

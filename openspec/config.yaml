@@ -3,11 +3,12 @@ schema: spec-driven
 context: |
   AllAloud is an independent Apache-2.0 continuation of Okur, an experimental
   Rust screen reader. Preserve upstream attribution and evidence. Windows x64
-  and ARM64 are the current native baseline; Linux is experimental and macOS
-  has an AX backend but no reader runtime. Familiar JAWS-style interaction is
+  and ARM64 plus Apple Silicon macOS are the initial native qualification targets.
+  Newer native source is unqualified; Linux is experimental. Familiar JAWS-style interaction is
   a compatibility goal, not a claim of full JAWS functionality.
   Basic accessibility must work offline; no mandatory AI or network service.
-  AGENTS.md is normative; historical upstream plans are reference material.
+  AGENTS.md, ADR 001 and the canonical roadmap define authority and order;
+  historical plans are reference material. One implementation line, independent review.
   English artifacts. Use evidence tiers from docs/allaloud/audit.md.
 
 rules:

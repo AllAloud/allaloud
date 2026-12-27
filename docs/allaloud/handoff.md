@@ -1,16 +1,11 @@
-# Handoff — initial foundation, 2026-12-02
+# Engineering handoff — 2026-12-27
 
-Baseline 19be9d24. See audit.md, validation.md, feasibility.md and roadmap.md.
-OpenSpec v1.13.0 initialized using official CLI; conventions inspected from
-blind-base, cbvault and gigachess-rs. Historical AGENTS preserved separately.
-No corpus or Rust source modifications. The first audit identified the incorrect K link-navigation test (U is correct); see validation.md. Current CI has actual failures (not all
-green); use explicit `gh -R AllAloud/allaloud` because the default GH repository
-can resolve to upstream. Do not access old-pc, upstream Dropbox or OpenDesk.
-Local parity rerun attempted but timed out during compilation (exit 124); no local replay result. No exhaustive code review, live macOS/Office, unsafe audit,
-benchmark or corpus redistribution certification completed; continue via P0
-proposals. Read the findings register before selecting a task. Owner's successful
-ARM64 test is a historical observation. Do not claim release readiness.
+Start with [roadmap](roadmap.md), [engineering status](engineering-status.md), [ADR 001](../../openspec/adr/001-xa11y-upstream-first.md) and [AGENTS](../../AGENTS.md). The first implementation is [converge-xa11y-upstream-foundation](../../openspec/changes/converge-xa11y-upstream-foundation/proposal.md). One implementer; one independent reviewer. No runtime change is accepted by this documentation consolidation.
 
-## Repository presentation — 2026-12-23
+1. Start from a clean dedicated integration checkout of the approved consolidated default-branch successor. Record exact baseline and working-tree state. Do not touch historical worktrees.
+2. Inventory published xa11y 0.17.1 API/features/checksums and actual old vendored deltas, compare selected Windows/typed common and local Mac sources under existing licensing and privacy constraints. Never reopen restricted research or blindly merge.
+3. Prefer direct registry, in-process adapters; prove one supervised Windows ordinary-reader session and one native Mac vertical slice with independent emergency stop before growing qualification scope. Actual native tests require authorization and separate fallback recovery.
+4. Retain a single evidence stream: exact SHA, commands, OS/architecture, measured and observed results, limitations, admission map and next step. Reuse prior lab/scripts where applicable; no sprawling new infrastructure. No fork, upstream contact, publication, tag, installer, or private data access without appropriate explicit approval.
+5. Independent review of convergence before Windows then Mac closed-beta qualification. Record old proposal cross-references without silent completion. Mark all not-run gates explicitly.
 
-Documentation-only identity preparation on the default branch: original AllAloud vector and PNG mark, independent README and GitHub project description, contribution guidance and report templates, and AllAloud privacy guidance. Preserves upstream attribution and historical documentation; the existing executable, installer, package identity, corpus and runtime are unchanged. All 17 OpenSpec specifications/changes validated strictly; the identity migration and native qualification tasks remain open. No release or package was published.
+The initial Dec 2 foundation handoff and Dec 23 branding handoff are preserved in git at [f99dd88b](https://github.com/AllAloud/allaloud/blob/f99dd88ba0f64801c062a39f5580f0f17ad124a2/docs/allaloud/handoff.md).

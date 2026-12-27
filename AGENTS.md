@@ -3,8 +3,10 @@
 AllAloud is an independent Apache-2.0 continuation of Okur. Preserve the original history,
 LICENSE, NOTICE, vendored MIT notices and upstream remote (push disabled).
 Current status: experimental, not a replacement for a user's established screen reader.
-Read [audit](docs/allaloud/audit.md), [roadmap](docs/allaloud/roadmap.md), and
-[handoff](docs/allaloud/handoff.md). The original guide is preserved at
+Start with the [canonical roadmap](docs/allaloud/roadmap.md),
+[engineering status and source disposition](docs/allaloud/engineering-status.md),
+[handoff](docs/allaloud/handoff.md), and [ADR 001](openspec/adr/001-xa11y-upstream-first.md).
+The earlier [audit](docs/allaloud/audit.md) is historical evidence. The original guide is preserved at
 [upstream agent guide](docs/allaloud/upstream-agents.md); its implementation and
 verification guidance remains useful where consistent with this file.
 
@@ -18,13 +20,14 @@ verification guidance remains useful where consistent with this file.
   spec deltas, tasks; validate with `openspec validate --all --strict`.
   Apply approved changes only. Archive only after acceptance and verification;
   use the official archive command; commit with change ID and evidence.
+- One implementer, one integration line, and at most one independent reviewer. No blind merges or parallel phase branches by default. Follow the roadmap priority; preserve old pending requirements and evidence.
 - Maintain one dated handoff with commit, commands, results, limitations and next steps.
   Do not create competing active plan systems. Keep artifacts in English.
 - No broad runtime rewrites, global rebranding, publishing, new paid services,
   or changes to other projects without approval. Check disk before builds;
   reuse artifacts, CARGO_INCREMENTAL=0, prefer hosted CI for heavy builds.
-- Windows x64/ARM64 are first validation targets; macOS Apple Silicon is a strategic
-  target, not a current runtime; Linux remains experimental. Preserve offline operation.
+- Windows x64/ARM64 and macOS Apple Silicon are initial native qualification targets;
+  newer candidate source exists but neither platform has an admitted daily-use runtime; Linux remains experimental. Preserve offline operation.
   Familiar JAWS-style defaults and documented ARIA-AT improvements are goals;
   do not claim universal parity, nor sacrifice access and safety to imitate a defect.
 
@@ -39,7 +42,8 @@ verification guidance remains useful where consistent with this file.
   or parity baselines. Keep capture and engine edits in separate commits; run existing
   integrity checks. A known gap is an executable assertion, not a weakened expectation.
 - Use real OS accessibility APIs in production; mocks belong in tests. Respect crate
-  boundaries and extend vendored xa11y where appropriate. Never copy incompatible
+  boundaries and use official registry xa11y first (ADR 001). Prefer direct in-process adapters;
+  no routine vendoring, upstream auto-merges or unapproved fork/outreach. Never copy incompatible
   licensed code. Preserve privacy redaction and do not capture personal UI content,
   passwords or raw keystrokes in public CI; synthetic fixtures only.
 - Default to fail-open keyboard behavior, accessible shutdown and bounded waits;
