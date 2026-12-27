@@ -12,6 +12,27 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
 jobs:
+  integrity:
+    name: OpenSpec, dependency and reference integrity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: rustup toolchain install
+      - run: npm install --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/openspec" @fission-ai/openspec@1.13.0
+      - run: '"$RUNNER_TEMP/openspec/node_modules/.bin/openspec" validate --all --strict'
+      - run: python3 .agents/scripts/check-xa11y-registry.py
+      - name: Ensure reference corpus has not been rewritten
+        run: |
+          bash .agents/scripts/check-reference-separation.sh origin/main..HEAD
+          git diff --exit-code origin/main..HEAD -- corpus
   portable:
     name: Portable replay (${{ matrix.os }})
     strategy:
@@ -21,6 +42,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
@@ -39,9 +62,24 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - shell: pwsh
         run: ./.agents/scripts/check-sources.ps1
+      - name: Crate boundaries and structural ratchets
+        shell: pwsh
+        run: |
+          & ./.agents/scripts/check-crate-layers.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./.agents/scripts/check-structure.ps1
+          exit $LASTEXITCODE
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
       - run: cargo test --locked --workspace
+      - name: Link the actual native reader (build only, never activate)
+        shell: pwsh
+        run: |
+          rustc -vV
+          cargo build --locked -p okur --bin okur
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-FileHash -Algorithm SHA256 -LiteralPath target/debug/okur.exe
