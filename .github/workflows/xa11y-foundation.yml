@@ -50,6 +50,17 @@ jobs:
       - run: python3 .agents/scripts/check-xa11y-registry.py
       - run: cargo test --locked -p okur-core -p okur-runtime -p okur-model -p okur-windows-model -p okur-linux-model -p okur-corpus -p okur-ui-model
       - run: cargo clippy --locked -p okur-core -p okur-runtime -p okur-model -p okur-windows-model -p okur-linux-model -p okur-corpus -p okur-ui-model --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
+      - name: macOS adapter policy and native SDK compile
+        run: cargo test --locked -p okur-macos
+      - run: cargo clippy --locked -p okur-macos --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
+      - name: Link Mac synthetic fixture and lab (build only)
+        if: matrix.os == 'macos-15'
+        run: |
+          rustc -vV
+          test "$(uname -m)" = arm64
+          bash tests/macos/build-fixture.sh "$RUNNER_TEMP/AllAloudValidation.app"
+          cargo build --locked -p okur-macos --bin macos-lab
+          shasum -a 256 target/debug/macos-lab "$RUNNER_TEMP/AllAloudValidation.app/Contents/MacOS/AllAloudValidation"
   windows:
     name: Windows compilation and hermetic tests (${{ matrix.os }})
     strategy:
