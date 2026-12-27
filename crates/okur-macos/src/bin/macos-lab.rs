@@ -167,15 +167,25 @@ fn run() -> i32 {
                     _ => return 2,
                 }
             }
+            if speak && !require_fg {
+                println!(
+                    "{{\"event\":\"app_read\",\"status\":\"refused\",\"reason\":\"background-disallowed-with-speech\"}}"
+                );
+                return 2;
+            }
             match okur_macos::session::evaluate_app_once(pid, require_fg, speak, voice) {
                 Ok(r) => {
                     println!(
-                        "{{\"event\":\"app_read\",\"status\":\"{}\",\"pid\":{},\"ax_reads\":{},\"ax_p50_ms\":{},\"ax_max_ms\":{},\"commands\":{},\"logical_utterances\":{},\"speech_started\":{},\"speech_finished\":{},\"speech_idle\":{},\"onset_p50_ms\":{},\"audible_verified\":false}}",
+                        "{{\"event\":\"app_read\",\"status\":\"{}\",\"pid\":{},\"ax_reads\":{},\"ax_p50_ms\":{},\"ax_max_ms\":{},\"synthetic_probes\":{},\"logical_utterances\":{},\"speech_started\":{},\"speech_finished\":{},\"speech_errors\":{},\"speech_idle\":{},\"onset_p50_ms\":{},\"audible_verified\":false}}",
                         r.status, r.target_pid, r.ax_reads, r.ax_latency.p50_ms, r.ax_latency.max_ms,
-                        r.commands_executed, r.logical_utterances, r.speech_started_callbacks,
-                        r.speech_finished_callbacks, r.speech_idle_on_exit, r.speech_onset.p50_ms
+                        r.synthetic_probes, r.logical_utterances, r.speech_started_callbacks,
+                        r.speech_finished_callbacks, r.speech_errors, r.speech_idle_on_exit, r.speech_onset.p50_ms
                     );
-                    0
+                    if r.status == "ok" {
+                        0
+                    } else {
+                        1
+                    }
                 }
                 Err(error) => {
                     println!("{{\"event\":\"app_read\",\"status\":\"{error:?}\"}}");
@@ -188,11 +198,14 @@ fn run() -> i32 {
             }
         }
         Some("--session") => {
+            use std::io::IsTerminal;
             let mut pid: Option<i32> = None;
             let mut duration_ms: u64 = 5000;
             let mut allow_tap = false;
             let mut enable_speech = false;
             let mut require_foreground = true;
+            let mut await_supervisor = false;
+            let mut lease_id: Option<String> = None;
             let mut voice: Option<String> = None;
             let mut stop_file: Option<std::path::PathBuf> = None;
             while let Some(flag) = args.next() {
@@ -212,6 +225,13 @@ fn run() -> i32 {
                     "--allow-tap" => allow_tap = true,
                     "--speak" => enable_speech = true,
                     "--allow-background" => require_foreground = false,
+                    "--await-supervisor" => await_supervisor = true,
+                    "--lease-id" => {
+                        let Some(v) = args.next() else {
+                            return 2;
+                        };
+                        lease_id = Some(v);
+                    }
                     "--voice" => {
                         let Some(v) = args.next() else {
                             return 2;
@@ -230,6 +250,35 @@ fn run() -> i32 {
             let Some(target_pid) = pid else {
                 return 2;
             };
+            if (enable_speech || allow_tap) && !require_foreground {
+                println!(
+                    "{{\"event\":\"session\",\"status\":\"refused\",\"reason\":\"background-disallowed-in-active-session\"}}"
+                );
+                return 2;
+            }
+            if enable_speech || allow_tap {
+                if !await_supervisor || std::io::stdin().is_terminal() {
+                    println!(
+                        "{{\"event\":\"session\",\"status\":\"refused\",\"reason\":\"supervisor-required\"}}"
+                    );
+                    return 2;
+                }
+                let Some(expected) = lease_id
+                    .as_deref()
+                    .and_then(okur_macos::session::session_frame_for)
+                else {
+                    println!(
+                        "{{\"event\":\"session\",\"status\":\"refused\",\"reason\":\"lease-id\"}}"
+                    );
+                    return 2;
+                };
+                if !okur_macos::session::verify_session_frame(std::io::stdin().lock(), &expected) {
+                    println!(
+                        "{{\"event\":\"session\",\"status\":\"refused\",\"reason\":\"supervisor-frame\"}}"
+                    );
+                    return 1;
+                }
+            }
             let cfg = okur_macos::session::SessionConfig {
                 target_pid,
                 duration_ms,
@@ -242,15 +291,19 @@ fn run() -> i32 {
             match okur_macos::session::run_session(cfg) {
                 Ok(r) => {
                     println!(
-                        "{{\"event\":\"session\",\"status\":\"{}\",\"exit_reason\":\"{}\",\"pid\":{},\"observer\":{},\"tap\":{},\"speech\":{},\"speech_idle\":{},\"ax_reads\":{},\"ax_events\":{},\"ax_dropped\":{},\"commands\":{},\"logical_utterances\":{},\"protected_refusals\":{},\"stale_rejections\":{},\"permission_denials\":{},\"ax_p50_ms\":{},\"ax_p95_ms\":{},\"ax_p99_ms\":{},\"onset_p50_ms\":{},\"onset_p95_ms\":{},\"stale_speech_ignored\":{},\"audible_verified\":false}}",
+                        "{{\"event\":\"session\",\"status\":\"{}\",\"exit_reason\":\"{}\",\"pid\":{},\"observer\":{},\"tap\":{},\"speech\":{},\"speech_errors\":{},\"speech_idle\":{},\"ax_reads\":{},\"ax_events\":{},\"ax_dropped\":{},\"interactive_commands\":{},\"stale_signals_dropped\":{},\"logical_utterances\":{},\"protected_refusals\":{},\"stale_rejections\":{},\"permission_denials\":{},\"ax_p50_ms\":{},\"ax_p95_ms\":{},\"ax_p99_ms\":{},\"onset_p50_ms\":{},\"onset_p95_ms\":{},\"stale_speech_ignored\":{},\"audible_verified\":false}}",
                         r.status, r.exit_reason, r.target_pid, r.observer_started, r.tap_started,
-                        r.speech_started, r.speech_idle_on_exit, r.ax_reads, r.ax_events_received,
-                        r.ax_events_dropped, r.commands_executed, r.logical_utterances,
+                        r.speech_started, r.speech_errors, r.speech_idle_on_exit, r.ax_reads, r.ax_events_received,
+                        r.ax_events_dropped, r.interactive_commands, r.stale_signals_dropped, r.logical_utterances,
                         r.protected_refusals, r.stale_rejections, r.permission_denials,
                         r.ax_latency.p50_ms, r.ax_latency.p95_ms, r.ax_latency.p99_ms,
                         r.speech_onset.p50_ms, r.speech_onset.p95_ms, r.stale_speech_callbacks_ignored
                     );
-                    0
+                    if r.status == "ok" {
+                        0
+                    } else {
+                        1
+                    }
                 }
                 Err(error) => {
                     println!("{{\"event\":\"session\",\"status\":\"{error:?}\"}}");

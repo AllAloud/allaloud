@@ -1,7 +1,35 @@
 //! Bounded, independently stoppable macOS native reader session.
-//! Ties scoped AX acquisition, AXObserver, shared ScreenReaderEngine,
-//! persistent generation-fenced AVSpeechSynthesizer, and opt-in fail-open CGEventTap.
+//! Ties scoped AX acquisition, strict AXObserver, shared ScreenReaderEngine,
+//! strict-voice generation-fenced AVSpeechSynthesizer, and generation-stamped
+//! opt-in fail-open CGEventTap.
 use std::collections::VecDeque;
+use std::io::Read;
+
+const SESSION_FRAME_PREFIX: &str = "AllAloud-macos-session-v1";
+const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
+
+/// Validate a 32-lowercase-hex supervisor lease ID.
+pub fn valid_lease_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+/// Build the exact closed-pipe supervisor frame required for active macOS sessions.
+pub fn session_frame_for(id: &str) -> Option<Vec<u8>> {
+    valid_lease_id(id).then(|| format!("{SESSION_FRAME_PREFIX} {id}\n").into_bytes())
+}
+
+/// Verify exact closed-pipe frame match (optional single UTF-8 BOM, no extra data).
+pub fn verify_session_frame(input: impl Read, expected: &[u8]) -> bool {
+    let mut observed = Vec::with_capacity(UTF8_BOM.len() + expected.len() + 1);
+    input
+        .take((UTF8_BOM.len() + expected.len() + 1) as u64)
+        .read_to_end(&mut observed)
+        .is_ok()
+        && (observed == expected || observed.strip_prefix(UTF8_BOM) == Some(expected))
+}
 
 /// Content-free latency distribution summary in milliseconds.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -35,7 +63,7 @@ impl LatencySummary {
     }
 }
 
-/// Bounded ring of latency samples to avoid unbounded memory growth in long sessions.
+/// Bounded ring of latency samples.
 #[derive(Clone, Debug)]
 pub struct BoundedSamples {
     max: usize,
@@ -69,13 +97,13 @@ mod native_session {
     use crate::commands::{passive_edit, Command};
     use crate::reader_native::{
         app_launch_epoch_ms, frontmost_pid, scoped_read, AppSnapshot, AxNotification,
-        NativeSpeechDriver, ReaderError, ScopedAxObserver, ScopedEventTap, TapSignal,
+        NativeSpeechDriver, ReaderError, ScopedAxObserver, ScopedEventTap, TapAuthority, TapSignal,
+        TapSignalKind,
     };
-    use okur_core::event::AccessibilityEvent;
+    use okur_core::event::{AccessibilityEvent, FocusEvent};
     use okur_core::speech::SpeechOutput;
     use okur_core::{AomNode, Role, ScreenReaderEngine, VirtualBuffer, VirtualCursor};
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc, Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -99,10 +127,13 @@ mod native_session {
         pub tap_started: bool,
         pub speech_started: bool,
         pub speech_idle_on_exit: bool,
+        pub speech_errors: u64,
         pub ax_reads: u64,
         pub ax_events_received: u64,
         pub ax_events_dropped: u64,
-        pub commands_executed: u64,
+        pub synthetic_probes: u64,
+        pub interactive_commands: u64,
+        pub stale_signals_dropped: u64,
         pub logical_utterances: u64,
         pub protected_refusals: u64,
         pub stale_rejections: u64,
@@ -142,14 +173,17 @@ mod native_session {
         }
     }
 
-    /// One-shot safe read + shared-engine evaluation (Focus, Title, Character, Word, Line)
-    /// for an explicitly targeted PID, without installing any keyboard tap.
+    /// One-shot safe read + shared-engine synthetic probes (Focus, Title,
+    /// Character, Word, Line) for an explicitly targeted PID, without a tap.
     pub fn evaluate_app_once(
         pid: i32,
         require_foreground: bool,
         speak: bool,
         voice: Option<String>,
     ) -> Result<SessionReceipt, ReaderError> {
+        if speak && !require_foreground {
+            return Err(ReaderError::WrongTarget);
+        }
         let launch_ms = app_launch_epoch_ms(pid).ok_or(ReaderError::WrongTarget)?;
         let t0 = Instant::now();
         let snap = scoped_read(pid, launch_ms, require_foreground)?;
@@ -201,12 +235,11 @@ mod native_session {
             if let Some(mut key) = cmd.engine_key() {
                 key.time_ms = 1000 * (idx as u64 + 1);
                 engine.handle_key_event(&key);
-                receipt.commands_executed = receipt.commands_executed.saturating_add(1);
+                receipt.synthetic_probes = receipt.synthetic_probes.saturating_add(1);
             }
         }
 
         if speak {
-            // Bounded wait for speech queue to drain and finish.
             let deadline = Instant::now() + Duration::from_secs(12);
             while Instant::now() < deadline {
                 let busy = driver
@@ -214,7 +247,7 @@ mod native_session {
                     .ok()
                     .and_then(|mut g| {
                         g.as_mut().map(|d| {
-                            d.pump();
+                            let _ = d.pump();
                             d.is_speaking()
                         })
                     })
@@ -235,6 +268,7 @@ mod native_session {
                 receipt.speech_started_callbacks = m.started;
                 receipt.speech_finished_callbacks = m.finished;
                 receipt.speech_cancelled_callbacks = m.cancelled;
+                receipt.speech_errors = m.errors;
                 receipt.stale_speech_callbacks_ignored = m.stale_callbacks_ignored;
                 receipt.speech_onset = LatencySummary::from_samples(&m.onset_ms_samples);
                 receipt.speech_idle_on_exit = drv.shutdown();
@@ -244,11 +278,41 @@ mod native_session {
         } else {
             receipt.speech_idle_on_exit = true;
         }
+        if receipt.speech_errors > 0 || !receipt.speech_idle_on_exit {
+            receipt.status = "retirement-failed";
+        }
         Ok(receipt)
+    }
+
+    fn revoke_session_state(
+        authority: &TapAuthority,
+        engine: &mut ScreenReaderEngine,
+        driver: &Mutex<Option<NativeSpeechDriver>>,
+        last_snapshot: &mut Option<AppSnapshot>,
+        tap_rx: &mpsc::Receiver<TapSignal>,
+        receipt: &mut SessionReceipt,
+    ) {
+        let _ = authority.revoke();
+        *last_snapshot = None;
+        if let Ok(mut guard) = driver.lock() {
+            if let Some(drv) = guard.as_mut() {
+                let _ = drv.stop();
+            }
+        }
+        let mut cleared = FocusEvent::new(Role::Generic);
+        cleared.content_denied = true;
+        engine.handle_accessibility_event(&AccessibilityEvent::Focus(cleared));
+        while tap_rx.try_recv().is_ok() {
+            receipt.stale_signals_dropped = receipt.stale_signals_dropped.saturating_add(1);
+        }
     }
 
     /// Run a bounded, independently stoppable live macOS reader session scoped to `target_pid`.
     pub fn run_session(config: SessionConfig) -> Result<SessionReceipt, ReaderError> {
+        // Active speech or keyboard tap sessions MUST require foreground target.
+        if (config.enable_speech || config.allow_tap) && !config.require_foreground {
+            return Err(ReaderError::WrongTarget);
+        }
         let launch_ms = app_launch_epoch_ms(config.target_pid).ok_or(ReaderError::WrongTarget)?;
         let duration = Duration::from_millis(config.duration_ms.clamp(100, 120_000));
         let deadline = Instant::now() + duration;
@@ -280,15 +344,14 @@ mod native_session {
         );
         engine.app_mode = okur_core::engine::AppMode::NativeControl;
 
-        // Bounded channels (no unbounded ingress).
         let (ax_tx, ax_rx) = mpsc::sync_channel::<AxNotification>(64);
         let observer = ScopedAxObserver::start(config.target_pid, ax_tx)?;
         receipt.observer_started = true;
 
-        let target_admitted = Arc::new(AtomicBool::new(false));
+        let authority = Arc::new(TapAuthority::new());
         let (tap_tx, tap_rx) = mpsc::sync_channel::<TapSignal>(32);
         let tap = if config.allow_tap {
-            let t = ScopedEventTap::start(Arc::clone(&target_admitted), tap_tx)?;
+            let t = ScopedEventTap::start(Arc::clone(&authority), tap_tx)?;
             receipt.tap_started = true;
             Some(t)
         } else {
@@ -299,70 +362,75 @@ mod native_session {
         let mut generation: u64 = 1;
         let mut last_snapshot: Option<AppSnapshot> = None;
 
-        // Helper closure to perform a scoped AX read and update target admission.
         let refresh = |eng: &mut ScreenReaderEngine,
                        rcpt: &mut SessionReceipt,
                        samples: &mut BoundedSamples,
                        gen: &mut u64,
                        last: &mut Option<AppSnapshot>,
-                       admitted: &AtomicBool|
+                       auth: &TapAuthority|
          -> bool {
             let t0 = Instant::now();
             match scoped_read(config.target_pid, launch_ms, config.require_foreground) {
                 Ok(snap) => {
                     samples.push(t0.elapsed().as_millis() as u64);
                     rcpt.ax_reads = rcpt.ax_reads.saturating_add(1);
-                    admitted.store(!snap.is_protected, Ordering::Release);
-                    let focus = snap.to_focus_event(*gen);
-                    if let Some(ref prev) = last {
-                        if prev.role == snap.role && prev.window_title == snap.window_title {
-                            if let Some(ref txt) = snap.text {
-                                eng.handle_accessibility_event(&AccessibilityEvent::TextContext(
-                                    txt.clone(),
-                                ));
-                            } else {
-                                eng.handle_accessibility_event(&AccessibilityEvent::Focus(focus));
-                            }
+                    if snap.is_protected {
+                        revoke_session_state(auth, eng, &driver, last, &tap_rx, rcpt);
+                        rcpt.protected_refusals = rcpt.protected_refusals.saturating_add(1);
+                        return false;
+                    }
+                    let _ = auth.admit(snap.pid, snap.element_hash);
+                    let same_control = last.as_ref().is_some_and(|prev| {
+                        prev.element_hash == snap.element_hash
+                            && prev.role == snap.role
+                            && prev.window_title == snap.window_title
+                    });
+                    if same_control {
+                        if let Some(ref txt) = snap.text {
+                            eng.handle_accessibility_event(&AccessibilityEvent::TextContext(
+                                txt.clone(),
+                            ));
                         } else {
-                            *gen = gen.saturating_add(1);
+                            let focus = snap.to_focus_event(*gen);
                             eng.handle_accessibility_event(&AccessibilityEvent::Focus(focus));
                         }
                     } else {
+                        *gen = gen.saturating_add(1);
+                        let focus = snap.to_focus_event(*gen);
                         eng.handle_accessibility_event(&AccessibilityEvent::Focus(focus));
                     }
                     *last = Some(snap);
                     true
                 }
                 Err(ReaderError::Protected) => {
-                    admitted.store(false, Ordering::Release);
+                    revoke_session_state(auth, eng, &driver, last, &tap_rx, rcpt);
                     rcpt.protected_refusals = rcpt.protected_refusals.saturating_add(1);
                     false
                 }
                 Err(ReaderError::PermissionDenied) => {
-                    admitted.store(false, Ordering::Release);
+                    revoke_session_state(auth, eng, &driver, last, &tap_rx, rcpt);
                     rcpt.permission_denials = rcpt.permission_denials.saturating_add(1);
                     false
                 }
                 Err(ReaderError::WrongTarget | ReaderError::Stale) => {
-                    admitted.store(false, Ordering::Release);
+                    revoke_session_state(auth, eng, &driver, last, &tap_rx, rcpt);
                     rcpt.stale_rejections = rcpt.stale_rejections.saturating_add(1);
                     false
                 }
                 Err(_) => {
-                    admitted.store(false, Ordering::Release);
+                    revoke_session_state(auth, eng, &driver, last, &tap_rx, rcpt);
                     false
                 }
             }
         };
 
-        // Initial scoped read.
-        refresh(
+        let _ = refresh(
             &mut engine,
             &mut receipt,
             &mut ax_samples,
             &mut generation,
             &mut last_snapshot,
-            &target_admitted,
+            &authority,
         );
 
         let mut command_clock: u64 = 1000;
@@ -373,59 +441,89 @@ mod native_session {
                     break;
                 }
             }
+            if !observer.is_alive() {
+                receipt.exit_reason = "observer-lost";
+                break;
+            }
+            if let Some(ref t) = tap {
+                if !t.is_alive() {
+                    receipt.exit_reason = "tap-lost";
+                    break;
+                }
+            }
             if app_launch_epoch_ms(config.target_pid) != Some(launch_ms) {
                 receipt.exit_reason = "target-exited";
                 break;
             }
-            if config.require_foreground && frontmost_pid() != Some(config.target_pid) {
-                target_admitted.store(false, Ordering::Release);
+            if config.require_foreground
+                && frontmost_pid() != Some(config.target_pid)
+                && authority.is_admitted_for(config.target_pid).is_some()
+            {
+                revoke_session_state(
+                    &authority,
+                    &mut engine,
+                    &driver,
+                    &mut last_snapshot,
+                    &tap_rx,
+                    &mut receipt,
+                );
             }
 
-            // Drain AXObserver notifications (bounded).
             let mut needs_refresh = false;
-            while let Ok(_notif) = ax_rx.try_recv() {
+            while ax_rx.try_recv().is_ok() {
                 receipt.ax_events_received = receipt.ax_events_received.saturating_add(1);
                 needs_refresh = true;
             }
             if needs_refresh {
-                refresh(
+                let _ = refresh(
                     &mut engine,
                     &mut receipt,
                     &mut ax_samples,
                     &mut generation,
                     &mut last_snapshot,
-                    &target_admitted,
+                    &authority,
                 );
             }
 
-            // Drain admitted keyboard signals (bounded).
             let mut exit_requested = false;
             while let Ok(sig) = tap_rx.try_recv() {
-                match sig {
-                    TapSignal::Command(Command::Exit) => {
+                // Re-verify live foreground AND matching authority generation before execution.
+                let live_fg = frontmost_pid().unwrap_or(0);
+                if authority.is_admitted_for(live_fg) != Some(sig.generation) {
+                    receipt.stale_signals_dropped = receipt.stale_signals_dropped.saturating_add(1);
+                    continue;
+                }
+                match sig.kind {
+                    TapSignalKind::Command(Command::Exit) => {
                         receipt.exit_reason = "command-exit";
                         exit_requested = true;
                         break;
                     }
-                    TapSignal::Command(cmd) => {
-                        if cmd.needs_text() {
-                            refresh(
+                    TapSignalKind::Command(cmd) => {
+                        if cmd.needs_text()
+                            && !refresh(
                                 &mut engine,
                                 &mut receipt,
                                 &mut ax_samples,
                                 &mut generation,
                                 &mut last_snapshot,
-                                &target_admitted,
-                            );
+                                &authority,
+                            )
+                        {
+                            // Refresh failed: never execute command against stale engine state.
+                            receipt.stale_signals_dropped =
+                                receipt.stale_signals_dropped.saturating_add(1);
+                            continue;
                         }
                         if let Some(mut key) = cmd.engine_key() {
                             command_clock = command_clock.saturating_add(100);
                             key.time_ms = command_clock;
                             engine.handle_key_event(&key);
-                            receipt.commands_executed = receipt.commands_executed.saturating_add(1);
+                            receipt.interactive_commands =
+                                receipt.interactive_commands.saturating_add(1);
                         }
                     }
-                    TapSignal::PassiveEdit(code, flags) => {
+                    TapSignalKind::PassiveEdit(code, flags) => {
                         if let Some(mut key) = passive_edit(code, flags) {
                             command_clock = command_clock.saturating_add(50);
                             key.time_ms = command_clock;
@@ -438,7 +536,6 @@ mod native_session {
                 break;
             }
 
-            // Pump speech queue.
             if let Ok(mut guard) = driver.lock() {
                 if let Some(drv) = guard.as_mut() {
                     let _ = drv.pump();
@@ -447,8 +544,8 @@ mod native_session {
             std::thread::sleep(Duration::from_millis(15));
         }
 
-        // Independent teardown order: disable/stop tap -> stop observer -> stop/retire speech.
-        target_admitted.store(false, Ordering::Release);
+        // Strict independent teardown: revoke authority -> disable/stop tap -> stop observer -> retire speech.
+        let _ = authority.revoke();
         if let Some(t) = tap {
             t.emergency_disable();
             drop(t);
@@ -467,12 +564,16 @@ mod native_session {
                 receipt.speech_started_callbacks = m.started;
                 receipt.speech_finished_callbacks = m.finished;
                 receipt.speech_cancelled_callbacks = m.cancelled;
+                receipt.speech_errors = m.errors;
                 receipt.stale_speech_callbacks_ignored = m.stale_callbacks_ignored;
                 receipt.speech_onset = LatencySummary::from_samples(&m.onset_ms_samples);
                 receipt.speech_idle_on_exit = drv.shutdown();
             } else {
                 receipt.speech_idle_on_exit = true;
             }
+        }
+        if receipt.speech_errors > 0 || !receipt.speech_idle_on_exit {
+            receipt.status = "retirement-failed";
         }
         Ok(receipt)
     }
@@ -489,6 +590,7 @@ mod tests {
     use okur_core::event::{AccessibilityEvent, FocusEvent};
     use okur_core::speech::SpeechOutput;
     use okur_core::{AomNode, Role, ScreenReaderEngine, VirtualBuffer, VirtualCursor};
+    use std::io::Cursor;
     use std::sync::{Arc, Mutex};
 
     #[derive(Clone, Default)]
@@ -510,6 +612,22 @@ mod tests {
                 .map(|mut v| std::mem::take(&mut *v).join(" "))
                 .unwrap_or_default()
         }
+    }
+
+    #[test]
+    fn session_framing_requires_exact_lease_and_eof() {
+        let id = "0123456789abcdef0123456789abcdef";
+        assert!(valid_lease_id(id));
+        assert!(!valid_lease_id("short"));
+        assert!(!valid_lease_id("0123456789ABCDEF0123456789ABCDEF"));
+        let Some(frame) = session_frame_for(id) else {
+            assert!(session_frame_for(id).is_some());
+            return;
+        };
+        assert!(verify_session_frame(Cursor::new(frame.clone()), &frame));
+        let mut extra = frame.clone();
+        extra.push(b'x');
+        assert!(!verify_session_frame(Cursor::new(extra), &frame));
     }
 
     #[test]
@@ -537,10 +655,7 @@ mod tests {
         );
         engine.app_mode = okur_core::engine::AppMode::NativeControl;
 
-        // English, supplementary emoji, combining acute, Hebrew, and Russian.
         let doc = "Alpha beta.\nA😀e\u{0301} שלום Привет\nThird line.";
-        // UTF-16 offset of 'ש' in "Alpha beta.\nA😀e\u{0301} שלום Привет":
-        // "Alpha beta.\n" = 12, "A" = 1, "😀" = 2, "e" = 1, "\u{0301}" = 1, " " = 1 => 18.
         let text = context(doc.to_owned(), 18, 0);
         assert!(text.is_some());
         let mut focus = FocusEvent::new(Role::Edit).with_name("Multilingual TextEdit");
@@ -561,7 +676,6 @@ mod tests {
             assert!(spoken.contains("😀"), "expected emoji in line: {spoken}");
         }
 
-        // Transition to a protected field: no leaked text or echo.
         let mut protected = FocusEvent::new(Role::Edit);
         protected.password = true;
         protected.content_denied = true;

@@ -1,18 +1,22 @@
 // AllAloud macOS native reader seam: public Apple APIs only.
-// Scoped AX acquisition (with pre-acquisition privacy), AXObserver lifecycle,
-// persistent generation-fenced AVSpeechSynthesizer driver, and opt-in fail-open CGEventTap.
+// Scoped AX acquisition (explicit text-role/subrole allowlist, pre/post-read
+// incarnation/foreground/focus/text-revision witnesses, cumulative deadline),
+// strict all-required AXObserver, strict-voice AVSpeechSynthesizer driver,
+// and race-free opt-in fail-open CGEventTap.
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/sysctl.h>
+#include <sys/time.h>
 
 enum {
     AAR_OK = 0,
@@ -23,6 +27,7 @@ enum {
     AAR_OVERSIZE = 5,
     AAR_MALFORMED = 6,
     AAR_UNAVAILABLE = 7,
+    AAR_INVALID_VOICE = 8,
     AAR_MAX_UNITS = 16384,
     AAR_MAX_META = 512,
 };
@@ -30,11 +35,12 @@ enum {
 typedef struct {
     int32_t pid;
     uint64_t launch_epoch_ms;
+    uint64_t element_hash;
     bool is_protected;
     bool has_text;
     bool enabled;
     bool focused;
-    int8_t checked; // -1 none, 0 off, 1 on
+    int8_t checked;  // -1 none, 0 off, 1 on
     int8_t selected; // -1 none, 0 false, 1 true
     uint16_t app_name[AAR_MAX_META];
     size_t app_name_len;
@@ -56,6 +62,15 @@ typedef struct {
     size_t line_start;
     size_t line_length;
 } AAReaderSnapshot;
+
+static struct timespec aar_deadline_from_now(int seconds) {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    struct timespec ts;
+    ts.tv_sec = tv.tv_sec + seconds;
+    ts.tv_nsec = (long)tv.tv_usec * 1000L;
+    return ts;
+}
 
 static size_t aar_copy_cfstring(CFStringRef src, uint16_t *dst, size_t max_units) {
     if (!src || !dst || max_units == 0) return 0;
@@ -166,37 +181,55 @@ static bool aar_is_text_bearing_role(CFTypeRef role) {
            aar_cfstr_eq(role, CFSTR("AXSearchField"));
 }
 
-// Pre-acquisition privacy gate: classify protected or uncertain editable controls
-// BEFORE querying text, value, title, or description.
+// Conservative pre-acquisition privacy gate: classify protected or uncertain
+// editable controls BEFORE querying text, value, title, or description.
+// Never admits AXUnknown subrole on text-bearing controls.
 static bool aar_element_is_protected(AXUIElementRef focus, CFTypeRef role, CFTypeRef *out_subrole) {
+    if (!role || CFGetTypeID(role) != CFStringGetTypeID()) {
+        return true; // Unknown role fails closed.
+    }
     CFTypeRef subrole = NULL;
     AXError substatus = AXUIElementCopyAttributeValue(focus, kAXSubroleAttribute, &subrole);
     if (substatus == kAXErrorSuccess) {
-        if (out_subrole) {
+        if (out_subrole && subrole) {
             CFRetain(subrole);
             *out_subrole = subrole;
         }
-        if (aar_cfstr_eq(subrole, CFSTR("AXSecureTextField"))) {
+        if (!subrole || CFGetTypeID(subrole) != CFStringGetTypeID()) {
+            if (subrole) CFRelease(subrole);
+            return aar_is_text_bearing_role(role);
+        }
+        NSString *sr = (__bridge NSString *)subrole;
+        if ([sr isEqualToString:@"AXSecureTextField"] ||
+            [sr rangeOfString:@"Secure" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [sr rangeOfString:@"Password" options:NSCaseInsensitiveSearch].location != NSNotFound) {
             CFRelease(subrole);
             return true;
         }
         if (aar_is_text_bearing_role(role)) {
-            bool known_safe = aar_cfstr_eq(subrole, CFSTR("AXUnknown")) ||
-                              aar_cfstr_eq(subrole, CFSTR("AXSearchField")) ||
-                              aar_cfstr_eq(subrole, CFSTR("AXTextField")) ||
-                              aar_cfstr_eq(subrole, CFSTR("AXTextArea")) ||
-                              aar_cfstr_eq(subrole, CFSTR("AXStandardWindow"));
+            // Explicit allowlist of admitted non-secure text subroles.
+            // AXUnknown is intentionally NOT admitted.
+            bool explicitly_safe = [sr isEqualToString:@"AXSearchField"] ||
+                                   [sr isEqualToString:@"AXTextField"] ||
+                                   [sr isEqualToString:@"AXTextArea"];
             CFRelease(subrole);
-            return !known_safe;
+            return !explicitly_safe;
         }
         CFRelease(subrole);
         return false;
     }
     if (subrole) CFRelease(subrole);
     if (substatus == kAXErrorNoValue || substatus == kAXErrorAttributeUnsupported) {
+        // Standard AppKit NSTextView (AXTextArea) and ordinary NSTextField (AXTextField)
+        // omit AXSubrole when non-secure; NSSecureTextField always sets AXSecureTextField.
+        if (aar_is_text_bearing_role(role)) {
+            return !(aar_cfstr_eq(role, CFSTR("AXTextArea")) ||
+                     aar_cfstr_eq(role, CFSTR("AXTextField")) ||
+                     aar_cfstr_eq(role, CFSTR("AXSearchField")));
+        }
         return false;
     }
-    // Fail closed on any unexpected AX error for text-bearing controls.
+    // Fail closed on any unexpected AX error.
     return aar_is_text_bearing_role(role);
 }
 
@@ -243,6 +276,44 @@ pid_t aa_macos_frontmost_pid(void) {
     }
 }
 
+static int aar_revalidate_witness(
+    AXUIElementRef app_el,
+    AXUIElementRef expected_win,
+    AXUIElementRef expected_focus,
+    pid_t pid,
+    uint64_t actual_launch,
+    bool require_foreground,
+    NSTimeInterval deadline
+) {
+    if (NSProcessInfo.processInfo.systemUptime >= deadline) return AAR_UNAVAILABLE;
+    if (!AXIsProcessTrusted()) return AAR_PERMISSION;
+    if (IsSecureEventInputEnabled()) return AAR_PROTECTED;
+    if (aa_macos_app_launch_epoch_ms(pid) != actual_launch) return AAR_STALE;
+    if (require_foreground) {
+        NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+        if (!front || front.terminated || front.processIdentifier != pid ||
+            aa_macos_app_launch_epoch_ms(front.processIdentifier) != actual_launch) {
+            return AAR_WRONG_TARGET;
+        }
+    }
+    AXUIElementRef now_win = (AXUIElementRef)aar_attr(app_el, kAXFocusedWindowAttribute);
+    AXUIElementRef now_focus = (AXUIElementRef)aar_attr(app_el, kAXFocusedUIElementAttribute);
+    @try {
+        if (!aar_owner(now_focus, pid) || !CFEqual(expected_focus, now_focus)) {
+            return AAR_STALE;
+        }
+        if (expected_win) {
+            if (!aar_owner(now_win, pid) || !CFEqual(expected_win, now_win)) {
+                return AAR_STALE;
+            }
+        }
+        return AAR_OK;
+    } @finally {
+        if (now_focus) CFRelease(now_focus);
+        if (now_win) CFRelease(now_win);
+    }
+}
+
 int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_foreground, AAReaderSnapshot *out) {
     if (!out) return AAR_MALFORMED;
     memset(out, 0, sizeof(*out));
@@ -282,48 +353,27 @@ int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_fo
                 }
             }
 
-            NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 2.0;
+            NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 1.5;
             app_el = AXUIElementCreateApplication(pid);
             if (!app_el || AXUIElementSetMessagingTimeout(app_el, 0.15f) != kAXErrorSuccess) {
                 return AAR_UNAVAILABLE;
             }
 
-            out->pid = pid;
-            out->launch_epoch_ms = actual_launch;
-            out->app_name_len = aar_copy_nsstring(app.localizedName, out->app_name, AAR_MAX_META);
-
-            win_el = (AXUIElementRef)aar_attr(app_el, kAXFocusedWindowAttribute);
-            if (aar_owner(win_el, pid)) {
-                title = aar_attr(win_el, kAXTitleAttribute);
-                if (title && CFGetTypeID(title) == CFStringGetTypeID()) {
-                    out->window_title_len = aar_copy_cfstring((CFStringRef)title, out->window_title, AAR_MAX_META);
-                }
-            }
-
+            // Require an owned focused UI element; never read from an unverified fallback.
             focus_el = (AXUIElementRef)aar_attr(app_el, kAXFocusedUIElementAttribute);
             if (!aar_owner(focus_el, pid)) {
-                // If no focused UI element yet, fall back to window metadata only (no text).
-                if (aar_owner(win_el, pid)) {
-                    out->role_len = aar_copy_cfstring(CFSTR("AXWindow"), out->role, AAR_MAX_META);
-                    out->enabled = true;
-                    out->focused = true;
-                    return AAR_OK;
-                }
                 return AAR_STALE;
             }
-
-            if (NSProcessInfo.processInfo.systemUptime >= deadline) return AAR_UNAVAILABLE;
-            if (!AXIsProcessTrusted()) return AAR_PERMISSION;
-            if (IsSecureEventInputEnabled()) {
-                out->is_protected = true;
-                return AAR_PROTECTED;
+            win_el = (AXUIElementRef)aar_attr(app_el, kAXFocusedWindowAttribute);
+            if (win_el && !aar_owner(win_el, pid)) {
+                CFRelease(win_el);
+                win_el = NULL;
             }
+
+            int rev = aar_revalidate_witness(app_el, win_el, focus_el, pid, actual_launch, require_foreground, deadline);
+            if (rev != AAR_OK) return rev;
 
             role = aar_attr(focus_el, kAXRoleAttribute);
-            if (role && CFGetTypeID(role) == CFStringGetTypeID()) {
-                out->role_len = aar_copy_cfstring((CFStringRef)role, out->role, AAR_MAX_META);
-            }
-
             if (aar_element_is_protected(focus_el, role, &subrole)) {
                 if (subrole && CFGetTypeID(subrole) == CFStringGetTypeID()) {
                     out->subrole_len = aar_copy_cfstring((CFStringRef)subrole, out->subrole, AAR_MAX_META);
@@ -331,8 +381,22 @@ int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_fo
                 out->is_protected = true;
                 return AAR_PROTECTED;
             }
+
+            out->pid = pid;
+            out->launch_epoch_ms = actual_launch;
+            out->element_hash = (uint64_t)CFHash(focus_el);
+            out->app_name_len = aar_copy_nsstring(app.localizedName, out->app_name, AAR_MAX_META);
+            if (role && CFGetTypeID(role) == CFStringGetTypeID()) {
+                out->role_len = aar_copy_cfstring((CFStringRef)role, out->role, AAR_MAX_META);
+            }
             if (subrole && CFGetTypeID(subrole) == CFStringGetTypeID()) {
                 out->subrole_len = aar_copy_cfstring((CFStringRef)subrole, out->subrole, AAR_MAX_META);
+            }
+            if (win_el) {
+                title = aar_attr(win_el, kAXTitleAttribute);
+                if (title && CFGetTypeID(title) == CFStringGetTypeID()) {
+                    out->window_title_len = aar_copy_cfstring((CFStringRef)title, out->window_title, AAR_MAX_META);
+                }
             }
 
             enabled_val = aar_attr(focus_el, kAXEnabledAttribute);
@@ -374,34 +438,41 @@ int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_fo
                     if (selected.location > count || selected.length > count - selected.location) {
                         return AAR_MALFORMED;
                     }
-                    // Revalidate permission & secure input right before reading string range.
-                    if (NSProcessInfo.processInfo.systemUptime >= deadline) return AAR_UNAVAILABLE;
-                    if (!AXIsProcessTrusted()) return AAR_PERMISSION;
-                    if (IsSecureEventInputEnabled()) {
-                        out->is_protected = true;
-                        return AAR_PROTECTED;
+                    rev = aar_revalidate_witness(app_el, win_el, focus_el, pid, actual_launch, require_foreground, deadline);
+                    if (rev != AAR_OK) {
+                        memset(out, 0, sizeof(*out));
+                        return rev;
                     }
                     if (count > 0) {
                         CFRange all = CFRangeMake(0, (CFIndex)count);
                         range_param = AXValueCreate(kAXValueCFRangeType, &all);
-                        if (range_param &&
+                        if (!range_param ||
                             AXUIElementCopyParameterizedAttributeValue(
-                                focus_el, kAXStringForRangeParameterizedAttribute, range_param, &text_val) == kAXErrorSuccess &&
-                            text_val && CFGetTypeID(text_val) == CFStringGetTypeID() &&
-                            CFStringGetLength((CFStringRef)text_val) == count) {
-                            CFStringGetCharacters((CFStringRef)text_val, CFRangeMake(0, (CFIndex)count), out->text_units);
-                            out->text_count = (size_t)count;
-                            out->sel_start = (size_t)selected.location;
-                            out->sel_length = (size_t)selected.length;
-                            out->has_text = true;
+                                focus_el, kAXStringForRangeParameterizedAttribute, range_param, &text_val) != kAXErrorSuccess ||
+                            !text_val || CFGetTypeID(text_val) != CFStringGetTypeID() ||
+                            CFStringGetLength((CFStringRef)text_val) != count) {
+                            memset(out, 0, sizeof(*out));
+                            return AAR_UNAVAILABLE;
                         }
-                    } else {
-                        out->text_count = 0;
-                        out->sel_start = 0;
-                        out->sel_length = 0;
-                        out->has_text = true;
                     }
-                    if (out->has_text && selected.length == 0) {
+                    // Post-read text revision & identity witness: verify count and selection did not change.
+                    int64_t after_count = 0;
+                    CFRange after_sel = {0, 0};
+                    if (!aar_count(focus_el, &after_count) || !aar_range(focus_el, &after_sel) ||
+                        after_count != count || after_sel.location != selected.location ||
+                        after_sel.length != selected.length) {
+                        memset(out, 0, sizeof(*out));
+                        return AAR_STALE;
+                    }
+                    if (count > 0 && text_val) {
+                        CFStringGetCharacters((CFStringRef)text_val, CFRangeMake(0, (CFIndex)count), out->text_units);
+                    }
+                    out->text_count = (size_t)count;
+                    out->sel_start = (size_t)selected.location;
+                    out->sel_length = (size_t)selected.length;
+                    out->has_text = true;
+
+                    if (selected.length == 0) {
                         CFRange line_r = {0, 0};
                         if (aar_visual_line(focus_el, selected.location, count, &line_r)) {
                             out->has_line = true;
@@ -412,20 +483,12 @@ int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_fo
                 }
             }
 
-            // Final revalidation before returning content.
-            if (!AXIsProcessTrusted()) return AAR_PERMISSION;
-            if (IsSecureEventInputEnabled()) {
+            // Final post-read revalidation before returning content.
+            rev = aar_revalidate_witness(app_el, win_el, focus_el, pid, actual_launch, require_foreground, deadline);
+            if (rev != AAR_OK) {
                 memset(out, 0, sizeof(*out));
-                out->is_protected = true;
-                return AAR_PROTECTED;
-            }
-            if (require_foreground) {
-                NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
-                if (!front || front.terminated || front.processIdentifier != pid ||
-                    aa_macos_app_launch_epoch_ms(front.processIdentifier) != actual_launch) {
-                    memset(out, 0, sizeof(*out));
-                    return AAR_STALE;
-                }
+                if (rev == AAR_PROTECTED) out->is_protected = true;
+                return rev;
             }
             return AAR_OK;
         } @catch (NSException *ex) {
@@ -451,7 +514,7 @@ int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_fo
 }
 
 // ---------------------------------------------------------------------------
-// Scoped AXObserver on dedicated CFRunLoop thread
+// Scoped AXObserver on dedicated CFRunLoop thread (all required subscriptions)
 // ---------------------------------------------------------------------------
 
 typedef void (*AAObserverCallback)(uint32_t event_kind, uint64_t timestamp_ms, void *ctx);
@@ -466,6 +529,7 @@ typedef struct {
     bool ready;
     bool started_ok;
     bool stopping;
+    atomic_bool alive;
     CFRunLoopRef run_loop;
 } AAObserverHandle;
 
@@ -482,7 +546,7 @@ static void aar_ax_callback(AXObserverRef observer, AXUIElementRef element, CFSt
     (void)observer;
     (void)element;
     AAObserverHandle *h = (AAObserverHandle *)refcon;
-    if (!h || !h->cb) return;
+    if (!h || !h->cb || !atomic_load(&h->alive)) return;
     uint32_t kind = aar_notif_kind(notification);
     if (kind == 0) return;
     uint64_t ts = (uint64_t)(NSProcessInfo.processInfo.systemUptime * 1000.0);
@@ -503,7 +567,7 @@ static void *aar_observer_thread(void *arg) {
             kAXValueChangedNotification,
         };
         size_t n_notifs = sizeof(notifs) / sizeof(notifs[0]);
-        bool registered_any = false;
+        size_t registered_count = 0;
         @try {
             if (!AXIsProcessTrusted()) goto done;
             if (AXObserverCreate(h->pid, aar_ax_callback, &observer) != kAXErrorSuccess || !observer) {
@@ -511,13 +575,21 @@ static void *aar_observer_thread(void *arg) {
             }
             app_el = AXUIElementCreateApplication(h->pid);
             if (!app_el) goto done;
+            // Require ALL five notifications to register; refuse partial readiness.
             for (size_t i = 0; i < n_notifs; ++i) {
                 AXError err = AXObserverAddNotification(observer, app_el, notifs[i], h);
                 if (err == kAXErrorSuccess || err == kAXErrorNotificationAlreadyRegistered) {
-                    registered_any = true;
+                    registered_count++;
+                } else {
+                    break;
                 }
             }
-            if (!registered_any) goto done;
+            if (registered_count != n_notifs) {
+                for (size_t i = 0; i < registered_count; ++i) {
+                    AXObserverRemoveNotification(observer, app_el, notifs[i]);
+                }
+                goto done;
+            }
             source = AXObserverGetRunLoopSource(observer);
             if (!source) goto done;
             CFRunLoopRef rl = CFRunLoopGetCurrent();
@@ -527,6 +599,7 @@ static void *aar_observer_thread(void *arg) {
             h->run_loop = (CFRunLoopRef)CFRetain(rl);
             h->started_ok = true;
             h->ready = true;
+            atomic_store(&h->alive, true);
             bool already_stopping = h->stopping;
             pthread_cond_signal(&h->ready_cond);
             pthread_mutex_unlock(&h->lock);
@@ -534,17 +607,20 @@ static void *aar_observer_thread(void *arg) {
             if (!already_stopping) {
                 CFRunLoopRun();
             }
+            atomic_store(&h->alive, false);
             CFRunLoopRemoveSource(rl, source, kCFRunLoopDefaultMode);
             for (size_t i = 0; i < n_notifs; ++i) {
                 AXObserverRemoveNotification(observer, app_el, notifs[i]);
             }
         } @catch (NSException *ex) {
             (void)ex;
+            atomic_store(&h->alive, false);
         } @finally {
             if (app_el) CFRelease(app_el);
             if (observer) CFRelease(observer);
         }
     done:
+        atomic_store(&h->alive, false);
         pthread_mutex_lock(&h->lock);
         if (!h->ready) {
             h->ready = true;
@@ -563,6 +639,7 @@ void *aa_macos_observer_start(pid_t pid, AAObserverCallback cb, void *ctx) {
     h->pid = pid;
     h->cb = cb;
     h->ctx = ctx;
+    atomic_init(&h->alive, false);
     pthread_mutex_init(&h->lock, NULL);
     pthread_cond_init(&h->ready_cond, NULL);
     if (pthread_create(&h->thread, NULL, aar_observer_thread, h) != 0) {
@@ -571,11 +648,17 @@ void *aa_macos_observer_start(pid_t pid, AAObserverCallback cb, void *ctx) {
         free(h);
         return NULL;
     }
+    struct timespec ts = aar_deadline_from_now(2);
     pthread_mutex_lock(&h->lock);
-    while (!h->ready) {
-        pthread_cond_wait(&h->ready_cond, &h->lock);
+    int wait_rc = 0;
+    while (!h->ready && wait_rc == 0) {
+        wait_rc = pthread_cond_timedwait(&h->ready_cond, &h->lock, &ts);
     }
-    bool ok = h->started_ok;
+    bool ok = h->ready && h->started_ok;
+    if (!ok) {
+        h->stopping = true;
+        if (h->run_loop) CFRunLoopStop(h->run_loop);
+    }
     pthread_mutex_unlock(&h->lock);
     if (!ok) {
         pthread_join(h->thread, NULL);
@@ -588,9 +671,15 @@ void *aa_macos_observer_start(pid_t pid, AAObserverCallback cb, void *ctx) {
     return h;
 }
 
+bool aa_macos_observer_is_alive(void *handle) {
+    AAObserverHandle *h = (AAObserverHandle *)handle;
+    return h && atomic_load(&h->alive);
+}
+
 void aa_macos_observer_stop(void *handle) {
     AAObserverHandle *h = (AAObserverHandle *)handle;
     if (!h) return;
+    atomic_store(&h->alive, false);
     pthread_mutex_lock(&h->lock);
     h->stopping = true;
     CFRunLoopRef rl = h->run_loop;
@@ -606,11 +695,10 @@ void aa_macos_observer_stop(void *handle) {
 }
 
 // ---------------------------------------------------------------------------
-// Persistent generation-fenced AVSpeechSynthesizer driver + voice enumeration
+// Persistent generation-fenced AVSpeechSynthesizer driver + strict voice check
 // ---------------------------------------------------------------------------
 
 typedef void (*AASpeechEventCallback)(uint32_t event_kind, uint64_t generation, uint64_t mark, uint64_t onset_ms, void *ctx);
-// event_kind: 1=started, 2=finished, 3=cancelled
 
 @interface AAReaderSpeechDelegate : NSObject <AVSpeechSynthesizerDelegate>
 @property(nonatomic) AASpeechEventCallback cb;
@@ -694,6 +782,21 @@ typedef struct {
     dispatch_queue_t queue;
 } AASpeechHandle;
 
+bool aa_macos_voice_exists(const uint8_t *voice_utf8, size_t voice_len) {
+    if (!voice_utf8 || voice_len == 0) return false;
+    @autoreleasepool {
+        @try {
+            NSString *voice_id = [[NSString alloc] initWithBytes:voice_utf8 length:voice_len encoding:NSUTF8StringEncoding];
+            if (!voice_id) return false;
+            AVSpeechSynthesisVoice *v = [AVSpeechSynthesisVoice voiceWithIdentifier:voice_id];
+            return v != nil && [v.identifier isEqualToString:voice_id];
+        } @catch (NSException *ex) {
+            (void)ex;
+            return false;
+        }
+    }
+}
+
 void *aa_macos_speech_create(AASpeechEventCallback cb, void *ctx) {
     @autoreleasepool {
         @try {
@@ -752,6 +855,7 @@ bool aa_macos_speech_speak(
     NSString *voice_id = nil;
     if (voice_utf8 && voice_len > 0) {
         voice_id = [[NSString alloc] initWithBytes:voice_utf8 length:voice_len encoding:NSUTF8StringEncoding];
+        if (!voice_id) return false;
     }
     __block bool ok = false;
     dispatch_sync(h->queue, ^{
@@ -763,9 +867,14 @@ bool aa_macos_speech_speak(
                 AVSpeechUtterance *utt = [AVSpeechUtterance speechUtteranceWithString:text];
                 if (!utt) return;
                 if (voice_id) {
+                    // Strict exact voice identifier match: never silently fall back
+                    // to a language guess or system default voice.
                     AVSpeechSynthesisVoice *v = [AVSpeechSynthesisVoice voiceWithIdentifier:voice_id];
-                    if (!v) v = [AVSpeechSynthesisVoice voiceWithLanguage:voice_id];
-                    if (v) utt.voice = v;
+                    if (!v || ![v.identifier isEqualToString:voice_id]) {
+                        ok = false;
+                        return;
+                    }
+                    utt.voice = v;
                 }
                 if (rate > 0.0f) utt.rate = rate;
                 if (volume >= 0.0f && volume <= 1.0f) utt.volume = volume;
@@ -860,16 +969,16 @@ void aa_macos_list_voices(AAVoiceEnumCallback cb, void *ctx) {
 }
 
 // ---------------------------------------------------------------------------
-// Opt-in fail-open CGEventTap (never installed unless explicitly authorized)
+// Race-free opt-in fail-open CGEventTap
 // ---------------------------------------------------------------------------
 
-// Returns true ONLY if the event should be consumed; false always passes through.
 typedef bool (*AATapKeyCallback)(uint16_t keycode, uint64_t flags, bool is_down, bool is_repeat, void *ctx);
 
 typedef struct {
     AATapKeyCallback cb;
     void *ctx;
     atomic_bool enabled;
+    atomic_bool alive;
     pthread_t thread;
     pthread_mutex_t lock;
     pthread_cond_t ready_cond;
@@ -885,12 +994,16 @@ static CGEventRef aar_tap_callback(CGEventTapProxy proxy, CGEventType type, CGEv
     AATapHandle *h = (AATapHandle *)userInfo;
     if (!h) return event;
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
-        if (atomic_load(&h->enabled) && h->tap) {
-            CGEventTapEnable(h->tap, true);
+        if (atomic_load(&h->enabled) && atomic_load(&h->alive)) {
+            pthread_mutex_lock(&h->lock);
+            if (h->tap && !h->stopping) {
+                CGEventTapEnable(h->tap, true);
+            }
+            pthread_mutex_unlock(&h->lock);
         }
         return event;
     }
-    if (!atomic_load(&h->enabled)) return event;
+    if (!atomic_load(&h->enabled) || !atomic_load(&h->alive)) return event;
     if (IsSecureEventInputEnabled()) return event;
     if (type != kCGEventKeyDown && type != kCGEventKeyUp) return event;
     int64_t keycode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
@@ -899,7 +1012,7 @@ static CGEventRef aar_tap_callback(CGEventTapProxy proxy, CGEventType type, CGEv
     bool is_down = (type == kCGEventKeyDown);
     bool is_repeat = CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) != 0;
     if (h->cb && h->cb((uint16_t)keycode, flags, is_down, is_repeat, h->ctx)) {
-        return NULL; // Explicitly consumed command chord or its paired key-up
+        return NULL;
     }
     return event;
 }
@@ -908,10 +1021,11 @@ static void *aar_tap_thread(void *arg) {
     AATapHandle *h = (AATapHandle *)arg;
     @autoreleasepool {
         CFRunLoopSourceRef source = NULL;
+        CFMachPortRef tap = NULL;
         @try {
             if (!CGPreflightListenEventAccess()) goto done;
             CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp);
-            CFMachPortRef tap = CGEventTapCreate(
+            tap = CGEventTapCreate(
                 kCGHIDEventTap,
                 kCGHeadInsertEventTap,
                 kCGEventTapOptionDefault,
@@ -923,6 +1037,7 @@ static void *aar_tap_thread(void *arg) {
             source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
             if (!source) {
                 CFRelease(tap);
+                tap = NULL;
                 goto done;
             }
             CFRunLoopRef rl = CFRunLoopGetCurrent();
@@ -934,6 +1049,7 @@ static void *aar_tap_thread(void *arg) {
             h->run_loop = (CFRunLoopRef)CFRetain(rl);
             h->started_ok = true;
             h->ready = true;
+            atomic_store(&h->alive, true);
             bool already_stopping = h->stopping;
             pthread_cond_signal(&h->ready_cond);
             pthread_mutex_unlock(&h->lock);
@@ -941,15 +1057,36 @@ static void *aar_tap_thread(void *arg) {
             if (!already_stopping) {
                 CFRunLoopRun();
             }
+
+            // Clear h->tap under lock BEFORE invalidating/releasing so
+            // aa_macos_tap_disable can never touch a released CFMachPortRef.
+            atomic_store(&h->alive, false);
+            atomic_store(&h->enabled, false);
+            pthread_mutex_lock(&h->lock);
+            h->tap = NULL;
+            pthread_mutex_unlock(&h->lock);
+
             CGEventTapEnable(tap, false);
             CFRunLoopRemoveSource(rl, source, kCFRunLoopCommonModes);
             CFMachPortInvalidate(tap);
             CFRelease(source);
             CFRelease(tap);
+            tap = NULL;
+            source = NULL;
         } @catch (NSException *ex) {
             (void)ex;
+            atomic_store(&h->alive, false);
+            pthread_mutex_lock(&h->lock);
+            h->tap = NULL;
+            pthread_mutex_unlock(&h->lock);
+            if (source) CFRelease(source);
+            if (tap) {
+                CFMachPortInvalidate(tap);
+                CFRelease(tap);
+            }
         }
     done:
+        atomic_store(&h->alive, false);
         pthread_mutex_lock(&h->lock);
         if (!h->ready) {
             h->ready = true;
@@ -968,6 +1105,7 @@ void *aa_macos_tap_start(AATapKeyCallback cb, void *ctx) {
     h->cb = cb;
     h->ctx = ctx;
     atomic_init(&h->enabled, true);
+    atomic_init(&h->alive, false);
     pthread_mutex_init(&h->lock, NULL);
     pthread_cond_init(&h->ready_cond, NULL);
     if (pthread_create(&h->thread, NULL, aar_tap_thread, h) != 0) {
@@ -976,11 +1114,18 @@ void *aa_macos_tap_start(AATapKeyCallback cb, void *ctx) {
         free(h);
         return NULL;
     }
+    struct timespec ts = aar_deadline_from_now(2);
     pthread_mutex_lock(&h->lock);
-    while (!h->ready) {
-        pthread_cond_wait(&h->ready_cond, &h->lock);
+    int wait_rc = 0;
+    while (!h->ready && wait_rc == 0) {
+        wait_rc = pthread_cond_timedwait(&h->ready_cond, &h->lock, &ts);
     }
-    bool ok = h->started_ok;
+    bool ok = h->ready && h->started_ok;
+    if (!ok) {
+        h->stopping = true;
+        atomic_store(&h->enabled, false);
+        if (h->run_loop) CFRunLoopStop(h->run_loop);
+    }
     pthread_mutex_unlock(&h->lock);
     if (!ok) {
         pthread_join(h->thread, NULL);
@@ -993,28 +1138,34 @@ void *aa_macos_tap_start(AATapKeyCallback cb, void *ctx) {
     return h;
 }
 
+bool aa_macos_tap_is_alive(void *handle) {
+    AATapHandle *h = (AATapHandle *)handle;
+    return h && atomic_load(&h->alive);
+}
+
 void aa_macos_tap_disable(void *handle) {
     AATapHandle *h = (AATapHandle *)handle;
     if (!h) return;
     atomic_store(&h->enabled, false);
     pthread_mutex_lock(&h->lock);
-    CFMachPortRef tap = h->tap;
-    pthread_mutex_unlock(&h->lock);
-    if (tap) {
-        CGEventTapEnable(tap, false);
+    if (h->tap) {
+        CGEventTapEnable(h->tap, false);
     }
+    pthread_mutex_unlock(&h->lock);
 }
 
 void aa_macos_tap_stop(void *handle) {
     AATapHandle *h = (AATapHandle *)handle;
     if (!h) return;
     atomic_store(&h->enabled, false);
+    atomic_store(&h->alive, false);
     pthread_mutex_lock(&h->lock);
     h->stopping = true;
-    CFMachPortRef tap = h->tap;
+    if (h->tap) {
+        CGEventTapEnable(h->tap, false);
+    }
     CFRunLoopRef rl = h->run_loop;
     pthread_mutex_unlock(&h->lock);
-    if (tap) CGEventTapEnable(tap, false);
     if (rl) CFRunLoopStop(rl);
     pthread_join(h->thread, NULL);
     if (h->run_loop) CFRelease(h->run_loop);

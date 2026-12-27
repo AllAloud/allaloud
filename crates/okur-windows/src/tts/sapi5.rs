@@ -62,6 +62,19 @@ impl Sapi5Engine {
             })
         }
     }
+
+    /// Live COM readback of the currently active SAPI 5 voice token ID.
+    pub fn active_voice_id(&self) -> Option<String> {
+        // SAFETY: read-only COM GetVoice/GetId query on a valid ISpVoice.
+        unsafe {
+            self.voice
+                .GetVoice()
+                .ok()
+                .and_then(|token| token.GetId().ok())
+                .map(owned)
+                .filter(|id| !id.is_empty())
+        }
+    }
 }
 
 impl TtsEngine for Sapi5Engine {

@@ -1,6 +1,6 @@
-//! Verified local SAPI 5 speech output with selected voice identity readback,
+//! Verified local SAPI 5 speech output with actual COM voice token readback,
 //! bounded output queue (capacity 32), generation-safe cancellation, and
-//! content-free latency receipts. No silent/provider/network fallback.
+//! accurately labeled async submission latency receipts. No silent fallback.
 use super::sapi5::Sapi5Engine;
 use okur_runtime::{LatencyRing, LatencySummary, SessionGate, TtsEngine, TtsError};
 use std::collections::VecDeque;
@@ -17,15 +17,18 @@ struct QueuedUtterance {
 }
 
 /// Content-free receipt of verified SAPI 5 speech execution.
+/// `submission_latency` measures asynchronous `ISpVoice::Speak(SPF_ASYNC)` call
+/// return time, NOT audible audio onset.
 #[derive(Clone, Debug, Default)]
 pub struct VerifiedSapiReceipt {
     pub voice_id: String,
     pub voice_name: String,
     pub spoken_count: u64,
     pub interrupted_count: u64,
+    pub speech_errors: u64,
     pub dropped_overflow: u64,
     pub stale_dropped: u64,
-    pub onset_latency: LatencySummary,
+    pub submission_latency: LatencySummary,
     pub idle_on_exit: bool,
 }
 
@@ -38,14 +41,16 @@ pub struct VerifiedSapi5 {
     queue: VecDeque<QueuedUtterance>,
     spoken_count: u64,
     interrupted_count: u64,
+    speech_errors: u64,
     dropped_overflow: u64,
     stale_dropped: u64,
-    onset: LatencyRing,
+    submission_ms: LatencyRing,
 }
 
 impl VerifiedSapi5 {
-    /// Initialize SAPI 5 strictly: fails if COM/SAPI startup fails or if a
-    /// requested voice cannot be selected and read back.
+    /// Initialize SAPI 5 strictly: requires live COM `GetVoice()->GetId()`
+    /// readback matching the requested or active default voice. Never silently
+    /// falls back to another voice if readback fails or mismatches.
     pub fn start(gate: Arc<SessionGate>, requested_voice: Option<&str>) -> Result<Self, TtsError> {
         let mut engine = Sapi5Engine::new()?;
         let voices = engine.get_voices();
@@ -60,21 +65,26 @@ impl VerifiedSapi5 {
                 .find(|v| v.id == wanted || v.name == wanted)
                 .ok_or_else(|| TtsError::VoiceNotFound(wanted.to_owned()))?;
             engine.set_voice(&found.id)?;
-            (found.id.clone(), found.name.clone())
+            let readback = engine.active_voice_id().ok_or_else(|| {
+                TtsError::InitFailed("SAPI 5 GetVoice readback failed after SetVoice".into())
+            })?;
+            if readback != found.id {
+                return Err(TtsError::InitFailed(
+                    "SAPI 5 active voice readback did not match requested voice".into(),
+                ));
+            }
+            (readback, found.name.clone())
         } else {
-            let default_id = engine.default_voice().unwrap_or_default();
-            let found = voices
-                .iter()
-                .find(|v| v.id == default_id)
-                .or_else(|| voices.first())
-                .ok_or_else(|| TtsError::InitFailed("No default SAPI 5 voice".into()))?;
-            (found.id.clone(), found.name.clone())
+            let readback = engine.active_voice_id().ok_or_else(|| {
+                TtsError::InitFailed("SAPI 5 active default voice readback unavailable".into())
+            })?;
+            let found = voices.iter().find(|v| v.id == readback).ok_or_else(|| {
+                TtsError::InitFailed(
+                    "SAPI 5 active default voice not present in enumerated voices".into(),
+                )
+            })?;
+            (readback, found.name.clone())
         };
-        if voice_id.is_empty() {
-            return Err(TtsError::InitFailed(
-                "Selected SAPI 5 voice identity could not be read back".into(),
-            ));
-        }
         Ok(Self {
             engine,
             gate,
@@ -83,9 +93,10 @@ impl VerifiedSapi5 {
             queue: VecDeque::with_capacity(MAX_QUEUED_UTTERANCES),
             spoken_count: 0,
             interrupted_count: 0,
+            speech_errors: 0,
             dropped_overflow: 0,
             stale_dropped: 0,
-            onset: LatencyRing::new(256),
+            submission_ms: LatencyRing::new(256),
         })
     }
 
@@ -95,6 +106,10 @@ impl VerifiedSapi5 {
 
     pub fn voice_name(&self) -> &str {
         &self.voice_name
+    }
+
+    pub fn speech_errors(&self) -> u64 {
+        self.speech_errors
     }
 
     /// Enqueue an utterance in the bounded queue. Interrupts advance the output
@@ -131,10 +146,15 @@ impl VerifiedSapi5 {
         self.queue.clear();
         let _ = self.gate.advance_output_epoch();
         self.interrupted_count = self.interrupted_count.saturating_add(1);
-        self.engine.stop()
+        let res = self.engine.stop();
+        if res.is_err() {
+            self.speech_errors = self.speech_errors.saturating_add(1);
+        }
+        res
     }
 
-    /// Pump at most one ready utterance to SAPI 5 while discarding any stale-epoch items.
+    /// Pump at most one ready utterance to SAPI 5 while discarding stale-epoch items.
+    /// Propagates native SAPI errors and records them in `speech_errors`.
     pub fn pump(&mut self) -> Result<(), TtsError> {
         if self.gate.is_retired() {
             self.queue.clear();
@@ -154,11 +174,18 @@ impl VerifiedSapi5 {
             return Ok(());
         }
         let t0 = Instant::now();
-        self.engine.speak(&item.text, item.interrupt)?;
-        let elapsed_ms = t0.elapsed().as_millis() as u64;
-        self.onset.push(elapsed_ms);
-        self.spoken_count = self.spoken_count.saturating_add(1);
-        Ok(())
+        match self.engine.speak(&item.text, item.interrupt) {
+            Ok(()) => {
+                let elapsed_ms = t0.elapsed().as_millis() as u64;
+                self.submission_ms.push(elapsed_ms);
+                self.spoken_count = self.spoken_count.saturating_add(1);
+                Ok(())
+            }
+            Err(err) => {
+                self.speech_errors = self.speech_errors.saturating_add(1);
+                Err(err)
+            }
+        }
     }
 
     pub fn is_speaking(&self) -> bool {
@@ -169,17 +196,32 @@ impl VerifiedSapi5 {
     pub fn shutdown(mut self, timeout: Duration) -> VerifiedSapiReceipt {
         let _ = self.cancel_all();
         let wait_ms = u32::try_from(timeout.as_millis()).unwrap_or(2000).min(5000);
-        let _ = self.engine.wait_until_done(wait_ms);
+        if self.engine.wait_until_done(wait_ms).is_err() {
+            self.speech_errors = self.speech_errors.saturating_add(1);
+        }
         let idle = !self.engine.is_speaking();
         VerifiedSapiReceipt {
             voice_id: self.voice_id,
             voice_name: self.voice_name,
             spoken_count: self.spoken_count,
             interrupted_count: self.interrupted_count,
+            speech_errors: self.speech_errors,
             dropped_overflow: self.dropped_overflow,
             stale_dropped: self.stale_dropped,
-            onset_latency: self.onset.summary(),
+            submission_latency: self.submission_ms.summary(),
             idle_on_exit: idle,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_requested_voice_is_rejected_without_fallback() {
+        let gate = SessionGate::new(1);
+        let res = VerifiedSapi5::start(gate, Some("AllAloud-NonExistent-Voice-ID-9999"));
+        assert!(matches!(res, Err(TtsError::VoiceNotFound(_))));
     }
 }

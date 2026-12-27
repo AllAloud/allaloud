@@ -53,6 +53,27 @@ Base commit: `1ce774511caffa99ffb591434daa3e7c5f118297` on `integration/xa11y-up
 - **Real Finder (`--app-read --allow-background`)**: PASS (`ax_reads: 1`, `commands: 1`, `logical_utterances: 2`, `ax_p50_ms: 94`) after fixing `launchDate == nil` via `sysctl(KERN_PROC_PID)` `p_starttime`.
 - **Observed native quirk (`--fixture-text`)**: `aa_macos_fixture_read` queries `kAXFocusedApplicationAttribute` on `AXUIElementCreateSystemWide()`, which returned `AA_STALE` when `AllAloudValidation.app` was launched from a background shell without interactive Cmd+Tab/click foregrounding. Owner-interactive foregrounding is required for `--fixture-text` / `--fixture-speak`.
 
+## Independent review remediation (post-438de16e)
+
+Following independent review of `438de16e44216be47ca5c88a893dde47e45c6581` (CI run [52184930707](https://github.com/AllAloud/allaloud/actions/runs/52184930707), 5/5 jobs green), all listed safety and speech defects were remediated and the native macOS AppKit settings helper (`9e0076fa6f60b7628806a41017aa42f318f70cb2`) was integrated on `integration/xa11y-upstream`:
+
+- **Windows (`scoped_reader.rs`, `hook/target_gate.rs`, `hook/windows.rs`, `tts/verified.rs`, `preview.rs`)**:
+  - Replaced unbounded `SendMessageW` with bounded `SendMessageTimeoutW` (`SMTO_ABORTIFHUNG | SMTO_NORMAL`, 150 ms); rejected timeouts and malformed UTF-16 selections with `ScopedError::Malformed` (no fabricated caret `0`).
+  - Replaced `.contains("EDIT")` with an explicit native edit class allowlist (`EDIT`, `RICHEDIT20W`, `RICHEDIT50W`, `RICHEDIT60W`, `RICHEDITD2DPT`, `SCINTILLA`) and rejected failed/null `GetGUIThreadInfo` with `ScopedError::UnknownFocus` (no fallback to foreground window). Revalidated exact incarnation, foreground HWND, focused HWND, and `native_window_text_allowed` before and after content reads.
+  - Bound `TargetAuthority` to `(pid, fg_hwnd, focus_hwnd, generation)` and verified live `GetForegroundWindow()` directly inside `WH_KEYBOARD_LL` before `typed_char()` or consumption.
+  - Separated `synthetic_probes` vs `interactive_commands` in receipts; wired generation-stamped bounded command admission for `--allow-hook`; cleared engine focus, cancelled speech, and drained queued commands on target/permission loss; propagated hook/speech retirement failures as `status: "retirement-failed"` (exit 1).
+  - Required live COM `ISpVoice::GetVoice()->GetId()` readback in `VerifiedSapi5::start` (no silent fallback to first voice) and relabeled async `Speak` timing accurately as `submission_latency` (`submit_p50_ms` / `submit_p95_ms`).
+  - Re-qualified on Windows 11 ARM64 (`okur.exe` SHA-256 `d6fa4c8e1cee1b6eccc4bb116bb2ef5cd55a193f97cd277519b450d2b39cbe55`): ordinary WinForms fixture (`reads: 26`, `synthetic_probes: 4`, `read_p99_ms: 0`), `ES_PASSWORD` fixture (`reads: 0`, `protected_refusals: 21`), real Notepad EN/HE/RU (`reads: 26`, `synthetic_probes: 4`, `logical_utterances: 5`, `read_p99_ms: 0`, `SPI_UNCHANGED=true`).
+- **macOS (`reader_native.m`, `reader_native.rs`, `session.rs`, `macos-lab.rs`)**:
+  - Denied `AXUnknown` subrole and unverified fallback window targets; added `CFHash(focus_el)` element identity to distinguish controls with identical role/title; revalidated incarnation, foreground, window, focus (`CFEqual`), and text revision witnesses (`count` + `selectedRange`) before/after `AXStringForRange` under a 1.5 s cumulative deadline.
+  - Required all 5 `AXObserver` notifications to register (refusing partial readiness), bounded worker readiness waits (`pthread_cond_timedwait` 2 s), tracked `alive` flags for spontaneous run-loop exit, and cleared `h->tap = NULL` under mutex before `CFMachPortInvalidate`/`CFRelease`.
+  - Replaced boolean tap admission with generation-stamped `TapAuthority` checked against live `frontmost_pid()` at key admission and again before execution; revoked admission, stopped speech, cleared engine focus, and drained queued signals on refresh failure.
+  - Enforced exact `AVSpeechSynthesisVoice voiceWithIdentifier:` validation (no silent language/default fallback) and propagated speech/retirement failures.
+  - Disallowed `--allow-background` in active `--speak`/`--allow-tap` sessions and required `--await-supervisor --lease-id <32-hex>` closed-pipe framing (`AllAloud-macos-session-v1 <id>\n`).
+  - Re-qualified on Apple Silicon (`macos-lab` SHA-256 `c0f181c77d6f24534bfa9aeb24d137ccbf952f70396cbcb48f811e9e077949a9`, 32/32 tests pass): background+speech refused (exit 2), unsupervised tap refused (exit 2), real TextEdit EN/HE/RU `--app-read` (`ax_p50_ms: 184`, `synthetic_probes: 4`) and `--session` (`observer: true`, `exit_reason: stop-file`, `ax_p50_ms: 79`).
+- **Native macOS Settings UI (`crates/okur-macos-ui`, cherry-picked `9e0076fa`)**:
+  - Compiled natively on Apple Silicon (`target/debug/okur-macos-ui`, `Mach-O 64-bit executable arm64`, SHA-256 `7a9546cb0169774b1b545cf1ae4d1f7572988f3268c1bcf6e54c9a7756204a2e`), 9/9 tests pass, strict Clippy pass, host-mode stdin EOF and unsupported frame handling verified cleanly, `panic!` removed from test to satisfy `.agents/scripts/check-sources.ps1`, and added build/test/Clippy to `.github/workflows/xa11y-foundation.yml`.
+
 ## Owner-authorized tests ready to run
 
 Keep VoiceOver / incumbent Windows reader available. No global auto-start or persistent settings are modified.

@@ -209,11 +209,13 @@ impl okur_core::speech::SpeechOutput for SupervisedSpeechBridge {
 
 /// Explicitly authorized, independently stoppable scoped native reader session.
 /// Uses the exact same PreviewLease (no SPI flag mutation, no disk profile writes,
-/// no incumbent takeover), scoped to `target_pid` incarnation with fail-open
-/// protected-input gating and optional verified local SAPI 5 speech.
+/// no incumbent takeover), scoped to `target_pid` incarnation with live-foreground
+/// verified TargetAuthority, real safely scoped command admission when `--allow-hook`
+/// is set, and verified local SAPI 5 speech with COM token readback.
 pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
-    use okur_core::input::{Key, KeyEvent, Modifiers};
-    use okur_core::{AomNode, Role, ScreenReaderEngine, VirtualBuffer, VirtualCursor};
+    use okur_core::event::{AccessibilityEvent, FocusEvent, Role};
+    use okur_core::input::{Key, KeyAction, KeyEvent, Modifiers};
+    use okur_core::{AomNode, ScreenReaderEngine, VirtualBuffer, VirtualCursor};
     use okur_runtime::KeyboardHook;
     use okur_windows::hook::target_gate::{self, TargetAuthority};
     use okur_windows::scoped_reader::{process_incarnation, ScopedSessionHarness};
@@ -241,7 +243,7 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
     };
 
     let mut harness = ScopedSessionHarness::new(u64::from(std::process::id()));
-    let _ = target_gate::set(TargetAuthority::UnrelatedFailOpen);
+    let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
 
     let sapi_shared = if args.speak {
         match okur_windows::VerifiedSapi5::start(Arc::clone(&harness.gate), args.voice) {
@@ -256,11 +258,6 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
     } else {
         Arc::new(Mutex::new(None))
     };
-    let voice_verified = sapi_shared
-        .lock()
-        .ok()
-        .and_then(|g| g.as_ref().map(|s| s.voice_name().to_owned()))
-        .unwrap_or_default();
 
     let logical_count = Arc::new(Mutex::new(0u64));
     let bridge = SupervisedSpeechBridge {
@@ -275,11 +272,37 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
     );
     engine.app_mode = okur_core::engine::AppMode::NativeControl;
 
+    // Bounded generation-stamped command channel for real interactive hook input.
+    let (cmd_tx, cmd_rx) = mpsc::sync_channel::<(u64, KeyEvent)>(32);
     let mut hook = if args.allow_hook {
         let mut h = okur_windows::hook::windows::WindowsKeyboardHook::new();
-        // Passive fail-open callback: never consumes ordinary keys in supervised session.
-        if h.start(Box::new(|_ev| okur_core::input::KeyAction::PassThrough))
-            .is_err()
+        let tx = cmd_tx.clone();
+        if h.start(Box::new(move |ev: KeyEvent| {
+            // Only admit explicit non-typing Okur chords when live target authority holds.
+            // Ordinary keys ALWAYS fail open (PassThrough).
+            if !ev.is_down {
+                return KeyAction::PassThrough;
+            }
+            let is_okur_chord = ev.modifiers.insert
+                && matches!(
+                    ev.key,
+                    Key::Alpha('T') | Key::UpArrow | Key::DownArrow | Key::Numpad5 | Key::Tab
+                );
+            let is_silence = ev.key == Key::Control && !ev.modifiers.alt && !ev.modifiers.win;
+            if !is_okur_chord && !is_silence {
+                return KeyAction::PassThrough;
+            }
+            if target_gate::current() != TargetAuthority::Admitted {
+                return KeyAction::PassThrough;
+            }
+            let gen = target_gate::generation();
+            if tx.try_send((gen, ev)).is_ok() && is_okur_chord {
+                KeyAction::Consume
+            } else {
+                KeyAction::PassThrough
+            }
+        }))
+        .is_err()
         {
             target_gate::reset_unrestricted();
             harness.gate.retire();
@@ -315,8 +338,11 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
     }
 
     let deadline = Instant::now() + Duration::from_millis(args.hold_ms);
-    let mut initial_commands_done = false;
-    let mut commands_executed: u64 = 0;
+    let mut initial_probes_done = false;
+    let mut synthetic_probes: u64 = 0;
+    let mut interactive_commands: u64 = 0;
+    let mut stale_commands_dropped: u64 = 0;
+    let mut speech_pump_errors: u64 = 0;
     let mut exit_reason = "hold-deadline";
 
     while Instant::now() < deadline {
@@ -337,36 +363,68 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
             break;
         }
 
-        if harness
-            .poll_once(incarnation, args.require_foreground)
-            .is_ok()
-        {
-            while let Some(admitted) = harness.rx.try_recv_current() {
-                engine.handle_accessibility_event(&admitted.event);
-                if !initial_commands_done {
-                    initial_commands_done = true;
-                    let m_insert = Modifiers {
-                        insert: true,
-                        ..Modifiers::none()
-                    };
-                    let probe_keys = [
-                        KeyEvent::new(Key::Alpha('T'), m_insert, true),
-                        KeyEvent::new(Key::Numpad5, Modifiers::none(), true),
-                        KeyEvent::new(Key::Numpad5, m_insert, true),
-                        KeyEvent::new(Key::UpArrow, m_insert, true),
-                    ];
-                    for (i, mut key) in probe_keys.into_iter().enumerate() {
-                        key.time_ms = 1000 * (i as u64 + 1);
-                        engine.handle_key_event(&key);
-                        commands_executed = commands_executed.saturating_add(1);
+        match harness.poll_once(incarnation, args.require_foreground) {
+            Ok(_) => {
+                while let Some(admitted) = harness.rx.try_recv_current() {
+                    engine.handle_accessibility_event(&admitted.event);
+                    if !initial_probes_done && !args.allow_hook {
+                        // Synthetic read-only probes only when no live hook is active.
+                        initial_probes_done = true;
+                        let m_insert = Modifiers {
+                            insert: true,
+                            ..Modifiers::none()
+                        };
+                        let probe_keys = [
+                            KeyEvent::new(Key::Alpha('T'), m_insert, true),
+                            KeyEvent::new(Key::Numpad5, Modifiers::none(), true),
+                            KeyEvent::new(Key::Numpad5, m_insert, true),
+                            KeyEvent::new(Key::UpArrow, m_insert, true),
+                        ];
+                        for (i, mut key) in probe_keys.into_iter().enumerate() {
+                            key.time_ms = 1000 * (i as u64 + 1);
+                            engine.handle_key_event(&key);
+                            synthetic_probes = synthetic_probes.saturating_add(1);
+                        }
                     }
                 }
+            }
+            Err(_) => {
+                // On any target/permission/protected loss: cancel pending speech,
+                // clear prior engine text snapshot, and discard queued commands.
+                if let Ok(mut guard) = sapi_shared.lock() {
+                    if let Some(sapi) = guard.as_mut() {
+                        if sapi.cancel_all().is_err() {
+                            speech_pump_errors = speech_pump_errors.saturating_add(1);
+                        }
+                    }
+                }
+                let mut cleared = FocusEvent::new(Role::Generic);
+                cleared.content_denied = true;
+                engine.handle_accessibility_event(&AccessibilityEvent::Focus(cleared));
+                while cmd_rx.try_recv().is_ok() {
+                    stale_commands_dropped = stale_commands_dropped.saturating_add(1);
+                }
+            }
+        }
+
+        // Execute admitted interactive keyboard commands only if target authority
+        // and generation still match.
+        while let Ok((cmd_gen, key)) = cmd_rx.try_recv() {
+            if target_gate::current() == TargetAuthority::Admitted
+                && cmd_gen == target_gate::generation()
+            {
+                engine.handle_key_event(&key);
+                interactive_commands = interactive_commands.saturating_add(1);
+            } else {
+                stale_commands_dropped = stale_commands_dropped.saturating_add(1);
             }
         }
 
         if let Ok(mut guard) = sapi_shared.lock() {
             if let Some(sapi) = guard.as_mut() {
-                let _ = sapi.pump();
+                if sapi.pump().is_err() {
+                    speech_pump_errors = speech_pump_errors.saturating_add(1);
+                }
             }
         }
 
@@ -374,10 +432,12 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
     }
 
     // Strict independent teardown: hook -> target gate -> session gate -> speech -> lease.
-    if let Some(mut h) = hook.take() {
+    let hook_retired_ok = if let Some(mut h) = hook.take() {
         okur_windows::hook::windows::emergency_disable_interception();
-        let _ = h.stop();
-    }
+        h.stop().is_ok()
+    } else {
+        true
+    };
     target_gate::reset_unrestricted();
     harness.gate.retire();
 
@@ -386,34 +446,56 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
         .ok()
         .and_then(|mut g| g.take())
         .map(|s| s.shutdown(Duration::from_secs(2)));
-    let (speech_spoken, speech_idle, onset_p50) = match sapi_receipt {
-        Some(r) => (r.spoken_count, r.idle_on_exit, r.onset_latency.p50_ms),
-        None => (0, true, 0),
+    let (speech_spoken, speech_idle, speech_errors, submit_p50, submit_p95) = match sapi_receipt {
+        Some(r) => (
+            r.spoken_count,
+            r.idle_on_exit,
+            r.speech_errors.saturating_add(speech_pump_errors),
+            r.submission_latency.p50_ms,
+            r.submission_latency.p95_ms,
+        ),
+        None => (0, true, speech_pump_errors, 0, 0),
     };
     let logical_utterances = logical_count.lock().map(|n| *n).unwrap_or(0);
     let lat = harness.latency_summary();
 
     drop(lease);
-    let _ = voice_verified;
+    let clean_retirement = hook_retired_ok && speech_idle && speech_errors == 0;
+    let status = if clean_retirement {
+        "retired"
+    } else {
+        "retirement-failed"
+    };
     if receipt(&format!(
-        r#"{{"event":"supervised-session","status":"retired","reason":"{exit_reason}","reads":{},"commands":{},"logical_utterances":{},"protected_refusals":{},"wrong_target_refusals":{},"read_p50_ms":{},"read_p95_ms":{},"read_p99_ms":{},"speech_spoken":{},"speech_idle":{},"onset_p50_ms":{},"global_flag_touched":false,"audible_verified":false}}"#,
+        r#"{{"event":"supervised-session","status":"{status}","reason":"{exit_reason}","reads":{},"synthetic_probes":{},"interactive_commands":{},"stale_commands_dropped":{},"logical_utterances":{},"protected_refusals":{},"unknown_focus_refusals":{},"wrong_target_refusals":{},"timeout_errors":{},"read_p50_ms":{},"read_p95_ms":{},"read_p99_ms":{},"speech_spoken":{},"speech_errors":{},"speech_idle":{},"hook_retired":{},"submit_p50_ms":{},"submit_p95_ms":{},"global_flag_touched":false,"audible_verified":false}}"#,
         harness.reads,
-        commands_executed,
+        synthetic_probes,
+        interactive_commands,
+        stale_commands_dropped,
         logical_utterances,
         harness.protected_refusals,
+        harness.unknown_focus_refusals,
         harness.wrong_target_refusals,
+        harness.timeout_errors,
         lat.p50_ms,
         lat.p95_ms,
         lat.p99_ms,
         speech_spoken,
+        speech_errors,
         speech_idle,
-        onset_p50
+        hook_retired_ok,
+        submit_p50,
+        submit_p95
     ))
     .is_err()
     {
         return 1;
     }
-    0
+    if clean_retirement {
+        0
+    } else {
+        1
+    }
 }
 
 #[cfg(test)]

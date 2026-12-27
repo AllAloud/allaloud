@@ -1,7 +1,9 @@
 //! Scoped native Windows acquisition for supervised sessions.
 //! Verifies exact process incarnation (PID + creation FILETIME), foreground HWND
-//! ownership, and pre-acquisition password/protected checks before any content read.
-//! Zero desktop-wide fallback on loss of authority.
+//! and focused HWND ownership (no fallback on failed GetGUIThreadInfo), explicit
+//! native edit class allowlist, pre/post-read protection revalidation, and
+//! bounded SendMessageTimeoutW calls (no unbounded synchronous SendMessageW and
+//! no fabricated caret zero on malformed UTF-16 selections).
 use crate::hook::target_gate::{self, TargetAuthority};
 use crate::uia_bridge::native_window_text_allowed;
 use okur_core::event::{AccessibilityEvent, FocusEvent, Role, TextContext};
@@ -11,16 +13,18 @@ use okur_runtime::{
 };
 use std::sync::Arc;
 use std::time::Instant;
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowTextW, GetWindowThreadProcessId,
-    GUITHREADINFO,
+    SendMessageTimeoutW, GUITHREADINFO, SMTO_ABORTIFHUNG, SMTO_NORMAL, WM_GETTEXT,
+    WM_GETTEXTLENGTH,
 };
 
 const MAX_SCOPED_TEXT_CHARS: usize = 16_384;
+const SEND_MSG_TIMEOUT_MS: u32 = 150;
 
 /// Immutable process incarnation witness (PID + kernel creation timestamp).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -33,7 +37,10 @@ pub struct ProcessIncarnation {
 pub enum ScopedError {
     WrongTarget,
     StaleIncarnation,
+    UnknownFocus,
     Protected,
+    Timeout,
+    Malformed,
     Unavailable,
 }
 
@@ -75,6 +82,17 @@ pub fn process_incarnation(pid: u32) -> Option<ProcessIncarnation> {
     }
 }
 
+/// Explicit allowlist of standard native Win32 edit classes whose ES_PASSWORD
+/// style and EM_GETSEL/WM_GETTEXT contracts are known. Never match arbitrary
+/// class names merely containing the substring "EDIT".
+pub fn is_admitted_native_edit_class(class: &str) -> bool {
+    let upper = class.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "EDIT" | "RICHEDIT20W" | "RICHEDIT50W" | "RICHEDIT60W" | "RICHEDITD2DPT" | "SCINTILLA"
+    )
+}
+
 fn read_window_title(hwnd: HWND) -> String {
     let mut buf = [0u16; 512];
     // SAFETY: initialized stack buffer, bounded length.
@@ -87,74 +105,54 @@ fn read_window_title(hwnd: HWND) -> String {
         .unwrap_or_default()
 }
 
-fn read_class_name(hwnd: HWND) -> String {
+fn read_class_name(hwnd: HWND) -> Option<String> {
     let mut buf = [0u16; 128];
     // SAFETY: initialized stack buffer, bounded length.
     let len = unsafe { GetClassNameW(hwnd, &mut buf) };
-    let Ok(n) = usize::try_from(len) else {
-        return String::new();
-    };
-    buf.get(..n)
-        .map(String::from_utf16_lossy)
-        .unwrap_or_default()
-}
-
-fn is_edit_class(class: &str) -> bool {
-    let upper = class.to_ascii_uppercase();
-    upper.contains("EDIT") || upper.contains("RICHEDIT") || upper.contains("SCINTILLA")
-}
-
-/// Read bounded text and caret from a verified non-protected native edit HWND
-/// using EM_GETSEL + WM_GETTEXTLENGTH + WM_GETTEXT. Never called on password controls.
-fn read_native_edit_text(hwnd: HWND) -> Option<TextContext> {
-    use windows::Win32::Foundation::{LPARAM, WPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_GETTEXT, WM_GETTEXTLENGTH};
-    const EM_GETSEL: u32 = 0x00B0;
-
-    if !native_window_text_allowed(hwnd) {
+    let n = usize::try_from(len).ok()?;
+    if n == 0 || n >= buf.len() {
         return None;
     }
-    // SAFETY: hwnd is verified non-password and belongs to the admitted target process.
-    let total_len =
-        unsafe { SendMessageW(hwnd, WM_GETTEXTLENGTH, Some(WPARAM(0)), Some(LPARAM(0))).0 };
-    let count = usize::try_from(total_len).ok()?;
-    if count > MAX_SCOPED_TEXT_CHARS {
-        return None;
-    }
-    let mut buf = vec![0u16; count.saturating_add(1)];
-    // SAFETY: buf has capacity count + 1 UTF-16 units for NUL termination.
-    let copied = unsafe {
-        SendMessageW(
+    Some(String::from_utf16_lossy(buf.get(..n)?))
+}
+
+fn send_bounded(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> Result<usize, ScopedError> {
+    let mut result: usize = 0;
+    // SAFETY: SendMessageTimeoutW bounds execution to SEND_MSG_TIMEOUT_MS and aborts if hung.
+    let status = unsafe {
+        SendMessageTimeoutW(
             hwnd,
-            WM_GETTEXT,
-            Some(WPARAM(buf.len())),
-            Some(LPARAM(buf.as_mut_ptr() as isize)),
+            msg,
+            wparam,
+            lparam,
+            SMTO_ABORTIFHUNG | SMTO_NORMAL,
+            SEND_MSG_TIMEOUT_MS,
+            Some(&mut result),
         )
-        .0
     };
-    let copied_n = usize::try_from(copied).ok()?.min(count);
-    let text = String::from_utf16_lossy(buf.get(..copied_n)?);
-
-    let mut sel_start: u32 = 0;
-    let mut sel_end: u32 = 0;
-    // SAFETY: EM_GETSEL writes two u32 UTF-16 indices into our stack pointers.
-    unsafe {
-        let _ = SendMessageW(
-            hwnd,
-            EM_GETSEL,
-            Some(WPARAM(&mut sel_start as *mut u32 as usize)),
-            Some(LPARAM(&mut sel_end as *mut u32 as isize)),
-        );
+    if status.0 == 0 {
+        return Err(ScopedError::Timeout);
     }
-    let start_scalar = utf16_to_scalar(&text, sel_start as usize).unwrap_or(0);
-    let end_scalar = utf16_to_scalar(&text, sel_end as usize).unwrap_or(start_scalar);
+    Ok(result)
+}
+
+fn parse_edit_selection(
+    text: String,
+    sel_start_utf16: usize,
+    sel_end_utf16: usize,
+) -> Result<TextContext, ScopedError> {
+    if sel_start_utf16 > sel_end_utf16 {
+        return Err(ScopedError::Malformed);
+    }
+    let start_scalar = utf16_to_scalar(&text, sel_start_utf16).ok_or(ScopedError::Malformed)?;
+    let end_scalar = utf16_to_scalar(&text, sel_end_utf16).ok_or(ScopedError::Malformed)?;
     let selection = (start_scalar != end_scalar).then_some((start_scalar, end_scalar));
-
-    // Revalidate non-password status after reading text.
-    if !native_window_text_allowed(hwnd) {
-        return None;
-    }
-    Some(TextContext {
+    Ok(TextContext {
         text,
         caret: end_scalar,
         selection,
@@ -164,6 +162,47 @@ fn read_native_edit_text(hwnd: HWND) -> Option<TextContext> {
         structure: None,
         line: None,
     })
+}
+
+/// Read bounded text and caret from a verified non-protected native edit HWND
+/// using bounded SendMessageTimeoutW. Rejects timeouts, hangs, and malformed
+/// UTF-16 selections instead of fabricating caret 0.
+fn read_native_edit_text(hwnd: HWND) -> Result<TextContext, ScopedError> {
+    const EM_GETSEL: u32 = 0x00B0;
+
+    if !native_window_text_allowed(hwnd) {
+        return Err(ScopedError::Protected);
+    }
+    let count = send_bounded(hwnd, WM_GETTEXTLENGTH, WPARAM(0), LPARAM(0))?;
+    if count > MAX_SCOPED_TEXT_CHARS {
+        return Err(ScopedError::Malformed);
+    }
+    let mut buf = vec![0u16; count.saturating_add(1)];
+    let copied = send_bounded(
+        hwnd,
+        WM_GETTEXT,
+        WPARAM(buf.len()),
+        LPARAM(buf.as_mut_ptr() as isize),
+    )?;
+    if copied > count {
+        return Err(ScopedError::Malformed);
+    }
+    let units = buf.get(..copied).ok_or(ScopedError::Malformed)?;
+    let text = String::from_utf16(units).map_err(|_| ScopedError::Malformed)?;
+
+    let mut sel_start: u32 = 0;
+    let mut sel_end: u32 = 0;
+    let _ = send_bounded(
+        hwnd,
+        EM_GETSEL,
+        WPARAM(&mut sel_start as *mut u32 as usize),
+        LPARAM(&mut sel_end as *mut u32 as isize),
+    )?;
+
+    if !native_window_text_allowed(hwnd) {
+        return Err(ScopedError::Protected);
+    }
+    parse_edit_selection(text, sel_start as usize, sel_end as usize)
 }
 
 fn utf16_to_scalar(text: &str, target_units: usize) -> Option<usize> {
@@ -182,50 +221,56 @@ fn utf16_to_scalar(text: &str, target_units: usize) -> Option<usize> {
     (units == target_units).then_some(scalars)
 }
 
+fn focused_hwnd_for_thread(tid: u32) -> Option<HWND> {
+    if tid == 0 {
+        return None;
+    }
+    let mut gui = GUITHREADINFO {
+        cbSize: u32::try_from(std::mem::size_of::<GUITHREADINFO>()).ok()?,
+        ..GUITHREADINFO::default()
+    };
+    // SAFETY: cbSize initialized; strictly requires non-null hwndFocus (no fallback to fg).
+    if unsafe { GetGUIThreadInfo(tid, &mut gui) }.is_err() || gui.hwndFocus.0.is_null() {
+        return None;
+    }
+    Some(gui.hwndFocus)
+}
+
 /// Perform one strictly scoped observation of `expected` process incarnation.
-/// Updates [`target_gate`] atomically so the keyboard hook fails open whenever
-/// focus is protected or outside the admitted target.
+/// Revalidates exact foreground HWND, focused HWND, process incarnation, and
+/// non-protected status before AND after content acquisition.
 pub fn observe_scoped(
     expected: ProcessIncarnation,
     require_foreground: bool,
 ) -> Result<ScopedObservation, ScopedError> {
     let t0 = Instant::now();
     let current = process_incarnation(expected.pid).ok_or_else(|| {
-        let _ = target_gate::set(TargetAuthority::UnrelatedFailOpen);
+        let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
         ScopedError::StaleIncarnation
     })?;
     if current != expected {
-        let _ = target_gate::set(TargetAuthority::UnrelatedFailOpen);
+        let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
         return Err(ScopedError::StaleIncarnation);
     }
 
     // SAFETY: read-only foreground window query.
     let fg = unsafe { GetForegroundWindow() };
     if fg.0.is_null() {
-        let _ = target_gate::set(TargetAuthority::UnrelatedFailOpen);
+        let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
         return Err(ScopedError::WrongTarget);
     }
     let mut fg_pid: u32 = 0;
     // SAFETY: valid out-pointer for PID.
     let fg_tid = unsafe { GetWindowThreadProcessId(fg, Some(&mut fg_pid)) };
     if require_foreground && fg_pid != expected.pid {
-        let _ = target_gate::set(TargetAuthority::UnrelatedFailOpen);
+        let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
         return Err(ScopedError::WrongTarget);
     }
 
-    let mut gui = GUITHREADINFO {
-        cbSize: u32::try_from(std::mem::size_of::<GUITHREADINFO>()).unwrap_or(0),
-        ..GUITHREADINFO::default()
-    };
-    // SAFETY: cbSize is initialized; queries GUI focus HWND for target thread.
-    let focus_hwnd = if fg_tid != 0 && unsafe { GetGUIThreadInfo(fg_tid, &mut gui) }.is_ok() {
-        if !gui.hwndFocus.0.is_null() {
-            gui.hwndFocus
-        } else {
-            fg
-        }
-    } else {
-        fg
+    // Reject failed GetGUIThreadInfo or missing focused HWND (no fallback to fg).
+    let Some(focus_hwnd) = focused_hwnd_for_thread(fg_tid) else {
+        let _ = target_gate::revoke(TargetAuthority::ProtectedFailOpen);
+        return Err(ScopedError::UnknownFocus);
     };
 
     let mut focus_pid: u32 = 0;
@@ -234,43 +279,61 @@ pub fn observe_scoped(
         let _ = GetWindowThreadProcessId(focus_hwnd, Some(&mut focus_pid));
     }
     if focus_pid != expected.pid {
-        let _ = target_gate::set(TargetAuthority::UnrelatedFailOpen);
+        let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
         return Err(ScopedError::WrongTarget);
     }
 
-    // Pre-acquisition privacy gate BEFORE reading any text or title of protected control.
+    // Pre-acquisition privacy gate BEFORE reading any text or title.
     if !native_window_text_allowed(focus_hwnd) {
-        let _ = target_gate::set(TargetAuthority::ProtectedFailOpen);
+        let _ = target_gate::revoke(TargetAuthority::ProtectedFailOpen);
         return Err(ScopedError::Protected);
     }
 
-    let control_class = read_class_name(focus_hwnd);
+    let Some(control_class) = read_class_name(focus_hwnd) else {
+        let _ = target_gate::revoke(TargetAuthority::ProtectedFailOpen);
+        return Err(ScopedError::UnknownFocus);
+    };
     let window_title = read_window_title(fg);
-    let text = if is_edit_class(&control_class) {
-        read_native_edit_text(focus_hwnd)
+
+    let text = if is_admitted_native_edit_class(&control_class) {
+        match read_native_edit_text(focus_hwnd) {
+            Ok(ctx) => Some(ctx),
+            Err(err) => {
+                let _ = target_gate::revoke(TargetAuthority::ProtectedFailOpen);
+                return Err(err);
+            }
+        }
     } else {
         None
     };
 
-    // Final revalidation before admitting authority.
+    // Final post-read revalidation: incarnation, foreground HWND, focused HWND, and protection.
     let after = process_incarnation(expected.pid).ok_or_else(|| {
-        let _ = target_gate::set(TargetAuthority::UnrelatedFailOpen);
+        let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
         ScopedError::StaleIncarnation
     })?;
     if after != expected {
-        let _ = target_gate::set(TargetAuthority::UnrelatedFailOpen);
+        let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
         return Err(ScopedError::StaleIncarnation);
     }
     if require_foreground {
         // SAFETY: verify foreground did not change during the read.
         let fg_after = unsafe { GetForegroundWindow() };
         if fg_after != fg {
-            let _ = target_gate::set(TargetAuthority::UnrelatedFailOpen);
+            let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
             return Err(ScopedError::WrongTarget);
         }
     }
+    if focused_hwnd_for_thread(fg_tid) != Some(focus_hwnd) {
+        let _ = target_gate::revoke(TargetAuthority::ProtectedFailOpen);
+        return Err(ScopedError::UnknownFocus);
+    }
+    if !native_window_text_allowed(focus_hwnd) {
+        let _ = target_gate::revoke(TargetAuthority::ProtectedFailOpen);
+        return Err(ScopedError::Protected);
+    }
 
-    let _ = target_gate::set(TargetAuthority::Admitted);
+    let _ = target_gate::admit_target(expected.pid, fg.0 as isize, focus_hwnd.0 as isize);
     Ok(ScopedObservation {
         pid: expected.pid,
         hwnd_raw: fg.0 as isize,
@@ -285,15 +348,18 @@ pub fn observe_scoped(
 
 impl ScopedObservation {
     pub fn to_focus_event(&self) -> FocusEvent {
-        let role = if is_edit_class(&self.control_class) {
+        let role = if is_admitted_native_edit_class(&self.control_class) {
             Role::Edit
         } else {
             Role::Window
         };
         let mut ev = FocusEvent::new(role);
         ev.window_title = (!self.window_title.is_empty()).then(|| self.window_title.clone());
-        ev.multi_line = is_edit_class(&self.control_class);
-        ev.platform.window_id = Some(format!("win:{}:{}", self.pid, self.hwnd_raw));
+        ev.multi_line = is_admitted_native_edit_class(&self.control_class);
+        ev.platform.window_id = Some(format!(
+            "win:{}:{}:{}",
+            self.pid, self.hwnd_raw, self.focus_hwnd_raw
+        ));
         ev.platform.element_class = Some(self.control_class.clone());
         if self.is_protected {
             ev.password = true;
@@ -316,7 +382,9 @@ pub struct ScopedSessionHarness {
     pub latencies: LatencyRing,
     pub reads: u64,
     pub protected_refusals: u64,
+    pub unknown_focus_refusals: u64,
     pub wrong_target_refusals: u64,
+    pub timeout_errors: u64,
 }
 
 impl ScopedSessionHarness {
@@ -330,7 +398,9 @@ impl ScopedSessionHarness {
             latencies: LatencyRing::new(512),
             reads: 0,
             protected_refusals: 0,
+            unknown_focus_refusals: 0,
             wrong_target_refusals: 0,
+            timeout_errors: 0,
         }
     }
 
@@ -354,6 +424,16 @@ impl ScopedSessionHarness {
                 let _ = self.gate.advance_generation();
                 Err(ScopedError::Protected)
             }
+            Err(ScopedError::UnknownFocus) => {
+                self.unknown_focus_refusals = self.unknown_focus_refusals.saturating_add(1);
+                let _ = self.gate.advance_generation();
+                Err(ScopedError::UnknownFocus)
+            }
+            Err(ScopedError::Timeout) => {
+                self.timeout_errors = self.timeout_errors.saturating_add(1);
+                let _ = self.gate.advance_generation();
+                Err(ScopedError::Timeout)
+            }
             Err(err) => {
                 self.wrong_target_refusals = self.wrong_target_refusals.saturating_add(1);
                 let _ = self.gate.advance_generation();
@@ -372,13 +452,68 @@ mod tests {
     use super::*;
 
     #[test]
-    fn utf16_to_scalar_handles_surrogates_and_combining_marks() {
+    fn admitted_edit_class_allowlist_rejects_arbitrary_edit_substrings() {
+        for ok in [
+            "Edit",
+            "EDIT",
+            "RichEdit20W",
+            "RichEdit50W",
+            "RichEditD2DPT",
+            "Scintilla",
+        ] {
+            assert!(is_admitted_native_edit_class(ok), "expected admit: {ok}");
+        }
+        for bad in [
+            "",
+            "MyCustomEditor",
+            "PasswordEditBox",
+            "CreditCardEdit",
+            "Chrome_WidgetWin_1",
+            "DirectUIHWND",
+        ] {
+            assert!(
+                !is_admitted_native_edit_class(bad),
+                "expected reject: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_unicode_selection_never_fabricates_caret_zero() {
         let s = "A😀e\u{0301} שלום Привет";
-        assert_eq!(utf16_to_scalar(s, 0), Some(0));
-        assert_eq!(utf16_to_scalar(s, 1), Some(1));
-        assert_eq!(utf16_to_scalar(s, 2), None); // inside surrogate pair
-        assert_eq!(utf16_to_scalar(s, 3), Some(2));
-        assert_eq!(utf16_to_scalar(s, 5), Some(4));
+        // Interior of surrogate pair (UTF-16 unit 2) must fail, not return caret 0.
+        assert_eq!(
+            parse_edit_selection(s.to_owned(), 2, 2).err(),
+            Some(ScopedError::Malformed)
+        );
+        // Out-of-bounds selection must fail.
+        assert_eq!(
+            parse_edit_selection(s.to_owned(), 0, 999).err(),
+            Some(ScopedError::Malformed)
+        );
+        // Inverted selection must fail.
+        assert_eq!(
+            parse_edit_selection(s.to_owned(), 4, 1).err(),
+            Some(ScopedError::Malformed)
+        );
+        // Valid UTF-16 range maps cleanly to scalar offsets.
+        let valid = parse_edit_selection(s.to_owned(), 1, 3);
+        assert!(valid.is_ok());
+        if let Ok(ctx) = valid {
+            assert_eq!(ctx.caret, 2);
+            assert_eq!(ctx.selection, Some((1, 2)));
+        }
+    }
+
+    #[test]
+    fn bounded_send_message_rejects_invalid_hwnd_without_hanging() {
+        let res = send_bounded(
+            HWND(std::ptr::null_mut()),
+            WM_GETTEXTLENGTH,
+            WPARAM(0),
+            LPARAM(0),
+        );
+        assert_eq!(res, Err(ScopedError::Timeout));
     }
 
     #[test]

@@ -433,25 +433,29 @@ mod tests {
         preview.event(&change(dialog.id, "voice.rate", Value::Number(-3)));
         assert_eq!(preview.draft().voice.rate, -3);
         let spec = registry::find("typing_echo");
+        assert!(matches!(
+            spec,
+            Some(registry::SettingSpec {
+                kind: Kind::Choice(_),
+                ..
+            })
+        ));
         if let Some(registry::SettingSpec {
             kind: Kind::Choice(choices),
             ..
         }) = spec
         {
-            if let Some(index) = choices()
+            let index = choices()
                 .iter()
-                .position(|c| c.value == serde_json::json!("none"))
-            {
+                .position(|c| c.value == serde_json::json!("none"));
+            assert!(index.is_some(), "missing none registry choice");
+            if let Some(index) = index {
                 preview.event(&change(dialog.id, "typing_echo", Value::Selected(index)));
                 assert_eq!(
                     preview.draft().typing_echo,
                     okur_core::settings::TypingEcho::None
                 );
-            } else {
-                panic!("missing none registry choice");
             }
-        } else {
-            panic!("missing typing echo registry");
         }
     }
 

@@ -557,9 +557,11 @@ unsafe fn handle_keyboard(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT
         | (u32::from(kbd.flags.0 & LLKHF_EXTENDED != 0) << 31);
     event.is_repeat = is_repeat;
     event.caps_lock_on = Some(GetKeyState(i32::from(VK_CAPITAL.0)) & 1 != 0);
-    // Protected/unknown or out-of-scope target fail-open: never translate
-    // printable characters or consume ordinary keys when authority is absent.
-    if !super::target_gate::current().allows_input() {
+    // Protected/unknown or out-of-scope target fail-open: verify live foreground
+    // HWND against the currently admitted target identity right at the hook
+    // boundary before translating printable characters or invoking the callback.
+    let live_fg = windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as isize;
+    if super::target_gate::check_live_foreground(live_fg).is_none() {
         return CallNextHookEx(None, ncode, wparam, lparam);
     }
 

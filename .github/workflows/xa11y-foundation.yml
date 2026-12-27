@@ -53,6 +53,13 @@ jobs:
       - name: macOS adapter policy and native SDK compile
         run: cargo test --locked -p okur-macos
       - run: cargo clippy --locked -p okur-macos --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
+      - name: macOS native settings helper policy and SDK compile (build only)
+        run: |
+          cargo test --locked -p okur-macos-ui
+          cargo clippy --locked -p okur-macos-ui --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
+          if [ "${{ matrix.os }}" = "macos-15" ]; then
+            cargo build --locked -p okur-macos-ui
+          fi
       - name: Link Mac synthetic fixture and lab (build only)
         if: matrix.os == 'macos-15'
         run: |

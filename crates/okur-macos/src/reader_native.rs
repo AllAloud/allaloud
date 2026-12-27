@@ -1,12 +1,13 @@
-//! Safe Rust bindings for the macOS scoped AX reader, AXObserver, persistent
-//! generation-fenced AVSpeechSynthesizer driver, and opt-in fail-open CGEventTap.
+//! Safe Rust bindings for the macOS scoped AX reader, strict AXObserver,
+//! strict-voice generation-fenced AVSpeechSynthesizer driver, and
+//! generation-stamped opt-in fail-open CGEventTap.
 use crate::model;
 use crate::speech_queue::{Message, Queue, Utterance};
 use crate::tap_policy::TapPolicy;
 use crate::text::{context_with_line, MAX_TEXT_UNITS};
 use okur_core::event::{FocusEvent, TextContext};
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use xa11y_core::{ElementData, Role, Toggled};
 
@@ -21,6 +22,7 @@ pub enum ReaderError {
     Oversize,
     Malformed,
     Unavailable,
+    InvalidVoice,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -50,6 +52,7 @@ pub struct AxNotification {
 pub struct AppSnapshot {
     pub pid: i32,
     pub launch_epoch_ms: u64,
+    pub element_hash: u64,
     pub is_protected: bool,
     pub app_name: Option<String>,
     pub window_title: Option<String>,
@@ -92,6 +95,10 @@ impl AppSnapshot {
             window_generation,
             self.is_protected,
         );
+        focus.platform.window_id = Some(format!(
+            "mac:{}:{}:{}",
+            self.pid, window_generation, self.element_hash
+        ));
         if self.role == "AXTextArea" {
             focus.multi_line = true;
         }
@@ -142,6 +149,7 @@ pub fn map_ax_role(role: &str) -> Role {
 struct NativeReaderSnapshot {
     pid: i32,
     launch_epoch_ms: u64,
+    element_hash: u64,
     is_protected: bool,
     has_text: bool,
     enabled: bool,
@@ -184,7 +192,9 @@ extern "C" {
         out: *mut NativeReaderSnapshot,
     ) -> i32;
     fn aa_macos_observer_start(pid: i32, cb: ObserverCallback, ctx: *mut c_void) -> *mut c_void;
+    fn aa_macos_observer_is_alive(handle: *mut c_void) -> bool;
     fn aa_macos_observer_stop(handle: *mut c_void);
+    fn aa_macos_voice_exists(voice_utf8: *const u8, voice_len: usize) -> bool;
     fn aa_macos_speech_create(cb: SpeechEventCallback, ctx: *mut c_void) -> *mut c_void;
     fn aa_macos_speech_speak(
         handle: *mut c_void,
@@ -204,6 +214,7 @@ extern "C" {
     fn aa_macos_speech_destroy(handle: *mut c_void) -> bool;
     fn aa_macos_list_voices(cb: VoiceEnumCallback, ctx: *mut c_void);
     fn aa_macos_tap_start(cb: TapKeyCallback, ctx: *mut c_void) -> *mut c_void;
+    fn aa_macos_tap_is_alive(handle: *mut c_void) -> bool;
     fn aa_macos_tap_disable(handle: *mut c_void);
     fn aa_macos_tap_stop(handle: *mut c_void);
 }
@@ -221,7 +232,7 @@ pub fn app_launch_epoch_ms(pid: i32) -> Option<u64> {
     if pid <= 0 {
         return None;
     }
-    // SAFETY: pure read-only NSRunningApplication lookup.
+    // SAFETY: pure read-only NSRunningApplication/sysctl lookup.
     let ts = unsafe { aa_macos_app_launch_epoch_ms(pid) };
     (ts != 0).then_some(ts)
 }
@@ -230,6 +241,14 @@ pub fn frontmost_pid() -> Option<i32> {
     // SAFETY: pure read-only NSWorkspace frontmostApplication lookup.
     let pid = unsafe { aa_macos_frontmost_pid() };
     (pid > 0).then_some(pid)
+}
+
+pub fn voice_exists(voice_id: &str) -> bool {
+    if voice_id.is_empty() {
+        return false;
+    }
+    // SAFETY: UTF-8 slice valid for synchronous call.
+    unsafe { aa_macos_voice_exists(voice_id.as_ptr(), voice_id.len()) }
 }
 
 pub fn scoped_read(
@@ -243,6 +262,7 @@ pub fn scoped_read(
     let mut raw = Box::new(NativeReaderSnapshot {
         pid: 0,
         launch_epoch_ms: 0,
+        element_hash: 0,
         is_protected: false,
         has_text: false,
         enabled: false,
@@ -280,6 +300,7 @@ pub fn scoped_read(
         4 => return Err(ReaderError::Stale),
         5 => return Err(ReaderError::Oversize),
         6 => return Err(ReaderError::Malformed),
+        8 => return Err(ReaderError::InvalidVoice),
         _ => return Err(ReaderError::Unavailable),
     }
     let text = if raw.has_text && !raw.is_protected {
@@ -299,6 +320,7 @@ pub fn scoped_read(
     Ok(AppSnapshot {
         pid: raw.pid,
         launch_epoch_ms: raw.launch_epoch_ms,
+        element_hash: raw.element_hash,
         is_protected: raw.is_protected,
         app_name: decode_utf16_opt(&raw.app_name, raw.app_name_len),
         window_title: decode_utf16_opt(&raw.window_title, raw.window_title_len),
@@ -332,7 +354,7 @@ pub fn list_voices() -> Vec<VoiceDescriptor> {
         if id.is_null() || name.is_null() || lang.is_null() || ctx.is_null() {
             return;
         }
-        // SAFETY: pointers are valid NUL-terminated UTF-8 strings for the duration of this callback.
+        // SAFETY: pointers are valid NUL-terminated UTF-8 strings for this callback.
         let out = unsafe { &mut *(ctx as *mut Vec<VoiceDescriptor>) };
         let id = unsafe { CStr::from_ptr(id) }.to_string_lossy().into_owned();
         let name = unsafe { CStr::from_ptr(name) }
@@ -350,7 +372,7 @@ pub fn list_voices() -> Vec<VoiceDescriptor> {
 }
 
 // ---------------------------------------------------------------------------
-// Scoped AXObserver wrapper
+// Scoped AXObserver wrapper (all 5 subscriptions required)
 // ---------------------------------------------------------------------------
 
 struct ObserverContext {
@@ -417,6 +439,10 @@ impl ScopedAxObserver {
         Ok(Self { handle, ctx })
     }
 
+    pub fn is_alive(&self) -> bool {
+        !self.handle.is_null() && unsafe { aa_macos_observer_is_alive(self.handle) }
+    }
+
     pub fn dropped_events(&self) -> u64 {
         // SAFETY: ctx is alive for the lifetime of Self.
         unsafe { (*self.ctx).dropped.load(Ordering::Relaxed) }
@@ -439,7 +465,7 @@ impl Drop for ScopedAxObserver {
 }
 
 // ---------------------------------------------------------------------------
-// Persistent generation-fenced AVSpeechSynthesizer driver
+// Strict-voice generation-fenced AVSpeechSynthesizer driver
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default)]
@@ -447,6 +473,7 @@ pub struct SpeechMetrics {
     pub started: u64,
     pub finished: u64,
     pub cancelled: u64,
+    pub errors: u64,
     pub stale_callbacks_ignored: u64,
     pub onset_ms_samples: Vec<u64>,
 }
@@ -473,6 +500,11 @@ unsafe impl Send for NativeSpeechDriver {}
 
 impl NativeSpeechDriver {
     pub fn start(voice: Option<String>) -> Result<Self, ReaderError> {
+        if let Some(ref id) = voice {
+            if !voice_exists(id) {
+                return Err(ReaderError::InvalidVoice);
+            }
+        }
         let shared = Arc::new(SpeechShared {
             queue: Mutex::new(Queue::default()),
             busy: AtomicBool::new(false),
@@ -552,6 +584,7 @@ impl NativeSpeechDriver {
             }))
         });
         if !pushed {
+            self.record_error();
             return false;
         }
         self.pump()
@@ -566,11 +599,20 @@ impl NativeSpeechDriver {
         self.pump()
     }
 
+    fn record_error(&self) {
+        if let Ok(mut m) = self.shared.metrics.lock() {
+            m.errors = m.errors.saturating_add(1);
+        }
+    }
+
     pub fn pump(&mut self) -> bool {
         let busy = self.shared.busy.load(Ordering::Acquire);
         let (msg, generation) = match self.shared.queue.lock() {
             Ok(mut q) => (q.pop_ready(busy), q.generation()),
-            Err(_) => return false,
+            Err(_) => {
+                self.record_error();
+                return false;
+            }
         };
         let Some(msg) = msg else {
             return true;
@@ -579,7 +621,11 @@ impl NativeSpeechDriver {
             Message::Control(0) => {
                 self.shared.busy.store(false, Ordering::Release);
                 // SAFETY: handle is valid for Self's lifetime.
-                unsafe { aa_macos_speech_stop(self.handle) }
+                let ok = unsafe { aa_macos_speech_stop(self.handle) };
+                if !ok {
+                    self.record_error();
+                }
+                ok
             }
             Message::Control(_) => true,
             Message::Speak(utt) => {
@@ -606,6 +652,7 @@ impl NativeSpeechDriver {
                 };
                 if !ok {
                     self.shared.busy.store(false, Ordering::Release);
+                    self.record_error();
                 }
                 ok
             }
@@ -659,18 +706,86 @@ impl Drop for NativeSpeechDriver {
 }
 
 // ---------------------------------------------------------------------------
-// Opt-in fail-open CGEventTap wrapper
+// Scoped, generation-stamped opt-in fail-open CGEventTap wrapper
 // ---------------------------------------------------------------------------
 
+/// Generation-stamped tap authority replacing a bare boolean flag.
+pub struct TapAuthority {
+    pid: AtomicI32,
+    element_hash: AtomicU64,
+    generation: AtomicU64,
+    admitted: AtomicBool,
+}
+
+impl Default for TapAuthority {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TapAuthority {
+    pub fn new() -> Self {
+        Self {
+            pid: AtomicI32::new(0),
+            element_hash: AtomicU64::new(0),
+            generation: AtomicU64::new(1),
+            admitted: AtomicBool::new(false),
+        }
+    }
+
+    pub fn admit(&self, pid: i32, element_hash: u64) -> u64 {
+        if pid <= 0 {
+            return self.revoke();
+        }
+        let prev_pid = self.pid.swap(pid, Ordering::AcqRel);
+        let prev_hash = self.element_hash.swap(element_hash, Ordering::AcqRel);
+        let was_admitted = self.admitted.swap(true, Ordering::AcqRel);
+        if !was_admitted || prev_pid != pid || prev_hash != element_hash {
+            self.generation.fetch_add(1, Ordering::AcqRel) + 1
+        } else {
+            self.generation.load(Ordering::Acquire)
+        }
+    }
+
+    pub fn revoke(&self) -> u64 {
+        self.admitted.store(false, Ordering::Release);
+        self.pid.store(0, Ordering::Release);
+        self.element_hash.store(0, Ordering::Release);
+        self.generation.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    pub fn is_admitted_for(&self, live_frontmost_pid: i32) -> Option<u64> {
+        if !self.admitted.load(Ordering::Acquire) {
+            return None;
+        }
+        let expected_pid = self.pid.load(Ordering::Acquire);
+        if expected_pid > 0 && expected_pid == live_frontmost_pid {
+            Some(self.generation.load(Ordering::Acquire))
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TapSignal {
+pub enum TapSignalKind {
     Command(crate::commands::Command),
     PassiveEdit(u16, u64),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TapSignal {
+    pub generation: u64,
+    pub kind: TapSignalKind,
+}
+
 struct TapContext {
     policy: Mutex<TapPolicy>,
-    target_admitted: Arc<AtomicBool>,
+    authority: Arc<TapAuthority>,
     tx: std::sync::mpsc::SyncSender<TapSignal>,
 }
 
@@ -684,7 +799,7 @@ unsafe impl Send for ScopedEventTap {}
 
 impl ScopedEventTap {
     pub fn start(
-        target_admitted: Arc<AtomicBool>,
+        authority: Arc<TapAuthority>,
         tx: std::sync::mpsc::SyncSender<TapSignal>,
     ) -> Result<Self, ReaderError> {
         extern "C" fn on_key(
@@ -700,25 +815,35 @@ impl ScopedEventTap {
             // SAFETY: ctx lives until aa_macos_tap_stop joins the tap thread.
             let state = unsafe { &*(ctx as *const TapContext) };
             let Ok(mut policy) = state.policy.try_lock() else {
-                return false; // fail open under contention
+                return false;
             };
-            if !state.target_admitted.load(Ordering::Acquire) {
+            let live_fg = frontmost_pid().unwrap_or(0);
+            let Some(gen) = state.authority.is_admitted_for(live_fg) else {
                 policy.clear();
                 return false;
-            }
+            };
             policy.handle(keycode, is_down, is_repeat, || {
                 if let Some(cmd) = crate::commands::Command::from_native(keycode, flags) {
-                    return state.tx.try_send(TapSignal::Command(cmd)).is_ok();
+                    return state
+                        .tx
+                        .try_send(TapSignal {
+                            generation: gen,
+                            kind: TapSignalKind::Command(cmd),
+                        })
+                        .is_ok();
                 }
                 if crate::commands::passive_edit(keycode, flags).is_some() {
-                    let _ = state.tx.try_send(TapSignal::PassiveEdit(keycode, flags));
+                    let _ = state.tx.try_send(TapSignal {
+                        generation: gen,
+                        kind: TapSignalKind::PassiveEdit(keycode, flags),
+                    });
                 }
                 false
             })
         }
         let ctx = Box::into_raw(Box::new(TapContext {
             policy: Mutex::new(TapPolicy::default()),
-            target_admitted,
+            authority,
             tx,
         }));
         // SAFETY: ctx remains valid until after aa_macos_tap_stop returns.
@@ -730,9 +855,13 @@ impl ScopedEventTap {
         Ok(Self { handle, ctx })
     }
 
+    pub fn is_alive(&self) -> bool {
+        !self.handle.is_null() && unsafe { aa_macos_tap_is_alive(self.handle) }
+    }
+
     pub fn emergency_disable(&self) {
         if !self.handle.is_null() {
-            // SAFETY: atomic disable + CGEventTapEnable(false).
+            // SAFETY: lock-protected disable; never touches freed tap handle.
             unsafe { aa_macos_tap_disable(self.handle) };
         }
     }
@@ -771,10 +900,33 @@ mod tests {
     }
 
     #[test]
+    fn invalid_explicit_voice_is_rejected_without_fallback() {
+        assert!(!voice_exists(""));
+        assert!(!voice_exists("com.allaloud.nonexistent.voice.9999"));
+        let res = NativeSpeechDriver::start(Some("com.allaloud.nonexistent.voice.9999".into()));
+        assert_eq!(res.err(), Some(ReaderError::InvalidVoice));
+    }
+
+    #[test]
+    fn tap_authority_enforces_foreground_pid_and_generation_fencing() {
+        let auth = TapAuthority::new();
+        assert_eq!(auth.is_admitted_for(42), None);
+        let g1 = auth.admit(42, 100);
+        assert_eq!(auth.is_admitted_for(42), Some(g1));
+        assert_eq!(auth.is_admitted_for(99), None); // foreground switched
+        let g2 = auth.admit(42, 200); // different control in same window
+        assert!(g2 > g1);
+        let g3 = auth.revoke();
+        assert!(g3 > g2);
+        assert_eq!(auth.is_admitted_for(42), None);
+    }
+
+    #[test]
     fn protected_snapshot_redacts_all_content_on_focus_conversion() {
         let snap = AppSnapshot {
             pid: 42,
             launch_epoch_ms: 12345,
+            element_hash: 777,
             is_protected: true,
             app_name: Some("Fixture".into()),
             window_title: Some("Login".into()),
