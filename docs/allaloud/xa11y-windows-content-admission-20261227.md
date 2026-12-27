@@ -35,3 +35,23 @@ from this unit test; keep the protected-content and full native gates open.
 
 Reference: Microsoft UI Automation
 [GetCurrentPropertyValueEx](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomationelement-getcurrentpropertyvalueex).
+
+## Bounded bulk conversion follow-up
+
+The two-phase cache/value conversion must not turn a large or hung document
+into an indefinite stream of additional native calls. The candidate now
+admits at most 50,000 converted nodes, depth 256, and 2 s quick / 10 s
+normal and selected-element conversion work. Limit exhaustion, malformed
+child counts and actual cached-child/element lookup errors refuse the entire
+document, not a partially populated root. A successful null child collection
+is distinct from a cached-child call failure (the pinned windows-core binding
+maps the former to an empty Error carrying S_OK); see Microsoft's
+[GetCachedChildren contract](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomationelement-getcachedchildren).
+The normal client now requests bounded connection/transaction timeouts
+as the quick client already does. These are application conversion limits
+and requested per-call OS timeouts, not a guarantee of preemption or bounded
+memory inside the provider's initial BuildUpdatedCache. The pure budget
+regression exercises count, depth and deadline rejection; exact Windows GNU
+strict Clippy of both the app and driver (including tests) passed.
+Native document publication, completion, provider errors and tail latency
+still need fixture measurement. Do not interpret this as closing issue #3.

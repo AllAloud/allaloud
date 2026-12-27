@@ -106,7 +106,54 @@ pub(crate) fn boolean(el: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> Option<
     cached(el, id).and_then(|v| bool::try_from(&v).ok())
 }
 
-fn read_node(el: &IUIAutomationElement, depth: usize) -> UiaNode {
+// Bound conversion of an already obtained bulk metadata tree and the guarded
+// value calls it triggers. The OS-side cache allocation itself is not under
+// this counter. Never publish a truncated tree as a completed document.
+const MAX_BULK_NODES: usize = 50_000;
+const MAX_BULK_DEPTH: usize = 256;
+const NORMAL_BULK_MS: u64 = 10_000;
+struct BulkBudget {
+    remaining: usize,
+    deadline: std::time::Instant,
+}
+impl BulkBudget {
+    fn new(start: std::time::Instant, milliseconds: u64) -> Self {
+        Self {
+            remaining: MAX_BULK_NODES,
+            deadline: start + std::time::Duration::from_millis(milliseconds),
+        }
+    }
+    fn check_time(&self) -> Result<(), PlatformError> {
+        if std::time::Instant::now() >= self.deadline {
+            return Err(PlatformError::EventListenerError(
+                "UIA bulk conversion deadline".into(),
+            ));
+        }
+        Ok(())
+    }
+    fn visit(&mut self, depth: usize) -> Result<(), PlatformError> {
+        self.check_time()?;
+        if depth > MAX_BULK_DEPTH {
+            return Err(PlatformError::EventListenerError(
+                "UIA bulk tree depth limit".into(),
+            ));
+        }
+        self.remaining = self
+            .remaining
+            .checked_sub(1)
+            .ok_or_else(|| PlatformError::EventListenerError("UIA bulk tree node limit".into()))?;
+        Ok(())
+    }
+}
+
+fn read_node(
+    el: &IUIAutomationElement,
+    depth: usize,
+    mut budget: Option<&mut BulkBudget>,
+) -> Result<UiaNode, PlatformError> {
+    if let Some(budget) = budget.as_deref_mut() {
+        budget.visit(depth)?;
+    }
     let mut node = UiaNode {
         control_type: int(el, UIA_ControlTypePropertyId).unwrap_or_default(),
         localized_control_type: string(el, UIA_LocalizedControlTypePropertyId),
@@ -171,19 +218,40 @@ fn read_node(el: &IUIAutomationElement, depth: usize) -> UiaNode {
         node.value = selected_name(el);
     }
 
-    // Bound recursion on pathological trees; Chrome documents are far shallower.
-    if !node.is_password && depth < 256 {
-        // SAFETY: the cache request used TreeScope_Subtree, so cached children exist.
-        if let Ok(children) = unsafe { el.GetCachedChildren() } {
-            let len = unsafe { children.Length() }.unwrap_or(0);
-            for i in 0..len {
-                if let Ok(child) = unsafe { children.GetElement(i) } {
-                    node.children.push(read_node(&child, depth + 1));
+    if let Some(budget) = budget {
+        budget.check_time()?;
+        if !node.is_password {
+            // SAFETY: the bulk cache request used TreeScope_Subtree. Microsoft
+            // documents a successful null child collection for leaves. The
+            // windows-core binding represents this as Error::empty (S_OK),
+            // distinct from an actual HRESULT failure.
+            match unsafe { el.GetCachedChildren() } {
+                Ok(children) => {
+                    let len = unsafe { children.Length() }
+                        .map_err(|e| err("cached children length", e))?;
+                    let count = usize::try_from(len).map_err(|_| {
+                        PlatformError::EventListenerError("invalid cached child count".into())
+                    })?;
+                    if count > budget.remaining {
+                        return Err(PlatformError::EventListenerError(
+                            "UIA bulk tree node limit".into(),
+                        ));
+                    }
+                    for i in 0..len {
+                        budget.check_time()?;
+                        let child = unsafe { children.GetElement(i) }
+                            .map_err(|e| err("cached child", e))?;
+                        node.children
+                            .push(read_node(&child, depth + 1, Some(budget))?);
+                    }
                 }
+                Err(e) if e.code().0 == 0 => {}
+                Err(e) => return Err(err("cached children", e)),
             }
         }
+        budget.check_time()?;
     }
-    node
+    Ok(node)
 }
 
 pub(crate) fn window_text(hwnd: windows::Win32::Foundation::HWND) -> (String, String) {
@@ -327,7 +395,9 @@ pub(crate) fn focus_chain_from(
             {
                 break;
             }
-            let mut node = read_node(&el, usize::MAX);
+            let Ok(mut node) = read_node(&el, 0, None) else {
+                break;
+            };
             if node.control_type == okur_windows_model::uia_snapshot::CT_LIST && node.name.is_none()
             {
                 node.label = text_before(&walker, &request, &el).or_else(|| control_text(&el));
@@ -503,7 +573,9 @@ pub(crate) fn focus_context_of(
                     break;
                 }
                 if let Ok(el) = siblings.GetElement(index) {
-                    found.push(read_node(&el, usize::MAX));
+                    if let Ok(node) = read_node(&el, 0, None) {
+                        found.push(node);
+                    }
                 }
             }
         }
@@ -683,7 +755,7 @@ fn read_level(
     budget: &mut usize,
 ) -> Option<UiaNode> {
     *budget = budget.checked_sub(1)?;
-    let mut node = read_node(element, usize::MAX);
+    let mut node = read_node(element, 0, None).ok()?;
     if depth == 0 || node.is_password {
         return Some(node);
     }
@@ -827,7 +899,7 @@ fn read_window_tree(
     {
         let (condition, item_request) = items;
         *budget = budget.checked_sub(1)?;
-        let mut node = read_node(element, usize::MAX);
+        let mut node = read_node(element, 0, None).ok()?;
         if node.is_password {
             return Some(node);
         }
@@ -851,7 +923,7 @@ fn read_window_tree(
         return Some(node);
     }
     *budget = budget.checked_sub(1)?;
-    let mut node = read_node(element, usize::MAX);
+    let mut node = read_node(element, 0, None).ok()?;
     // A Win32 combo box's place in its whole list, which Say Window says after it ("38 of
     // 187" [obs, 665/s3]): its list's items are read where shown only.
     if node.control_type == UIA_ComboBoxControlTypeId.0 && node.position_in_set.is_none() {
@@ -1088,7 +1160,7 @@ fn read_subtree(
     budget: &mut usize,
 ) -> Option<UiaNode> {
     *budget = budget.checked_sub(1)?;
-    let mut node = read_node(element, usize::MAX);
+    let mut node = read_node(element, 0, None).ok()?;
     if depth == 0 || node.is_password {
         return Some(node);
     }
@@ -1180,16 +1252,13 @@ thread_local! {
 /// then is the page worker's, as a capture that fails.
 const QUICK_ANSWER_MS: u32 = 2000;
 
-/// This thread's UIA client for page captures, made on its first. Without
-/// [`automation`]'s timeouts: capturing a big page's tree in one request takes seconds.
+/// This thread's UIA client for page captures, made on its first. Request a
+/// longer transaction timeout for metadata capture, still bounded per call.
 fn capture_client() -> Result<IUIAutomation, PlatformError> {
     if let Some(uia) = CLIENT.with(|c| c.borrow().clone()) {
         return Ok(uia);
     }
-    // SAFETY: standard in-process COM activation.
-    let uia: IUIAutomation =
-        unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) }
-            .map_err(|e| err("create CUIAutomation8", e))?;
+    let uia = automation_within(1000, 5000)?;
     CLIENT.with(|c| *c.borrow_mut() = Some(uia.clone()));
     Ok(uia)
 }
@@ -1201,7 +1270,12 @@ pub fn capture_foreground_document(
     process_version: Option<String>,
 ) -> Result<UiaSnapshot, PlatformError> {
     crate::com::init_mta();
-    capture_document_with(&capture_client()?, fixture_sha256, process_version)
+    capture_document_with(
+        &capture_client()?,
+        fixture_sha256,
+        process_version,
+        NORMAL_BULK_MS,
+    )
 }
 
 /// The same, waiting for the browser's answer at most [`QUICK_ANSWER_MS`]: the quick
@@ -1216,13 +1290,14 @@ pub fn capture_foreground_document_quick() -> Result<UiaSnapshot, PlatformError>
             uia
         }
     };
-    capture_document_with(&uia, None, None)
+    capture_document_with(&uia, None, None, u64::from(QUICK_ANSWER_MS))
 }
 
 fn capture_document_with(
     uia: &IUIAutomation,
     fixture_sha256: Option<String>,
     process_version: Option<String>,
+    budget_ms: u64,
 ) -> Result<UiaSnapshot, PlatformError> {
     let started = std::time::Instant::now();
 
@@ -1254,7 +1329,8 @@ fn capture_document_with(
     let cached_root =
         unsafe { document.BuildUpdatedCache(&request) }.map_err(|e| err("BuildUpdatedCache", e))?;
 
-    let root = read_node(&cached_root, 0);
+    let mut budget = BulkBudget::new(started, budget_ms);
+    let root = read_node(&cached_root, 0, Some(&mut budget))?;
     Ok(UiaSnapshot {
         provenance: SnapshotProvenance {
             format_version: SNAPSHOT_FORMAT_VERSION,
@@ -1282,6 +1358,7 @@ fn capture_document_with(
 /// whole page through UIA took 127 ms on the dev box).
 pub(crate) fn page_elements(uia: &IUIAutomation, ids: &[String]) -> Vec<UiaNode> {
     let found = || -> Option<Vec<UiaNode>> {
+        let mut budget = BulkBudget::new(std::time::Instant::now(), NORMAL_BULK_MS);
         // SAFETY: UIA client queries on a valid automation object; the conditions and the
         // cache request outlive the search.
         unsafe {
@@ -1310,13 +1387,16 @@ pub(crate) fn page_elements(uia: &IUIAutomation, ids: &[String]) -> Vec<UiaNode>
             let elements = document
                 .FindAllBuildCache(TreeScope_Descendants, &condition, &request)
                 .ok()?;
-            let count = elements.Length().unwrap_or(0);
-            Some(
-                (0..count)
-                    .filter_map(|i| elements.GetElement(i).ok())
-                    .map(|el| read_node(&el, 0))
-                    .collect(),
-            )
+            let count = elements.Length().ok()?;
+            if usize::try_from(count).ok()? > budget.remaining {
+                return None;
+            }
+            let mut nodes = Vec::new();
+            for i in 0..count {
+                let element = elements.GetElement(i).ok()?;
+                nodes.push(read_node(&element, 0, Some(&mut budget)).ok()?);
+            }
+            Some(nodes)
         }
     };
     found().unwrap_or_default()
@@ -1384,6 +1464,19 @@ pub fn focused_element_summary() -> String {
 #[cfg(test)]
 mod privacy_cache_tests {
     use super::*;
+
+    #[test]
+    fn bulk_budget_rejects_depth_count_and_expired_conversion() {
+        let now = std::time::Instant::now();
+        let mut budget = BulkBudget::new(now, 10_000);
+        budget.remaining = 1;
+        assert!(budget.visit(MAX_BULK_DEPTH).is_ok());
+        assert!(budget.visit(0).is_err());
+        let mut budget = BulkBudget::new(now, 10_000);
+        assert!(budget.visit(MAX_BULK_DEPTH + 1).is_err());
+        let mut expired = BulkBudget::new(now, 0);
+        assert!(expired.visit(0).is_err());
+    }
 
     #[test]
     fn metadata_batches_do_not_acquire_raw_values() {
