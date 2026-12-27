@@ -55,25 +55,34 @@ impl TraceEventKind {
 mod tests {
     use super::*;
     #[test]
-    fn historical_load_is_distinct_from_native_invalidation() {
-        let load = serde_json::from_str::<TraceEventKind>(r#""DocumentLoaded""#).unwrap();
+    fn historical_load_is_distinct_from_native_invalidation() -> Result<(), serde_json::Error> {
+        let load = serde_json::from_str::<TraceEventKind>(r#""DocumentLoaded""#)?;
         assert_eq!(load, TraceEventKind::DocumentLoaded);
-        assert_eq!(serde_json::to_string(&load).unwrap(), r#""DocumentLoaded""#);
+        assert_eq!(serde_json::to_string(&load)?, r#""DocumentLoaded""#);
         assert_eq!(
             TraceEventKind::from_provider(&EventKind::StructureChanged),
             Some(TraceEventKind::StructureChanged)
         );
+        Ok(())
     }
     #[test]
-    fn recorded_native_variants_preserve_wire_shape() {
+    fn recorded_native_variants_preserve_wire_shape() -> Result<(), serde_json::Error> {
         let native = EventKind::StateChanged {
             flag: StateFlag::Checked,
             value: true,
         };
-        let captured = TraceEventKind::from_provider(&native).unwrap();
+        let captured = TraceEventKind::StateChanged {
+            flag: StateFlag::Checked,
+            value: true,
+        };
         assert_eq!(
-            serde_json::to_string(&native).unwrap(),
-            serde_json::to_string(&captured).unwrap()
+            TraceEventKind::from_provider(&native),
+            Some(captured.clone())
         );
+        assert_eq!(
+            serde_json::to_string(&native)?,
+            serde_json::to_string(&captured)?
+        );
+        Ok(())
     }
 }

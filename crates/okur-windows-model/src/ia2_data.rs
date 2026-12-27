@@ -125,3 +125,71 @@ pub struct Ia2TextRun {
     pub end: i32,
     pub attributes: BTreeMap<String, String>,
 }
+
+/// Do not acquire native content when the protection state is absent or protected.
+/// This checks admission only, not the trustworthiness of a third-party provider.
+pub fn allows_content(state: Option<u32>) -> bool {
+    state.is_some_and(|bits| bits & msaa_states::STATE_SYSTEM_PROTECTED == 0)
+}
+
+/// Application-owned capture limits. Counts are consumed before allocating or
+/// requesting content; a limit violation must abort publication, never silently
+/// truncate an authoritative subtree.
+#[derive(Debug, Clone, Copy)]
+pub struct CaptureBudget {
+    nodes_left: usize,
+    units_left: usize,
+}
+impl CaptureBudget {
+    pub const fn new(nodes: usize, units: usize) -> Self {
+        Self {
+            nodes_left: nodes,
+            units_left: units,
+        }
+    }
+    pub const fn nodes_left(&self) -> usize {
+        self.nodes_left
+    }
+    pub fn take_node(&mut self) -> bool {
+        match self.nodes_left.checked_sub(1) {
+            Some(left) => {
+                self.nodes_left = left;
+                true
+            }
+            None => false,
+        }
+    }
+    pub fn take_units(&mut self, count: usize) -> bool {
+        match self.units_left.checked_sub(count) {
+            Some(left) => {
+                self.units_left = left;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    #[test]
+    fn budget_exhaustion_never_underflows_or_claims_success() {
+        let mut budget = CaptureBudget::new(1, 3);
+        assert!(budget.take_node());
+        assert_eq!(budget.nodes_left(), 0);
+        assert!(!budget.take_node());
+        assert!(!budget.take_units(4));
+        assert!(budget.take_units(3));
+        assert!(!budget.take_units(1));
+    }
+    #[test]
+    fn protection_is_fail_closed() {
+        assert!(!allows_content(None));
+        assert!(!allows_content(Some(msaa_states::STATE_SYSTEM_PROTECTED)));
+        assert!(!allows_content(Some(
+            msaa_states::STATE_SYSTEM_PROTECTED | msaa_states::STATE_SYSTEM_FOCUSED
+        )));
+        assert!(allows_content(Some(msaa_states::STATE_SYSTEM_FOCUSED)));
+    }
+}

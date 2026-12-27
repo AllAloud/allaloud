@@ -208,9 +208,9 @@ pub fn status_bar_now(window_title: Option<&str>) -> Option<Vec<String>> {
 /// why it failed. For harness checks; the engine goes through `WindowsActions`.
 #[cfg(windows)]
 pub fn perform_now(node: &okur_core::AomNode, activate: bool) -> Result<(), String> {
+    use okur_windows::ia2_bridge::{perform_chromium_action, Ia2Action};
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    use xa11y_windows::ia2::{perform_chromium_action, Ia2Action};
     let id = okur_windows_model::node_ids::unique_id(node).ok_or("node has no IA2 uniqueID")?;
     let action = if activate {
         Ia2Action::DefaultAction

@@ -329,7 +329,7 @@ mod windows_harness {
             .map(|w| ("focus", w))
             .chain(std::iter::once(("front", front)))
             .map(|(which, window)| {
-                let probe = xa11y_windows::ia2::probe_window(window);
+                let probe = okur_windows::ia2_bridge::probe_window(window);
                 serde_json::json!({ "window": which, "class": class_of(window), "probe": probe })
                     .to_string()
             })

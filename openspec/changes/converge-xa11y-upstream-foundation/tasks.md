@@ -21,3 +21,5 @@
 
 ## In-progress checkpoint (2026-12-27)
 See [registry foundation checkpoint](../../../docs/allaloud/xa11y-foundation-checkpoint-20261227.md) for the first implementation receipts. Registry graph and portable replay passed; native API adapters, candidate admission and real hardware remain open. No full task is marked complete prematurely.
+
+The [native compatibility seam checkpoint](../../../docs/allaloud/xa11y-native-bridge-checkpoint-20261227.md) adds local Windows cross-target compile and protected-admission tests plus a prepared local upstream contribution. Native execution, source admission of common/macOS candidates, Linux adapter and complete qualification remain open.

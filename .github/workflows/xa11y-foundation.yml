@@ -1,0 +1,47 @@
+name: xa11y upstream foundation checkpoint
+on:
+  push:
+    branches: [integration/xa11y-upstream]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: xa11y-foundation-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+jobs:
+  portable:
+    name: Portable replay (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: python3 .agents/scripts/check-xa11y-registry.py
+      - run: cargo test --locked -p okur-core -p okur-runtime -p okur-model -p okur-windows-model -p okur-linux-model -p okur-corpus -p okur-ui-model
+      - run: cargo clippy --locked -p okur-core -p okur-runtime -p okur-model -p okur-windows-model -p okur-linux-model -p okur-corpus -p okur-ui-model --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
+  windows:
+    name: Windows compilation and hermetic tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - shell: pwsh
+        run: ./.agents/scripts/check-sources.ps1
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
+      - run: cargo test --locked --workspace

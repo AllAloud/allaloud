@@ -833,7 +833,7 @@ fn converted_line(event: &okur_core::AccessibilityEvent) -> String {
 #[cfg(windows)]
 fn focused_annotations() -> Result<Vec<String>, String> {
     let uia = okur_windows::uia_capture::automation().map_err(|e| e.to_string())?;
-    xa11y_windows::uia_element::focused_annotation_types(&uia, 8).map_err(|e| e.to_string())
+    okur_windows::uia_bridge::focused_annotation_types(&uia, 8).map_err(|e| e.to_string())
 }
 
 /// The keys of JAWS's `DEFAULT.JCF` (an INI file, `;` comments), by section and key.
@@ -1954,7 +1954,7 @@ async fn main() {
             okur_windows::com::init_mta();
             // SAFETY: plain Win32 call with no preconditions.
             let window = unsafe { GetForegroundWindow() };
-            match xa11y_windows::ia2::ChromiumTextField::focused(window) {
+            match okur_windows::ia2_bridge::ChromiumTextField::focused(window) {
                 Ok(Some(field)) => {
                     match field.state() {
                         Ok(state) => println!(
@@ -1966,7 +1966,8 @@ async fn main() {
                     for (start, end, attributes) in field.attribute_runs() {
                         println!("{start}..{end} {attributes}");
                     }
-                    for line in xa11y_windows::ia2::chromium_focus_runs(window).unwrap_or_default()
+                    for line in
+                        okur_windows::ia2_bridge::chromium_focus_runs(window).unwrap_or_default()
                     {
                         println!("{line}");
                     }

@@ -82,8 +82,13 @@ $counts['engine_app_references'] = $references
 
 # R6
 $okurCrates = Get-ChildItem -Path $crates -Directory | Where-Object { $_.Name -ne 'xa11y' }
-$counts['uia_outside_xa11y'] = @($okurCrates | ForEach-Object { Get-CodeLines $_.FullName } |
-    Where-Object { $_.Text -match 'IUIAutomation' }).Count
+# The former vendor handle bridge has moved into the Windows application boundary.
+# Count exactly this one file separately, not a wildcard exemption. Both ratchets
+# must decrease as safe upstream operations replace local native handles.
+$uiaLines = @($okurCrates | ForEach-Object { Get-CodeLines $_.FullName } | Where-Object { $_.Text -match 'IUIAutomation' })
+$bridge = 'crates/okur-windows/src/uia_bridge.rs'
+$counts['uia_relocated_bridge'] = @($uiaLines | Where-Object { (Relative $_.Path) -eq $bridge }).Count
+$counts['uia_outside_xa11y'] = @($uiaLines | Where-Object { (Relative $_.Path) -ne $bridge }).Count
 $engine = [System.IO.File]::ReadAllLines((Join-Path $crates 'okur-core\src\engine.rs'))
 $inside = $false
 $fields = 0

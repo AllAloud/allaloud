@@ -55,14 +55,10 @@ mod reader {
     pub fn read_focused(uia: &IUIAutomation) -> Option<TextContext> {
         // SAFETY: plain Win32 call with no preconditions.
         let window = unsafe { GetForegroundWindow() };
-        match xa11y_windows::ia2::chromium_text_state(window) {
+        match crate::ia2_bridge::chromium_text_state(window) {
             // A field whose paragraphs are objects of their own (Google Docs with braille
             // support) is read as one text through UIA.
-            Ok(Some(state))
-                if state
-                    .text
-                    .contains(xa11y_windows::ia2::EMBEDDED_OBJECT_CHAR) =>
-            {
+            Ok(Some(state)) if state.text.contains(crate::ia2_bridge::EMBEDDED_OBJECT_CHAR) => {
                 read_uia(uia)
                     .map(with_paragraph_alignment)
                     .or_else(|| Some(from_ia2(state)))
@@ -472,7 +468,7 @@ mod reader {
     /// is a page field's, which stops at punctuation as Chrome's word moves do. Its font is
     /// the colors at its caret alone, for Say Color ("black on white" in a page field with
     /// text [obs, 662/s5, s7]); Say Font has its own reading of a page field.
-    pub fn from_ia2(state: xa11y_windows::ia2::Ia2TextState) -> TextContext {
+    pub fn from_ia2(state: crate::ia2_bridge::Ia2TextState) -> TextContext {
         let caret = utf16_to_chars(&state.text, state.caret);
         let css = |value: Option<&String>| value.and_then(|v| okur_core::color::Rgb::parse_css(v));
         let (color, background) = (css(state.color.as_ref()), css(state.background.as_ref()));
@@ -514,12 +510,12 @@ mod reader {
 
     /// Where a context's caret and selection are, and its length, in UTF-16 code units: what
     /// a Chromium field is polled for while a key takes effect.
-    pub fn ia2_position(context: &TextContext) -> xa11y_windows::ia2::Ia2TextPosition {
+    pub fn ia2_position(context: &TextContext) -> crate::ia2_bridge::Ia2TextPosition {
         let units = |chars: usize| -> i32 {
             let n: usize = context.text.chars().take(chars).map(char::len_utf16).sum();
             i32::try_from(n).unwrap_or(i32::MAX)
         };
-        xa11y_windows::ia2::Ia2TextPosition {
+        crate::ia2_bridge::Ia2TextPosition {
             caret: units(context.caret),
             selection: context.selection.map(|(s, e)| (units(s), units(e))),
             length: units(usize::MAX),
@@ -1889,7 +1885,7 @@ mod reader {
         }
         // SAFETY: plain Win32 call with no preconditions.
         let window = unsafe { GetForegroundWindow() };
-        let alignment = xa11y_windows::ia2::ChromiumTextField::focused(window)
+        let alignment = crate::ia2_bridge::ChromiumTextField::focused(window)
             .ok()
             .flatten()
             .and_then(|field| field.caret_paragraph_attributes())
@@ -2056,7 +2052,7 @@ mod tests {
         };
         assert_eq!(
             ia2_position(&context),
-            xa11y_windows::ia2::Ia2TextPosition {
+            crate::ia2_bridge::Ia2TextPosition {
                 caret: 4,
                 selection: Some((2, 4)),
                 length: 7,

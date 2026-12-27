@@ -700,9 +700,9 @@ fn chromium_live_region(
     // SAFETY: plain Win32 query on a window handle.
     let top = unsafe { GetAncestor(hwnd, GA_ROOT) };
     (
-        xa11y_windows::ia2::capture_chromium_object(top, child_id).ok(),
+        crate::ia2_bridge::capture_chromium_object(top, child_id).ok(),
         with_page
-            .then(|| xa11y_windows::ia2::capture_chromium_document(top).ok())
+            .then(|| crate::ia2_bridge::capture_chromium_document(top).ok())
             .flatten(),
     )
 }
@@ -2387,9 +2387,7 @@ fn record_at(
         let asked = match (element, state.uia.as_ref()) {
             // A WinEvent focus is its window's: UI Automation can still give the last focus as
             // the window comes to the front, and the focus would be taken for a repeat of it.
-            (None, Some(uia)) if name == "focus" => {
-                xa11y_windows::uia_element::focus_in_window(uia, hwnd)
-            }
+            (None, Some(uia)) if name == "focus" => crate::uia_bridge::focus_in_window(uia, hwnd),
             (None, Some(uia)) if reads_focus => focused_element(uia),
             _ => None,
         };
@@ -2467,12 +2465,7 @@ fn record_at(
             (Some(uia), Some(list)) if focused && !uia_named && id_child == CHILDID_SELF => {
                 list_view_focused_index(hwnd, &class)
                     .and_then(|index| {
-                        xa11y_windows::uia_element::nth_list_item(
-                            uia,
-                            &list,
-                            index,
-                            LIST_VIEW_STEPS,
-                        )
+                        crate::uia_bridge::nth_list_item(uia, &list, index, LIST_VIEW_STEPS)
                     })
                     .and_then(|item| with_properties(uia, &item))
                     .or(Some(list))
@@ -2602,9 +2595,7 @@ fn record_at(
                 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
                 // SAFETY: plain Win32 call with no preconditions.
                 core_window(unsafe { GetForegroundWindow() })
-                    .map(|core| {
-                        xa11y_windows::uia_element::window_texts(uia, core, APP_WINDOW_CHILDREN)
-                    })
+                    .map(|core| crate::uia_bridge::window_texts(uia, core, APP_WINDOW_CHILDREN))
                     .unwrap_or_default()
             }
             _ => Vec::new(),
@@ -2796,7 +2787,7 @@ fn record_at(
             use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOT};
             // SAFETY: plain Win32 query on a window handle.
             let top = unsafe { GetAncestor(hwnd, GA_ROOT) };
-            xa11y_windows::ia2::chromium_modal_dialog_of(top, id_child)
+            crate::ia2_bridge::chromium_modal_dialog_of(top, id_child)
                 .ok()
                 .flatten()
         } else {

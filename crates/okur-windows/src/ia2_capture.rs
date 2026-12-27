@@ -20,7 +20,7 @@ pub fn capture_foreground_document(
         return Err(crate::PlatformError::NoWindowFound);
     }
     let (window_title, window_class) = window_text(hwnd);
-    let root = xa11y_windows::ia2::capture_chromium_document(hwnd)
+    let root = crate::ia2_bridge::capture_chromium_document(hwnd)
         .map_err(|e| crate::PlatformError::EventListenerError(e.to_string()))?;
     Ok(Ia2Snapshot {
         provenance: SnapshotProvenance {

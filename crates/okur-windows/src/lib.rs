@@ -16,6 +16,8 @@ pub mod events;
 pub mod excel_om;
 pub mod file_text;
 pub mod hook;
+#[doc(hidden)]
+pub mod ia2_bridge;
 pub mod ia2_capture;
 pub mod instance;
 pub mod key_input;
@@ -33,6 +35,8 @@ pub mod text_context;
 pub mod top_windows;
 pub mod tts;
 pub mod ui_spawner;
+#[doc(hidden)]
+pub mod uia_bridge;
 pub mod uia_capture;
 pub mod virtual_desktop;
 pub mod window_text;

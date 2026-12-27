@@ -20,6 +20,7 @@ fn same_place(a: &Option<okur_core::TextContext>, b: &Option<okur_core::TextCont
 pub use windows_actions::WindowsActions;
 
 mod windows_actions {
+    use crate::ia2_bridge::{has_chromium_document, perform_chromium_action, Ia2Action};
     use crate::key_input::Stroke;
     use crate::text_context::{
         focus_has_taken_its_keys, read_focused, read_focused_outside_page, read_place_outside_page,
@@ -33,7 +34,6 @@ mod windows_actions {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::Accessibility::IUIAutomation;
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    use xa11y_windows::ia2::{has_chromium_document, perform_chromium_action, Ia2Action};
 
     /// How long to wait for the application to act on a key.
     const SETTLE: Duration = Duration::from_millis(250);
@@ -705,7 +705,7 @@ mod windows_actions {
                                     .as_ref()
                                     .zip(crate::event_capture::core_window(front))
                                     .map(|(uia, core)| {
-                                        xa11y_windows::uia_element::window_texts(
+                                        crate::uia_bridge::window_texts(
                                             uia,
                                             core,
                                             APP_WINDOW_CHILDREN,
@@ -972,7 +972,7 @@ mod windows_actions {
                             }
                             Request::MouseToObject(id) => {
                                 let window = page_in_front();
-                                match xa11y_windows::ia2::chromium_object_location(window, id) {
+                                match crate::ia2_bridge::chromium_object_location(window, id) {
                                     Ok(place) => mouse_onto(place),
                                     Err(e) => tracing::debug!("no place for IA2 object {id}: {e}"),
                                 }
@@ -994,7 +994,7 @@ mod windows_actions {
                                 };
                                 let window = page_in_front();
                                 let started = Instant::now();
-                                let place = xa11y_windows::ia2::chromium_object_location;
+                                let place = crate::ia2_bridge::chromium_object_location;
                                 let before = place(window, id).ok();
                                 // An object in view is framed at once: the scroll would not
                                 // move it (IA2's "anywhere"), and waiting for the page held
@@ -1002,7 +1002,7 @@ mod windows_actions {
                                 let in_view = before.is_some_and(|rect| in_page_view(window, rect));
                                 if !in_view {
                                     if let Err(e) =
-                                        xa11y_windows::ia2::chromium_scroll_to_object(window, id)
+                                        crate::ia2_bridge::chromium_scroll_to_object(window, id)
                                     {
                                         tracing::debug!("IA2 object {id} not scrolled to: {e}");
                                     }
@@ -1059,7 +1059,7 @@ mod windows_actions {
                                     windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow()
                                 };
                                 let elements: Vec<okur_core::event::ElementDetails> =
-                                    xa11y_windows::ia2::chromium_object_chain(window, id)
+                                    crate::ia2_bridge::chromium_object_chain(window, id)
                                         .map_err(|e| {
                                             tracing::debug!("element information not read: {e}")
                                         })
@@ -1146,7 +1146,7 @@ mod windows_actions {
     /// Where the UIA element with RuntimeId `id` in the window in front is on the screen:
     /// `[left, top, width, height]`.
     fn uia_object_location(uia: &IUIAutomation, id: &[i32]) -> Result<[i32; 4], String> {
-        use xa11y_windows::uia_element::find_by_runtime_id;
+        use crate::uia_bridge::find_by_runtime_id;
         // SAFETY: plain Win32 and UIA calls on valid objects.
         let root =
             unsafe { uia.ElementFromHandle(GetForegroundWindow()) }.map_err(|e| e.to_string())?;
@@ -1176,7 +1176,7 @@ mod windows_actions {
         id: &[i32],
         action: Ia2Action,
     ) -> Result<(), String> {
-        use xa11y_windows::uia_element::{do_default_action, find_by_runtime_id};
+        use crate::uia_bridge::{do_default_action, find_by_runtime_id};
         // SAFETY: plain Win32 and UIA calls on valid objects.
         let root =
             unsafe { uia.ElementFromHandle(GetForegroundWindow()) }.map_err(|e| e.to_string())?;
@@ -1231,7 +1231,7 @@ mod windows_actions {
         }
         // SAFETY: plain Win32 call with no preconditions.
         let window = unsafe { GetForegroundWindow() };
-        match xa11y_windows::ia2::ChromiumTextField::focused(window) {
+        match crate::ia2_bridge::ChromiumTextField::focused(window) {
             // A field whose paragraphs are objects of their own (Google Docs with braille
             // support): its IA2 text is those objects, and UIA reads it as one text, with
             // the caret where it is in it and the font there.
@@ -1251,7 +1251,7 @@ mod windows_actions {
     /// field each time (a window's object, its focus, all its text: about 7 ms) every 15 ms
     /// kept a web editor's arrow keys at 33–43 ms (vscode.dev, `okur-lab latency`).
     fn read_chromium_after_key(
-        field: &xa11y_windows::ia2::ChromiumTextField,
+        field: &crate::ia2_bridge::ChromiumTextField,
         known: Option<TextContext>,
     ) -> Option<TextContext> {
         use crate::text_context::{from_ia2, ia2_position};

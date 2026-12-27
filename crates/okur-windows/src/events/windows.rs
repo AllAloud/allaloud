@@ -41,7 +41,7 @@ const LOAD_MAX: std::time::Duration = std::time::Duration::from_secs(5);
 /// Whether the page in `window` is still loading (Chromium's document busy).
 fn page_loading(window: ForegroundWindow) -> bool {
     let hwnd = windows::Win32::Foundation::HWND(window.0 as *mut core::ffi::c_void);
-    xa11y_windows::ia2::chromium_document_busy(hwnd).unwrap_or(false)
+    crate::ia2_bridge::chromium_document_busy(hwnd).unwrap_or(false)
 }
 
 /// The objects of the page in front whose children changed since its last capture
@@ -105,7 +105,7 @@ fn read_changed_parts(window: ForegroundWindow, objects: &[i32], sender: &EventS
     let top = HWND(window.0 as *mut core::ffi::c_void);
     let mut parts = Vec::with_capacity(objects.len());
     for &object in objects {
-        match xa11y_windows::ia2::capture_chromium_object(top, object) {
+        match crate::ia2_bridge::capture_chromium_object(top, object) {
             Ok(node) => parts.push(okur_windows_model::ia2_snapshot::ia2_to_aom(&node)),
             Err(e) => {
                 tracing::debug!(object, "page part not read again ({e}): the whole page is");

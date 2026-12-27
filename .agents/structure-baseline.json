@@ -24,7 +24,12 @@
     "uia_outside_xa11y": {
       "count": 250,
       "mode": "block",
-      "why": "UI Automation is read through crates/xa11y (VENDORED.md, phase 4)"
+      "why": "no new application UIA call sites outside the explicitly relocated transition bridge (ADR 001)"
+    },
+    "uia_relocated_bridge": {
+      "count": 24,
+      "mode": "block",
+      "why": "exact relocated MIT vendor UIA handle operations; decrease this separately as upstream safely replaces them"
     },
     "engine_fields": {
       "count": 200,

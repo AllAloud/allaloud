@@ -96,7 +96,7 @@ fn read_node(el: &IUIAutomationElement, depth: usize) -> UiaNode {
         aria_properties: string(el, UIA_AriaPropertiesPropertyId),
         class_name: string(el, UIA_ClassNamePropertyId),
         automation_id: string(el, UIA_AutomationIdPropertyId),
-        runtime_id: xa11y_windows::uia_element::runtime_id(el),
+        runtime_id: crate::uia_bridge::runtime_id(el),
         heading_level: int(el, UIA_HeadingLevelPropertyId),
         landmark_type: int(el, UIA_LandmarkTypePropertyId).filter(|&v| v != 0),
         localized_landmark_type: string(el, UIA_LocalizedLandmarkTypePropertyId),

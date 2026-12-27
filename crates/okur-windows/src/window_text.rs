@@ -452,7 +452,7 @@ mod reader {
                     }
                     let text = line.GetText(MAX_LINE_CHARS).ok()?.to_string();
                     let text = text.trim_end_matches(['\r', '\n']).to_owned();
-                    let rects = xa11y_windows::uia_element::text_range_rectangles(&line);
+                    let rects = crate::uia_bridge::text_range_rectangles(&line);
                     let bounds = rects
                         .iter()
                         .copied()
