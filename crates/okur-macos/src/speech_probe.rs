@@ -71,3 +71,70 @@ mod tests {
         .passed());
     }
 }
+
+/// Receipt for the actual shared-engine/native synthetic vertical slice.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FixtureSpeechReceipt {
+    pub started: u32,
+    pub finished: u32,
+    pub native_idle: u32,
+    pub max_callback_onset_ms: u64,
+}
+
+impl FixtureSpeechReceipt {
+    pub fn passed(self) -> bool {
+        self.started == 5 && self.finished == 5 && self.native_idle == 1
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn speak_fixture_plan(plan: &crate::fixture_plan::FixturePlan) -> (FixtureSpeechReceipt, i32) {
+    #[repr(C)]
+    struct Utterance {
+        bytes: *const u8,
+        len: usize,
+    }
+    extern "C" {
+        fn aa_macos_speak_fixture_plan(
+            utterances: *const Utterance,
+            count: usize,
+            output: *mut FixtureSpeechReceipt,
+        ) -> i32;
+    }
+    let inputs = plan.steps().each_ref().map(|step| Utterance {
+        bytes: step.as_ptr(),
+        len: step.len(),
+    });
+    let mut receipt = FixtureSpeechReceipt::default();
+    // SAFETY: the five strings and their descriptors remain alive and
+    // immutable during this synchronous call; output is valid and exclusive.
+    // C never retains a caller pointer and only accepts the known fixture.
+    let status =
+        unsafe { aa_macos_speak_fixture_plan(inputs.as_ptr(), inputs.len(), &mut receipt) };
+    (receipt, status)
+}
+
+#[cfg(test)]
+mod fixture_tests {
+    use super::*;
+    #[test]
+    fn no_partial_or_nonidle_native_run_can_pass() {
+        for (started, finished, idle) in [(4, 4, 1), (5, 4, 1), (5, 5, 0), (5, 5, 2), (6, 6, 1)] {
+            assert!(!FixtureSpeechReceipt {
+                started,
+                finished,
+                native_idle: idle,
+                ..FixtureSpeechReceipt::default()
+            }
+            .passed());
+        }
+        assert!(FixtureSpeechReceipt {
+            started: 5,
+            finished: 5,
+            native_idle: 1,
+            ..FixtureSpeechReceipt::default()
+        }
+        .passed());
+    }
+}

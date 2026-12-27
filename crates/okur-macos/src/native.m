@@ -15,6 +15,7 @@ enum {
 typedef struct {
     uint16_t units[AA_MAX_UNITS];
     size_t count, start, length;
+    uint32_t title_verified;
 } AAFixtureSample;
 
 void aa_macos_preflight(bool *accessibility, bool *input, bool *secure) {
@@ -137,6 +138,17 @@ static int aa_revalidate(AXUIElementRef system, pid_t pid, NSDate *birth, AAWitn
     }
 }
 
+// A title is acquired only from the revalidated known fixture window.
+// The only result retained is equality to the fixture's constant title.
+static bool aa_title_expected(AXUIElementRef window) {
+    CFTypeRef title = aa_attr(window, kAXTitleAttribute);
+    @try {
+        return aa_string_equal(title, CFSTR("AllAloud synthetic validation"));
+    } @finally {
+        if (title) CFRelease(title);
+    }
+}
+
 static bool aa_range(AXUIElementRef focus, CFRange *out) {
     CFTypeRef raw = aa_attr(focus, kAXSelectedTextRangeAttribute);
     if (!raw) return false;
@@ -186,6 +198,7 @@ int aa_macos_fixture_read(pid_t pid, AAFixtureSample *output) {
             if (!aa_fixture_text_role(before.focus)) return AA_PROTECTED;
             status = aa_revalidate(system, pid, birth, &before, deadline);
             if (status != AA_OK) return status;
+            if (!aa_title_expected(before.window)) return AA_STALE;
             int64_t count = 0;
             CFRange selected = {0};
             if (!aa_count(before.focus, &count) || !aa_range(before.focus, &selected))
@@ -214,10 +227,14 @@ int aa_macos_fixture_read(pid_t pid, AAFixtureSample *output) {
                 after.length != selected.length) return AA_STALE;
             status = aa_revalidate(system, pid, birth, &before, deadline);
             if (status != AA_OK) return status;
+            if (!aa_title_expected(before.window)) return AA_STALE;
+            status = aa_revalidate(system, pid, birth, &before, deadline);
+            if (status != AA_OK) return status;
             if (value) CFStringGetCharacters((CFStringRef)value, CFRangeMake(0, (CFIndex)count), output->units);
             output->count = (size_t)count;
             output->start = (size_t)selected.location;
             output->length = (size_t)selected.length;
+            output->title_verified = 1;
             return AA_OK;
         } @catch (NSException *exception) {
             (void)exception;

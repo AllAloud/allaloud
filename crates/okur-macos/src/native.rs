@@ -28,6 +28,7 @@ struct NativeSample {
     count: usize,
     start: usize,
     length: usize,
+    title_verified: u32,
 }
 extern "C" {
     fn aa_macos_preflight(accessibility: *mut bool, input: *mut bool, secure: *mut bool);
@@ -55,6 +56,17 @@ pub fn accessibility_grant_instructions() -> String {
 /// PID. The native seam revalidates permission, secure input, process,
 /// foreground/window/focus identity and role. It never falls back to AXValue.
 pub fn read_fixture_text(pid: i32) -> Result<TextContext, FixtureError> {
+    read_fixture_sample(pid).map(|sample| sample.text)
+}
+
+pub struct FixtureSample {
+    pub text: TextContext,
+    pub title_verified: bool,
+}
+
+/// Exact native title witness accompanies the fixture text. No arbitrary
+/// window name is copied over FFI.
+pub fn read_fixture_sample(pid: i32) -> Result<FixtureSample, FixtureError> {
     if pid <= 0 {
         return Err(FixtureError::WrongTarget);
     }
@@ -63,6 +75,7 @@ pub fn read_fixture_text(pid: i32) -> Result<TextContext, FixtureError> {
         count: 0,
         start: 0,
         length: 0,
+        title_verified: 0,
     };
     // SAFETY: the C function receives a valid exclusive pointer to an exact
     // C layout object and never retains it.
@@ -82,7 +95,14 @@ pub fn read_fixture_text(pid: i32) -> Result<TextContext, FixtureError> {
         .get(..sample.count)
         .ok_or(FixtureError::Oversize)?;
     let text = String::from_utf16(units).map_err(|_| FixtureError::Malformed)?;
-    context(text, sample.start, sample.length).ok_or(FixtureError::Malformed)
+    let parsed = context(text, sample.start, sample.length).ok_or(FixtureError::Malformed)?;
+    if sample.title_verified != 1 {
+        return Err(FixtureError::Stale);
+    }
+    Ok(FixtureSample {
+        text: parsed,
+        title_verified: true,
+    })
 }
 
 #[cfg(test)]
