@@ -1334,6 +1334,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "okur-macos"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "okur-core",
+ "okur-model",
+ "xa11y-core",
+ "xa11y-macos",
+]
+
+[[package]]
 name = "okur-model"
 version = "0.1.0"
 dependencies = [

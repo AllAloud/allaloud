@@ -8,6 +8,7 @@ members= [
     "crates/okur-model",
     "crates/okur-linux",
     "crates/okur-linux-model",
+    "crates/okur-macos",
     "crates/okur-corpus",
     "crates/okur",
     "crates/okur-lab",

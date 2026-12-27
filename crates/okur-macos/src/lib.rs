@@ -1,0 +1,11 @@
+//! Application-owned macOS compatibility seam under ADR 001.
+//! An opt-in fixture checkpoint, not an ordinary screen reader.
+pub mod commands;
+pub mod model;
+pub mod speech_queue;
+pub mod tap_policy;
+pub mod text;
+pub mod window;
+
+#[cfg(target_os = "macos")]
+pub mod native;
