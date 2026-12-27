@@ -40,6 +40,50 @@ pub fn pipe_name(session: u32, desktop: &str) -> String {
     format!(r"\\.\pipe\okur-{session}-{}", object_part(desktop))
 }
 
+/// A separate session-local, per-desktop emergency endpoint. This never names
+/// or opens a PID and does not depend on the ordinary control-pipe thread.
+pub fn stop_event_name(desktop: &str) -> String {
+    format!(r"Local\Okur-stop-{}", object_part(desktop))
+}
+
+/// Owns the emergency waiter until orderly retirement. The stop callback must
+/// be nonblocking (only disable interception and request exit). If orderly
+/// retirement does not arrive during the grace period, the timeout callback
+/// runs on that independent waiter; the application supplies self-exit only.
+pub struct EmergencyStop {
+    cancel: windows_impl::CancelEvent,
+    waiter: Option<std::thread::JoinHandle<()>>,
+}
+
+impl EmergencyStop {
+    pub fn start(
+        name: &str,
+        grace: Duration,
+        on_stop: impl FnOnce() + Send + 'static,
+        on_timeout: impl FnOnce() + Send + 'static,
+    ) -> Result<Self, String> {
+        let (cancel, waiter) = windows_impl::serve_stop(name, grace, on_stop, on_timeout)?;
+        Ok(Self {
+            cancel,
+            waiter: Some(waiter),
+        })
+    }
+}
+
+impl Drop for EmergencyStop {
+    fn drop(&mut self) {
+        self.cancel.signal();
+        if let Some(waiter) = self.waiter.take() {
+            crate::join_within(waiter, Duration::from_secs(2));
+        }
+    }
+}
+
+/// Signal only the current endpoint, never a process from a pipe reply.
+pub fn signal_stop(name: &str) -> Result<(), String> {
+    windows_impl::signal_stop(name)
+}
+
 /// The prefix every Okur control pipe's name starts with, after `\\.\pipe\`.
 pub const PIPE_PREFIX: &str = "okur-";
 
@@ -112,8 +156,8 @@ mod windows_impl {
     use std::time::Duration;
     use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::Foundation::{
-        CloseHandle, GetLastError, LocalFree, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, WAIT_ABANDONED,
-        WAIT_OBJECT_0,
+        CloseHandle, GetLastError, LocalFree, SetLastError, ERROR_ALREADY_EXISTS,
+        ERROR_PIPE_CONNECTED, ERROR_SUCCESS, HANDLE, HLOCAL, WAIT_ABANDONED, WAIT_OBJECT_0,
     };
     use windows::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
     use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
@@ -125,7 +169,10 @@ mod windows_impl {
         CallNamedPipeW, ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe,
         PIPE_READMODE_MESSAGE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_WAIT,
     };
-    use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
+    use windows::Win32::System::Threading::{
+        CreateEventW, CreateMutexW, OpenEventW, ReleaseMutex, SetEvent, WaitForMultipleObjects,
+        WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE,
+    };
 
     /// The longest request or reply.
     const MESSAGE: usize = 1024;
@@ -175,7 +222,7 @@ mod windows_impl {
         let user = crate::elevation::current()
             .sid
             .map(|sid| format!("(A;;GA;;;{sid})"))
-            .unwrap_or_default();
+            .ok_or("Cannot identify current user for control endpoint security.")?;
         let sddl = HSTRING::from(format!("D:P(A;;GA;;;SY)(A;;GA;;;BA){user}"));
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
         // SAFETY: a valid SDDL string; the descriptor is freed with LocalFree by the caller.
@@ -189,6 +236,111 @@ mod windows_impl {
         }
         .map_err(|e| format!("the control pipe's security: {e}"))?;
         Ok(descriptor)
+    }
+
+    /// A private, unnamed, non-inheritable event shared only between the
+    /// supervisor lease and waiter. Unlike a polling thread, waiting on this
+    /// event and the named stop event does not wake periodically at idle.
+    #[derive(Clone)]
+    pub(super) struct CancelEvent(std::sync::Arc<OwnedEvent>);
+
+    struct OwnedEvent(HANDLE);
+
+    // SAFETY: the handle is to a kernel event. Concurrent wait/signal on
+    // the same event is supported; Arc prevents closure while waiting.
+    unsafe impl Send for OwnedEvent {}
+    unsafe impl Sync for OwnedEvent {}
+
+    impl Drop for OwnedEvent {
+        fn drop(&mut self) {
+            // SAFETY: uniquely owned event, no outstanding waiter after last Arc.
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    impl CancelEvent {
+        fn new() -> Result<Self, String> {
+            // SAFETY: no named object or inheritable security attributes.
+            let event = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }
+                .map_err(|e| e.to_string())?;
+            Ok(Self(std::sync::Arc::new(OwnedEvent(event))))
+        }
+
+        pub(super) fn signal(&self) {
+            // SAFETY: owned event kept alive by both participants.
+            let _ = unsafe { SetEvent(self.0 .0) };
+        }
+
+        fn handle(&self) -> HANDLE {
+            self.0 .0
+        }
+    }
+
+    pub(super) fn serve_stop(
+        name: &str,
+        grace: Duration,
+        on_stop: impl FnOnce() + Send + 'static,
+        on_timeout: impl FnOnce() + Send + 'static,
+    ) -> Result<(CancelEvent, std::thread::JoinHandle<()>), String> {
+        let name = HSTRING::from(name);
+        let descriptor = security_descriptor()?;
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(0),
+            lpSecurityDescriptor: descriptor.0,
+            bInheritHandle: false.into(),
+        };
+        // SAFETY: clear only this thread's last-error slot. The valid descriptor
+        // and name are retained through the call. An old error must not be
+        // mistaken for the existing-event disposition of this creation.
+        let created = unsafe {
+            SetLastError(ERROR_SUCCESS);
+            CreateEventW(Some(&attributes), true, false, PCWSTR(name.as_ptr()))
+        };
+        // The last error must be sampled before any other Win32 call.
+        let already = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        let _ = unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
+        let event = PipeHandle(created.map_err(|e| e.to_string())?);
+        if already {
+            return Err("emergency stop event already exists".into());
+        }
+        let cancel = CancelEvent::new()?;
+        let cancelled = cancel.clone();
+        let grace_ms = u32::try_from(grace.as_millis())
+            .unwrap_or(u32::MAX - 1)
+            .min(u32::MAX - 1);
+        let waiter = std::thread::Builder::new()
+            .name("okur-emergency-stop".into())
+            .spawn(move || {
+                // SAFETY: both handles remain live until this waiter exits.
+                // Cancellation is first so simultaneous ordinary retirement
+                // and a stop request cannot arm a watchdog for a retiring reader.
+                let wait = unsafe {
+                    WaitForMultipleObjects(&[cancelled.handle(), event.handle()], false, INFINITE)
+                };
+                if wait == WAIT_OBJECT_0 {
+                    return;
+                }
+                // Also fail open on unexpected loss of the stop endpoint.
+                on_stop();
+                // SAFETY: the cancel event remains valid. Timeout or unexpected
+                // wait failure cannot silently leave a stalled reader running.
+                if unsafe { WaitForSingleObject(cancelled.handle(), grace_ms) } != WAIT_OBJECT_0 {
+                    on_timeout();
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok((cancel, waiter))
+    }
+
+    pub(super) fn signal_stop(name: &str) -> Result<(), String> {
+        let name = HSTRING::from(name);
+        // SAFETY: valid name, requesting only the right to signal.
+        let event = PipeHandle(
+            unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())) }
+                .map_err(|e| e.to_string())?,
+        );
+        // SAFETY: the owned event handle was opened with EVENT_MODIFY_STATE.
+        unsafe { SetEvent(event.handle()) }.map_err(|e| e.to_string())
     }
 
     fn create(name: &HSTRING, first: bool) -> Result<HANDLE, String> {
@@ -235,6 +387,13 @@ mod windows_impl {
 
     // SAFETY: a kernel handle, usable from any thread; only the serving thread uses it.
     unsafe impl Send for PipeHandle {}
+
+    impl Drop for PipeHandle {
+        fn drop(&mut self) {
+            // SAFETY: uniquely owned kernel handle, closed exactly once.
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
 
     impl PipeHandle {
         fn handle(&self) -> HANDLE {
@@ -375,6 +534,143 @@ mod tests {
             first.release();
         }
         assert!(InstanceLock::acquire(&name, Duration::from_millis(50)).is_some());
+    }
+
+    #[test]
+    fn emergency_signal_is_independent_and_duplicate_owner_rejected() {
+        let name = format!(r"Local\Okur-test-{}-stop", std::process::id());
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel();
+        let (timeout_tx, timeout_rx) = std::sync::mpsc::channel();
+        let stop = EmergencyStop::start(
+            &name,
+            Duration::from_secs(3),
+            move || {
+                let _ = stop_tx.send(());
+            },
+            move || {
+                let _ = timeout_tx.send(());
+            },
+        );
+        assert!(stop.is_ok());
+        assert!(EmergencyStop::start(&name, Duration::from_secs(1), || {}, || {}).is_err());
+        assert!(signal_stop(&name).is_ok());
+        assert_eq!(stop_rx.recv_timeout(Duration::from_secs(2)), Ok(()));
+        drop(stop);
+        assert!(timeout_rx.try_recv().is_err());
+        assert!(signal_stop(&name).is_err());
+        assert!(EmergencyStop::start(&name, Duration::from_secs(1), || {}, || {}).is_ok());
+    }
+
+    #[test]
+    fn ordinary_retirement_never_signals_stop_or_timeout() {
+        let name = format!(r"Local\Okur-test-{}-retire", std::process::id());
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel();
+        let timeout_tx = stop_tx.clone();
+        let stop = EmergencyStop::start(
+            &name,
+            Duration::from_millis(100),
+            move || {
+                let _ = stop_tx.send(());
+            },
+            move || {
+                let _ = timeout_tx.send(());
+            },
+        );
+        assert!(stop.is_ok());
+        drop(stop);
+        assert!(stop_rx.try_recv().is_err());
+        assert!(signal_stop(&name).is_err());
+    }
+
+    #[test]
+    fn emergency_watchdog_runs_even_if_no_reader_retires() {
+        let name = format!(r"Local\Okur-test-{}-timeout", std::process::id());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stop_tx = tx.clone();
+        let stop = EmergencyStop::start(
+            &name,
+            Duration::from_millis(50),
+            move || {
+                let _ = stop_tx.send("stop");
+            },
+            move || {
+                let _ = tx.send("timeout");
+            },
+        );
+        assert!(stop.is_ok());
+        assert!(signal_stop(&name).is_ok());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok("stop"));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok("timeout"));
+        drop(stop);
+        assert!(signal_stop(&name).is_err());
+    }
+
+    // This fixture can terminate only its own independently spawned test
+    // process. It never starts the reader, hooks, speech or accessibility APIs.
+    #[test]
+    fn emergency_self_exit_child_fixture() -> Result<(), &'static str> {
+        let Ok(name) = std::env::var("ALLALOUD_TEST_SELF_EXIT_EVENT") else {
+            return Ok(());
+        };
+        assert!(name.starts_with(r"Local\Okur-test-"));
+        let stop = EmergencyStop::start(
+            &name,
+            Duration::from_millis(50),
+            || {},
+            crate::process::emergency_terminate_self,
+        );
+        assert!(stop.is_ok());
+        // If the watchdog fails, exit via the test result, not an unbounded hang.
+        std::thread::sleep(Duration::from_secs(8));
+        drop(stop);
+        Err("test child watchdog did not fire")
+    }
+
+    #[test]
+    fn emergency_watchdog_can_exit_only_its_stalled_child() {
+        let name = format!(r"Local\Okur-test-{}-self-exit", std::process::id());
+        let child = std::env::current_exe().and_then(|exe| {
+            std::process::Command::new(exe)
+                .arg("--exact")
+                .arg("instance::tests::emergency_self_exit_child_fixture")
+                .env("ALLALOUD_TEST_SELF_EXIT_EVENT", &name)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+        });
+        assert!(child.is_ok());
+        let Ok(mut child) = child else {
+            return;
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut signalled = false;
+        while std::time::Instant::now() < deadline {
+            if signal_stop(&name).is_ok() {
+                signalled = true;
+                break;
+            }
+            if child.try_wait().is_ok_and(|status| status.is_some()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut status = None;
+        while std::time::Instant::now() < deadline {
+            if let Ok(Some(exited)) = child.try_wait() {
+                status = Some(exited);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if status.is_none() {
+            // This is the owned test child, never a PID resolved from a reply.
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(signalled, "test emergency event was never reachable");
+        assert_eq!(status.and_then(|s| s.code()), Some(1));
+        assert!(signal_stop(&name).is_err());
     }
 
     /// A request reaches the server and its reply comes back; a pipe nobody serves is an

@@ -35,6 +35,7 @@ pub struct System {
     start_options: Option<okur_windows::start_options::RegistryStartOptions>,
     instance_lock: Option<okur_windows::instance::InstanceLock>,
     control: Option<okur_windows::instance::ControlServer>,
+    emergency: Option<okur_windows::instance::EmergencyStop>,
     session_end: Option<okur_windows::process::EndSessionWatcher>,
     /// Told when the exit path is over, for the session's end to let Windows go on.
     ended: Option<std::sync::mpsc::Sender<()>>,
@@ -68,6 +69,7 @@ impl System {
             start_options: Some(start_options),
             instance_lock: Some(instance_lock),
             control: None,
+            emergency: None,
             session_end: None,
             ended: None,
             screen_reader_flag: None,
@@ -78,8 +80,23 @@ impl System {
     /// for the run whose exits are `exits`.
     pub fn serve(&mut self, exits: &Exits, console: bool) {
         // The control pipe: `quit` from the installer, `okur quit`, or a copy taking over.
-        let session = okur_windows::desktop::session_id().unwrap_or(0);
-        let desktop = okur_windows::desktop::thread_desktop().unwrap_or_default();
+        let Some(session) = okur_windows::desktop::session_id() else {
+            crate::run::fail(console, "Cannot identify the current Windows session.");
+        };
+        let Some(desktop) = okur_windows::desktop::thread_desktop().filter(|name| !name.is_empty())
+        else {
+            crate::run::fail(console, "Cannot identify the current Windows desktop.");
+        };
+        // An independent stop endpoint must exist before installing any reader hooks.
+        // If creation fails, do not raise the screen-reader flag or start the runtime.
+        self.emergency = Some(
+            serve_emergency(&desktop, &exits.sender()).unwrap_or_else(|error| {
+                crate::run::fail(
+                    console,
+                    &format!("Cannot establish emergency stop: {error}"),
+                )
+            }),
+        );
         let status = crate::control::Status::of_this_process(session, &desktop);
         self.control = serve_control(session, &desktop, &status, &exits.sender());
         // Windows ending the session: the window's thread waits, briefly, for the exit path,
@@ -141,6 +158,7 @@ impl System {
     /// control pipe and the session's window stay until the process exits, which comes next.
     pub fn stop(&mut self) {
         drop(self.screen_reader_flag.take());
+        drop(self.emergency.take());
         if let Some(lock) = self.instance_lock.take() {
             lock.release();
         }
@@ -148,6 +166,34 @@ impl System {
             let _ = ended.send(());
         }
     }
+}
+
+/// The former process may still be retiring. The independent endpoint is
+/// required before allowing live activation. Only this process can be killed
+/// by the watchdog; no pipe response or external process identity is used.
+fn serve_emergency(
+    desktop: &str,
+    exit: &ExitSender,
+) -> Result<okur_windows::instance::EmergencyStop, String> {
+    let name = okur_windows::instance::stop_event_name(desktop);
+    let mut last_error = String::new();
+    for _ in 0..10 {
+        let exit = exit.clone();
+        match okur_windows::instance::EmergencyStop::start(
+            &name,
+            std::time::Duration::from_secs(12),
+            move || {
+                okur_windows::hook::windows::emergency_disable_interception();
+                exit.send(ExitReason::ControlPipe);
+            },
+            okur_windows::process::emergency_terminate_self,
+        ) {
+            Ok(stop) => return Ok(stop),
+            Err(error) => last_error = error,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err(last_error)
 }
 
 /// Serves this desktop's control pipe. A copy this one replaced lets the desktop's lock go
@@ -181,7 +227,9 @@ fn serve_control(
 fn take_desktop(
     start: StartKind,
 ) -> Result<okur_windows::instance::InstanceLock, startup::SilentExit> {
-    let desktop = okur_windows::desktop::thread_desktop().unwrap_or_default();
+    let desktop = okur_windows::desktop::thread_desktop()
+        .filter(|name| !name.is_empty())
+        .ok_or(startup::SilentExit::SecureDesktop)?;
     let facts = StartFacts {
         kind: start,
         both_shifts_held: okur_windows::process::both_shifts_held(

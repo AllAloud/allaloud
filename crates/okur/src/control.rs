@@ -139,7 +139,20 @@ pub fn send(request: Request) -> Result<String, String> {
 
 /// What `okur quit` and `okur-sr.exe --quit` print: whether a copy was asked and agreed.
 pub fn quit_this_desktop() -> Result<String, String> {
-    match send(Request::Quit) {
+    let session = okur_windows::desktop::session_id()
+        .ok_or("Cannot identify the current Windows session.")?;
+    let desktop = okur_windows::desktop::thread_desktop()
+        .filter(|name| !name.is_empty())
+        .ok_or("Cannot identify the current Windows desktop.")?;
+    if instance::signal_stop(&instance::stop_event_name(&desktop)).is_ok() {
+        return Ok("Okur was asked to quit; emergency timeout armed.".into());
+    }
+    // Older versions without the independent endpoint can be asked to exit.
+    match instance::request(
+        &instance::pipe_name(session, &desktop),
+        Request::Quit.as_str(),
+        REPLY_WAIT,
+    ) {
         Ok(reply) if reply == QUITTING => Ok("Okur was asked to quit, and is quitting.".into()),
         Ok(reply) => Err(format!("Okur answered {reply:?}")),
         Err(e) => Err(format!("No Okur runs on this desktop ({e}).")),
@@ -167,22 +180,27 @@ impl Instances for SystemInstances {
     }
 
     fn ask_to_quit(&mut self) -> Option<u32> {
-        let pid = send(Request::Status)
-            .ok()
-            .and_then(|reply| Status::parse(&reply))
-            .map(|status| status.pid);
-        match send(Request::Quit) {
+        let desktop = okur_windows::desktop::thread_desktop().filter(|name| !name.is_empty())?;
+        let session = okur_windows::desktop::session_id()?;
+        if instance::signal_stop(&instance::stop_event_name(&desktop)).is_ok() {
+            // The target owns its watchdog. Never terminate a PID obtained from
+            // the pipe, since that reply may be stale or from a different owner.
+            return None;
+        }
+        match instance::request(
+            &instance::pipe_name(session, &desktop),
+            Request::Quit.as_str(),
+            REPLY_WAIT,
+        ) {
             Ok(reply) => tracing::info!(%reply, "the running copy was asked to quit"),
             Err(e) => tracing::warn!(error = %e, "the running copy did not take quit"),
         }
-        pid
+        None
     }
 
-    fn terminate(&mut self, pid: u32) {
-        tracing::warn!(pid, "the running copy did not quit: it is ended");
-        if let Err(e) = okur_windows::process::terminate(pid) {
-            tracing::warn!(pid, error = %e, "the running copy could not be ended");
-        }
+    fn terminate(&mut self, _pid: u32) {
+        // Production never trusts an external PID for forced termination.
+        // The older instance must leave or the new start refuses ownership.
     }
 }
 

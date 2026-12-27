@@ -1,0 +1,27 @@
+# Windows stop-path convergence checkpoint — 2026-12-27
+
+Base: `439e638e14ed94f65da865470a520dff13f28e3c`.
+Disposition: development increment only; supervised ordinary-reader activation, sealed packaging and native beta remain HOLD.
+
+## Admission and implementation
+
+Compared public historical Windows candidate `415ba94475413d12d17c333644590265afd1d63a` (particularly `instance.rs`, `hook/windows.rs`, `process.rs`, `control.rs`, `windows.rs`) and the common runtime checkpoint `dbfad15a1d676dddba7c00a5998261127709cc3e`. Selectively re-admitted the application-owned, Apache-2.0 independent stop and native hook owner contracts; no vendor/registry modification, external source, private capture or shared-runtime merge. The historical passive hook, portable supervised profile, and typed host admission depended on broader runtime revisions; they remain separate source-admission work.
+
+- Require a named stop event on the current Windows session/desktop before any ordinary hook installation or screen-reader flag activation. The secured event has an explicit current-user SID, SYSTEM and Administrators; its waiter is separate from the ordinary control pipe. It blocks on the named event and a private non-inherited cancellation event rather than polling at idle. Reject duplicate ownership; retire and close the event on orderly stop before releasing the desktop lock.
+- Explicit quit first signals the local stop endpoint. It atomically disables new keyboard interception, asks the existing runtime to exit, and gives it twelve seconds for orderly retirement. On timeout the watchdog terminates **this process alone**. No forced termination using a PID from a control-pipe reply. A legacy instance is asked to quit by pipe; if it does not release its lock, the new instance refuses startup. Unknown desktop/session is not silently replaced by default values for quit/start.
+- One native hook owner per process, held by both object and owner thread. Startup creates its message queue before publishing readiness, waits at most five seconds, rejects failed COM initialization or poisoned owner state. Stop disables new interception before waiting, waits at most two seconds, and retains ownership on incomplete teardown. Win32 message-pump error or failed reinstall stops the hook; panic cannot unwind across the callback. An atomic three-state admission latch prevents a startup or later normal stop from undoing an emergency. Existing consumed-key release pairing is retained, including left/right modifier tracking. Newly forwarded repeats retire their earlier pairing. A callback already executing before emergency can still be in flight; no claim of instantaneous kernel unhook or completed native input restoration.
+- No new accessibility acquisition, protected-field handling, speech capture or native input injection test. The inherited menu-mask behavior remains, guarded by interception admission. Existing runtime privacy/admission problems must be qualified separately.
+
+## Qualification commands and scope
+
+On Linux x86-64, Rust 1.99.0, no desktop, hooks, speech, or screen reader activated:
+
+- `cargo fmt --all --check` and `git diff --check`.
+- `rustc --edition=2021 --test crates/okur-windows/src/hook/interception.rs -o <temporary-binary>` then run only that pure binary: two tests passed, including 64 concurrent emergency/activation races; no native API.
+- `CARGO_INCREMENTAL=0 cargo clippy --locked --target x86_64-pc-windows-gnu -p okur-windows -p okur --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice`: strict cross-compilation/type-check of application and driver including all hermetic unit tests. Native Windows execution is separate, not inferred.
+
+The hosted Windows x64/ARM64 jobs can safely run `cargo test --locked -p okur-windows instance::tests -- --test-threads=1` and `cargo test --locked -p okur-windows hook::windows::interception::tests`. Existing workspace tests also cover these. The new instance tests exercise duplicate rejection, endpoint signalling without the control pipe, ordinary cancellation, timeout callback, reopening after retirement, and an owned child test process's self-exit only. The parent fixture can terminate only its own child for bounded test cleanup. No reader, hooks, native desktop queries, speech, or user data is exercised by these tests. Hosted execution and actual native reader tests remain outstanding at this checkpoint.
+
+## Native go/no-go
+
+This does not close converge-xa11y tasks 3.1–3.3. Before real-user ordinary activation, restore the independently supervised isolated portable profile and sealed package/stop-helper receipts, review the remaining historical runtime changes, verify no native protected or unknown content acquisition, and run benign preflight only (with incumbent reader available). No sign-in integration, install, global screen-reader flag changes, or active interception in that preliminary test. The current ordinary path can change the global screen-reader flag; process-level forced exit bypasses normal destructors and cannot guarantee that flag's restoration. It therefore must not be represented as the safely supervised portable path. Test the qualified ordinary reader separately on an authorized native Windows session: app title/focus, Notepad text and caret, audible chosen voice, ordinary and emergency recovery, released keyboard and process/lease retirement. Verify on both architectures and measure native latency and tail failures before beta claims.
