@@ -66,6 +66,9 @@ mod reader {
         UIA_IsOffscreenPropertyId,
         UIA_IsEnabledPropertyId,
         UIA_IsPasswordPropertyId,
+        UIA_IsValuePatternAvailablePropertyId,
+        UIA_IsTextPatternAvailablePropertyId,
+        UIA_IsRangeValuePatternAvailablePropertyId,
         UIA_NativeWindowHandlePropertyId,
         UIA_ClassNamePropertyId,
         UIA_FrameworkIdPropertyId,
@@ -139,9 +142,19 @@ mod reader {
             let control_type = int(element, UIA_ControlTypePropertyId).unwrap_or_default();
             let password = crate::uia_capture::cached(element, UIA_IsPasswordPropertyId)
                 .and_then(|value| crate::uia_bridge::password_property(&value));
+            let sensitive = matches!(control_type, EDIT | DOCUMENT | COMBOBOX | SPINNER)
+                || [
+                    UIA_IsValuePatternAvailablePropertyId,
+                    UIA_IsTextPatternAvailablePropertyId,
+                    UIA_IsRangeValuePatternAvailablePropertyId,
+                ]
+                .iter()
+                .any(|&property| boolean(element, property) == Some(true));
+            let focused = boolean(element, UIA_HasKeyboardFocusPropertyId) == Some(true);
             if password == Some(true)
-                || (matches!(control_type, EDIT | DOCUMENT | COMBOBOX | SPINNER)
-                    && !crate::uia_bridge::text_acquisition_allowed(element))
+                || (sensitive
+                    && (!crate::uia_bridge::text_acquisition_allowed(element)
+                        || (focused && !crate::uia_bridge::focused_native_window_allowed())))
             {
                 // Metadata labels are retained elsewhere. Do not descend into
                 // a sensitive viewer root whose contents are not admitted.

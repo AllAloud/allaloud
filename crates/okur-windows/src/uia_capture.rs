@@ -798,6 +798,8 @@ const CHILD_PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_IsValuePatternAvailablePropertyId,
     UIA_IsTextPatternAvailablePropertyId,
     UIA_IsPasswordPropertyId,
+    UIA_HasKeyboardFocusPropertyId,
+    UIA_IsRangeValuePatternAvailablePropertyId,
 ];
 
 /// `element` (already fetched) and its control-view children to `depth`, each level's
@@ -908,6 +910,8 @@ const ITEM_PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_SelectionItemIsSelectedPropertyId,
     UIA_IsEnabledPropertyId,
     UIA_IsOffscreenPropertyId,
+    UIA_HasKeyboardFocusPropertyId,
+    UIA_IsRangeValuePatternAvailablePropertyId,
 ];
 
 /// A Win32 combo box's selected item, counted from 1, and its item count
