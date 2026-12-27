@@ -27,6 +27,7 @@ pub mod notification_listener;
 pub mod ocr;
 pub mod process;
 pub mod registry;
+pub mod scoped_reader;
 pub mod screen_lines;
 pub mod signature;
 pub mod sound;
@@ -44,8 +45,8 @@ pub mod word_om;
 
 pub use error::PlatformError;
 pub use tts::{
-    synthesizer_named, NoSpeechEngine, Sapi5Engine, TtsEngine, TtsError, VoiceInfo,
-    WindowsSynthesizers,
+    synthesizer_named, NoSpeechEngine, Sapi5Engine, TtsEngine, TtsError, VerifiedSapi5,
+    VerifiedSapiReceipt, VoiceInfo, WindowsSynthesizers,
 };
 
 /// Process-wide setup, before any thread reads the screen. On Windows the process is aware of

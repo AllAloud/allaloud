@@ -168,6 +168,254 @@ pub(crate) fn stop(lease_id: &str) -> i32 {
     0
 }
 
+pub(crate) struct SessionArgs<'a> {
+    pub awaited: bool,
+    pub lease_id: &'a str,
+    pub target_pid: u32,
+    pub hold_ms: u64,
+    pub speak: bool,
+    pub voice: Option<&'a str>,
+    pub allow_hook: bool,
+    pub require_foreground: bool,
+}
+
+#[derive(Clone, Default)]
+struct SupervisedSpeechBridge {
+    sapi: std::sync::Arc<std::sync::Mutex<Option<okur_windows::VerifiedSapi5>>>,
+    logical_count: std::sync::Arc<std::sync::Mutex<u64>>,
+}
+
+impl okur_core::speech::SpeechOutput for SupervisedSpeechBridge {
+    fn speak(&mut self, text: &str, interrupt: bool) {
+        if let Ok(mut n) = self.logical_count.lock() {
+            *n = n.saturating_add(1);
+        }
+        if let Ok(mut guard) = self.sapi.lock() {
+            if let Some(sapi) = guard.as_mut() {
+                let _ = sapi.enqueue(text, interrupt);
+                let _ = sapi.pump();
+            }
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Ok(mut guard) = self.sapi.lock() {
+            if let Some(sapi) = guard.as_mut() {
+                let _ = sapi.cancel_all();
+            }
+        }
+    }
+}
+
+/// Explicitly authorized, independently stoppable scoped native reader session.
+/// Uses the exact same PreviewLease (no SPI flag mutation, no disk profile writes,
+/// no incumbent takeover), scoped to `target_pid` incarnation with fail-open
+/// protected-input gating and optional verified local SAPI 5 speech.
+pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
+    use okur_core::input::{Key, KeyEvent, Modifiers};
+    use okur_core::{AomNode, Role, ScreenReaderEngine, VirtualBuffer, VirtualCursor};
+    use okur_runtime::KeyboardHook;
+    use okur_windows::hook::target_gate::{self, TargetAuthority};
+    use okur_windows::scoped_reader::{process_incarnation, ScopedSessionHarness};
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+
+    if !args.awaited || !preview_policy::valid_session_hold(args.hold_ms) || args.target_pid == 0 {
+        return refuse("explicit-opt-in");
+    }
+    let (Some(frame), Some(stop_name)) = (
+        preview_policy::session_frame_for(args.lease_id),
+        preview_policy::stop_name(args.lease_id),
+    ) else {
+        return refuse("lease-id");
+    };
+    if !await_supervisor(frame) {
+        return refuse("supervisor-frame");
+    }
+    let Some(incarnation) = process_incarnation(args.target_pid) else {
+        return refuse("target-unavailable");
+    };
+    let (lease, stop_rx) = match acquire(&stop_name) {
+        Ok(admitted) => admitted,
+        Err(reason) => return refuse(reason),
+    };
+
+    let mut harness = ScopedSessionHarness::new(u64::from(std::process::id()));
+    let _ = target_gate::set(TargetAuthority::UnrelatedFailOpen);
+
+    let sapi_shared = if args.speak {
+        match okur_windows::VerifiedSapi5::start(Arc::clone(&harness.gate), args.voice) {
+            Ok(sapi) => Arc::new(Mutex::new(Some(sapi))),
+            Err(_) => {
+                target_gate::reset_unrestricted();
+                harness.gate.retire();
+                drop(lease);
+                return refuse("speech-startup");
+            }
+        }
+    } else {
+        Arc::new(Mutex::new(None))
+    };
+    let voice_verified = sapi_shared
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|s| s.voice_name().to_owned()))
+        .unwrap_or_default();
+
+    let logical_count = Arc::new(Mutex::new(0u64));
+    let bridge = SupervisedSpeechBridge {
+        sapi: Arc::clone(&sapi_shared),
+        logical_count: Arc::clone(&logical_count),
+    };
+
+    let root = AomNode::new(0, Role::Document);
+    let mut engine = ScreenReaderEngine::new(
+        VirtualCursor::new(VirtualBuffer::from_aom(&root)),
+        Box::new(bridge),
+    );
+    engine.app_mode = okur_core::engine::AppMode::NativeControl;
+
+    let mut hook = if args.allow_hook {
+        let mut h = okur_windows::hook::windows::WindowsKeyboardHook::new();
+        // Passive fail-open callback: never consumes ordinary keys in supervised session.
+        if h.start(Box::new(|_ev| okur_core::input::KeyAction::PassThrough))
+            .is_err()
+        {
+            target_gate::reset_unrestricted();
+            harness.gate.retire();
+            if let Ok(mut g) = sapi_shared.lock() {
+                if let Some(s) = g.take() {
+                    let _ = s.shutdown(Duration::from_secs(2));
+                }
+            }
+            drop(lease);
+            return refuse("hook-startup");
+        }
+        Some(h)
+    } else {
+        None
+    };
+
+    if receipt(&format!(
+        r#"{{"event":"supervised-session","status":"ready","target_pid":{},"hooks":{},"speech":{},"global_flag_touched":false}}"#,
+        args.target_pid,
+        hook.is_some(),
+        args.speak
+    ))
+    .is_err()
+    {
+        if let Some(mut h) = hook.take() {
+            okur_windows::hook::windows::emergency_disable_interception();
+            let _ = h.stop();
+        }
+        target_gate::reset_unrestricted();
+        harness.gate.retire();
+        drop(lease);
+        return 1;
+    }
+
+    let deadline = Instant::now() + Duration::from_millis(args.hold_ms);
+    let mut initial_commands_done = false;
+    let mut commands_executed: u64 = 0;
+    let mut exit_reason = "hold-deadline";
+
+    while Instant::now() < deadline {
+        match stop_rx.try_recv() {
+            Ok(()) => {
+                exit_reason = "stop-request";
+                break;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                exit_reason = "stop-lost";
+                break;
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+
+        if process_incarnation(args.target_pid) != Some(incarnation) {
+            exit_reason = "target-exited";
+            break;
+        }
+
+        if harness
+            .poll_once(incarnation, args.require_foreground)
+            .is_ok()
+        {
+            while let Some(admitted) = harness.rx.try_recv_current() {
+                engine.handle_accessibility_event(&admitted.event);
+                if !initial_commands_done {
+                    initial_commands_done = true;
+                    let m_insert = Modifiers {
+                        insert: true,
+                        ..Modifiers::none()
+                    };
+                    let probe_keys = [
+                        KeyEvent::new(Key::Alpha('T'), m_insert, true),
+                        KeyEvent::new(Key::Numpad5, Modifiers::none(), true),
+                        KeyEvent::new(Key::Numpad5, m_insert, true),
+                        KeyEvent::new(Key::UpArrow, m_insert, true),
+                    ];
+                    for (i, mut key) in probe_keys.into_iter().enumerate() {
+                        key.time_ms = 1000 * (i as u64 + 1);
+                        engine.handle_key_event(&key);
+                        commands_executed = commands_executed.saturating_add(1);
+                    }
+                }
+            }
+        }
+
+        if let Ok(mut guard) = sapi_shared.lock() {
+            if let Some(sapi) = guard.as_mut() {
+                let _ = sapi.pump();
+            }
+        }
+
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Strict independent teardown: hook -> target gate -> session gate -> speech -> lease.
+    if let Some(mut h) = hook.take() {
+        okur_windows::hook::windows::emergency_disable_interception();
+        let _ = h.stop();
+    }
+    target_gate::reset_unrestricted();
+    harness.gate.retire();
+
+    let sapi_receipt = sapi_shared
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take())
+        .map(|s| s.shutdown(Duration::from_secs(2)));
+    let (speech_spoken, speech_idle, onset_p50) = match sapi_receipt {
+        Some(r) => (r.spoken_count, r.idle_on_exit, r.onset_latency.p50_ms),
+        None => (0, true, 0),
+    };
+    let logical_utterances = logical_count.lock().map(|n| *n).unwrap_or(0);
+    let lat = harness.latency_summary();
+
+    drop(lease);
+    let _ = voice_verified;
+    if receipt(&format!(
+        r#"{{"event":"supervised-session","status":"retired","reason":"{exit_reason}","reads":{},"commands":{},"logical_utterances":{},"protected_refusals":{},"wrong_target_refusals":{},"read_p50_ms":{},"read_p95_ms":{},"read_p99_ms":{},"speech_spoken":{},"speech_idle":{},"onset_p50_ms":{},"global_flag_touched":false,"audible_verified":false}}"#,
+        harness.reads,
+        commands_executed,
+        logical_utterances,
+        harness.protected_refusals,
+        harness.wrong_target_refusals,
+        lat.p50_ms,
+        lat.p95_ms,
+        lat.p99_ms,
+        speech_spoken,
+        speech_idle,
+        onset_p50
+    ))
+    .is_err()
+    {
+        return 1;
+    }
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

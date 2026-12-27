@@ -557,6 +557,12 @@ unsafe fn handle_keyboard(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT
         | (u32::from(kbd.flags.0 & LLKHF_EXTENDED != 0) << 31);
     event.is_repeat = is_repeat;
     event.caps_lock_on = Some(GetKeyState(i32::from(VK_CAPITAL.0)) & 1 != 0);
+    // Protected/unknown or out-of-scope target fail-open: never translate
+    // printable characters or consume ordinary keys when authority is absent.
+    if !super::target_gate::current().allows_input() {
+        return CallNextHookEx(None, ncode, wparam, lparam);
+    }
+
     // Ctrl with Alt is AltGr (right Alt, which Windows reports with a left Ctrl): it types a
     // layout's third characters, the at sign on Turkish Q and German, braces and brackets on
     // German, which were never echoed (performance review 2026-11-02, live path finding 3).

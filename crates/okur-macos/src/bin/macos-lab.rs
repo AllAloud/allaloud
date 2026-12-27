@@ -123,8 +123,147 @@ fn run() -> i32 {
                 }
             }
         }
+        Some("--list-voices") if args.next().is_none() => {
+            let voices = okur_macos::reader_native::list_voices();
+            let en = voices
+                .iter()
+                .filter(|v| v.language.starts_with("en"))
+                .count();
+            let he = voices
+                .iter()
+                .filter(|v| v.language.starts_with("he"))
+                .count();
+            let ru = voices
+                .iter()
+                .filter(|v| v.language.starts_with("ru"))
+                .count();
+            println!(
+                "{{\"event\":\"voices\",\"total\":{},\"en\":{en},\"he\":{he},\"ru\":{ru}}}",
+                voices.len()
+            );
+            0
+        }
+        Some("--app-read") => {
+            let Some(pid) = args
+                .next()
+                .and_then(|arg| arg.parse::<i32>().ok())
+                .filter(|pid| *pid > 0)
+            else {
+                return 2;
+            };
+            let mut speak = false;
+            let mut require_fg = true;
+            let mut voice: Option<String> = None;
+            while let Some(flag) = args.next() {
+                match flag.as_str() {
+                    "--speak" => speak = true,
+                    "--allow-background" => require_fg = false,
+                    "--voice" => {
+                        let Some(v) = args.next() else {
+                            return 2;
+                        };
+                        voice = Some(v);
+                    }
+                    _ => return 2,
+                }
+            }
+            match okur_macos::session::evaluate_app_once(pid, require_fg, speak, voice) {
+                Ok(r) => {
+                    println!(
+                        "{{\"event\":\"app_read\",\"status\":\"{}\",\"pid\":{},\"ax_reads\":{},\"ax_p50_ms\":{},\"ax_max_ms\":{},\"commands\":{},\"logical_utterances\":{},\"speech_started\":{},\"speech_finished\":{},\"speech_idle\":{},\"onset_p50_ms\":{},\"audible_verified\":false}}",
+                        r.status, r.target_pid, r.ax_reads, r.ax_latency.p50_ms, r.ax_latency.max_ms,
+                        r.commands_executed, r.logical_utterances, r.speech_started_callbacks,
+                        r.speech_finished_callbacks, r.speech_idle_on_exit, r.speech_onset.p50_ms
+                    );
+                    0
+                }
+                Err(error) => {
+                    println!("{{\"event\":\"app_read\",\"status\":\"{error:?}\"}}");
+                    if error == okur_macos::reader_native::ReaderError::PermissionDenied {
+                        77
+                    } else {
+                        1
+                    }
+                }
+            }
+        }
+        Some("--session") => {
+            let mut pid: Option<i32> = None;
+            let mut duration_ms: u64 = 5000;
+            let mut allow_tap = false;
+            let mut enable_speech = false;
+            let mut require_foreground = true;
+            let mut voice: Option<String> = None;
+            let mut stop_file: Option<std::path::PathBuf> = None;
+            while let Some(flag) = args.next() {
+                match flag.as_str() {
+                    "--pid" => {
+                        pid = args
+                            .next()
+                            .and_then(|v| v.parse::<i32>().ok())
+                            .filter(|p| *p > 0);
+                    }
+                    "--duration-ms" => {
+                        let Some(v) = args.next().and_then(|s| s.parse::<u64>().ok()) else {
+                            return 2;
+                        };
+                        duration_ms = v;
+                    }
+                    "--allow-tap" => allow_tap = true,
+                    "--speak" => enable_speech = true,
+                    "--allow-background" => require_foreground = false,
+                    "--voice" => {
+                        let Some(v) = args.next() else {
+                            return 2;
+                        };
+                        voice = Some(v);
+                    }
+                    "--stop-file" => {
+                        let Some(v) = args.next() else {
+                            return 2;
+                        };
+                        stop_file = Some(std::path::PathBuf::from(v));
+                    }
+                    _ => return 2,
+                }
+            }
+            let Some(target_pid) = pid else {
+                return 2;
+            };
+            let cfg = okur_macos::session::SessionConfig {
+                target_pid,
+                duration_ms,
+                allow_tap,
+                enable_speech,
+                voice,
+                require_foreground,
+                stop_file,
+            };
+            match okur_macos::session::run_session(cfg) {
+                Ok(r) => {
+                    println!(
+                        "{{\"event\":\"session\",\"status\":\"{}\",\"exit_reason\":\"{}\",\"pid\":{},\"observer\":{},\"tap\":{},\"speech\":{},\"speech_idle\":{},\"ax_reads\":{},\"ax_events\":{},\"ax_dropped\":{},\"commands\":{},\"logical_utterances\":{},\"protected_refusals\":{},\"stale_rejections\":{},\"permission_denials\":{},\"ax_p50_ms\":{},\"ax_p95_ms\":{},\"ax_p99_ms\":{},\"onset_p50_ms\":{},\"onset_p95_ms\":{},\"stale_speech_ignored\":{},\"audible_verified\":false}}",
+                        r.status, r.exit_reason, r.target_pid, r.observer_started, r.tap_started,
+                        r.speech_started, r.speech_idle_on_exit, r.ax_reads, r.ax_events_received,
+                        r.ax_events_dropped, r.commands_executed, r.logical_utterances,
+                        r.protected_refusals, r.stale_rejections, r.permission_denials,
+                        r.ax_latency.p50_ms, r.ax_latency.p95_ms, r.ax_latency.p99_ms,
+                        r.speech_onset.p50_ms, r.speech_onset.p95_ms, r.stale_speech_callbacks_ignored
+                    );
+                    0
+                }
+                Err(error) => {
+                    println!("{{\"event\":\"session\",\"status\":\"{error:?}\"}}");
+                    if error == okur_macos::reader_native::ReaderError::PermissionDenied {
+                        77
+                    } else {
+                        1
+                    }
+                }
+            }
+        }
         _ => {
-            eprintln!("Usage: macos-lab --preflight | --speech-smoke | --fixture-speak PID | --fixture-text PID [expected-caret] | --fixture-protected PID | --fixture-background PID");
+            eprintln!("Usage: macos-lab --preflight | --list-voices | --speech-smoke | --fixture-speak PID | --fixture-text PID [expected-caret] | --fixture-protected PID | --fixture-background PID | --app-read PID [--speak] [--allow-background] [--voice ID] | --session --pid PID [--duration-ms MS] [--allow-tap] [--speak] [--allow-background] [--voice ID] [--stop-file PATH]");
             2
         }
     }

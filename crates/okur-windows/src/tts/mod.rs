@@ -3,10 +3,12 @@
 
 pub mod onecore;
 pub mod sapi5;
+pub mod verified;
 
 pub use okur_runtime::{NoSpeechEngine, SynthesizerFactory, TtsEngine, TtsError, VoiceInfo};
 pub use onecore::OneCoreEngine;
 pub use sapi5::Sapi5Engine;
+pub use verified::{VerifiedSapi5, VerifiedSapiReceipt};
 
 use okur_core::settings::Synthesizer;
 

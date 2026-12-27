@@ -4,11 +4,17 @@
 use std::io::Read;
 
 const FRAME_PREFIX: &str = "AllAloud-supervised-preview-check-v1";
+const SESSION_FRAME_PREFIX: &str = "AllAloud-supervised-session-v1";
 const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
 pub(crate) const MAX_HOLD_MS: u64 = 10_000;
+pub(crate) const MAX_SESSION_HOLD_MS: u64 = 60_000;
 
 pub(crate) fn valid_hold(ms: u64) -> bool {
     (1..=MAX_HOLD_MS).contains(&ms)
+}
+
+pub(crate) fn valid_session_hold(ms: u64) -> bool {
+    (1..=MAX_SESSION_HOLD_MS).contains(&ms)
 }
 
 /// A lease ID is caller-generated, unique to one supervised child. It is
@@ -23,6 +29,10 @@ pub(crate) fn valid_lease_id(id: &str) -> bool {
 
 pub(crate) fn frame_for(id: &str) -> Option<Vec<u8>> {
     valid_lease_id(id).then(|| format!("{FRAME_PREFIX} {id}\n").into_bytes())
+}
+
+pub(crate) fn session_frame_for(id: &str) -> Option<Vec<u8>> {
+    valid_lease_id(id).then(|| format!("{SESSION_FRAME_PREFIX} {id}\n").into_bytes())
 }
 
 pub(crate) fn stop_name(id: &str) -> Option<String> {

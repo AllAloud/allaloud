@@ -1,0 +1,799 @@
+//! Safe Rust bindings for the macOS scoped AX reader, AXObserver, persistent
+//! generation-fenced AVSpeechSynthesizer driver, and opt-in fail-open CGEventTap.
+use crate::model;
+use crate::speech_queue::{Message, Queue, Utterance};
+use crate::tap_policy::TapPolicy;
+use crate::text::{context_with_line, MAX_TEXT_UNITS};
+use okur_core::event::{FocusEvent, TextContext};
+use std::ffi::{c_char, c_void, CStr};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use xa11y_core::{ElementData, Role, Toggled};
+
+const MAX_META: usize = 512;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReaderError {
+    PermissionDenied,
+    Protected,
+    WrongTarget,
+    Stale,
+    Oversize,
+    Malformed,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VoiceDescriptor {
+    pub id: String,
+    pub name: String,
+    pub language: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AxEventKind {
+    FocusedUIElementChanged,
+    FocusedWindowChanged,
+    TitleChanged,
+    SelectedTextChanged,
+    ValueChanged,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AxNotification {
+    pub kind: AxEventKind,
+    pub timestamp_ms: u64,
+    pub sequence: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct AppSnapshot {
+    pub pid: i32,
+    pub launch_epoch_ms: u64,
+    pub is_protected: bool,
+    pub app_name: Option<String>,
+    pub window_title: Option<String>,
+    pub role: String,
+    pub subrole: Option<String>,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub enabled: bool,
+    pub focused: bool,
+    pub checked: Option<bool>,
+    pub selected: Option<bool>,
+    pub text: Option<TextContext>,
+}
+
+impl AppSnapshot {
+    /// Convert this native snapshot into a shared engine [`FocusEvent`] while
+    /// enforcing defense-in-depth redaction for protected controls.
+    pub fn to_focus_event(&self, window_generation: u64) -> FocusEvent {
+        let xa_role = map_ax_role(&self.role);
+        let mut data = ElementData::for_role(xa_role);
+        data.states.enabled = self.enabled;
+        data.states.focused = self.focused;
+        data.states.visible = true;
+        data.states.password = self.is_protected;
+        data.states.selected = self.selected.unwrap_or(false);
+        data.states.checked = match self.checked {
+            Some(true) => Some(Toggled::On),
+            Some(false) => Some(Toggled::Off),
+            None => None,
+        };
+        if !self.is_protected {
+            data.name = self.name.clone();
+            data.description = self.description.clone();
+        }
+        let mut focus = model::focus(
+            &data,
+            self.pid,
+            self.app_name.clone(),
+            self.window_title.clone(),
+            window_generation,
+            self.is_protected,
+        );
+        if self.role == "AXTextArea" {
+            focus.multi_line = true;
+        }
+        if !self.is_protected {
+            focus.text = self.text.clone();
+        } else {
+            focus.content_denied = true;
+            focus.text = None;
+            focus.value = None;
+        }
+        focus
+    }
+}
+
+pub fn map_ax_role(role: &str) -> Role {
+    match role {
+        "AXApplication" => Role::Application,
+        "AXWindow" => Role::Window,
+        "AXSheet" | "AXDialog" => Role::Dialog,
+        "AXButton" | "AXPopUpButton" | "AXMenuButton" => Role::Button,
+        "AXCheckBox" => Role::CheckBox,
+        "AXRadioButton" => Role::RadioButton,
+        "AXTextField" | "AXSearchField" => Role::TextField,
+        "AXTextArea" => Role::TextArea,
+        "AXStaticText" => Role::StaticText,
+        "AXComboBox" => Role::ComboBox,
+        "AXList" => Role::List,
+        "AXRow" | "AXOutlineRow" | "AXCell" => Role::ListItem,
+        "AXLink" => Role::Link,
+        "AXMenu" => Role::Menu,
+        "AXMenuBar" => Role::MenuBar,
+        "AXMenuItem" => Role::MenuItem,
+        "AXTabGroup" => Role::TabGroup,
+        "AXTable" => Role::Table,
+        "AXSlider" => Role::Slider,
+        "AXProgressIndicator" => Role::ProgressBar,
+        "AXOutline" => Role::List,
+        "AXHeading" => Role::Heading,
+        "AXWebArea" => Role::WebArea,
+        "AXToolbar" => Role::Toolbar,
+        "AXImage" => Role::Image,
+        "AXGroup" => Role::Group,
+        _ => Role::Unknown,
+    }
+}
+
+#[repr(C)]
+struct NativeReaderSnapshot {
+    pid: i32,
+    launch_epoch_ms: u64,
+    is_protected: bool,
+    has_text: bool,
+    enabled: bool,
+    focused: bool,
+    checked: i8,
+    selected: i8,
+    app_name: [u16; MAX_META],
+    app_name_len: usize,
+    window_title: [u16; MAX_META],
+    window_title_len: usize,
+    role: [u16; MAX_META],
+    role_len: usize,
+    subrole: [u16; MAX_META],
+    subrole_len: usize,
+    name: [u16; MAX_META],
+    name_len: usize,
+    description: [u16; MAX_META],
+    description_len: usize,
+    text_units: [u16; MAX_TEXT_UNITS],
+    text_count: usize,
+    sel_start: usize,
+    sel_length: usize,
+    has_line: bool,
+    line_start: usize,
+    line_length: usize,
+}
+
+type ObserverCallback = extern "C" fn(u32, u64, *mut c_void);
+type SpeechEventCallback = extern "C" fn(u32, u64, u64, u64, *mut c_void);
+type VoiceEnumCallback = extern "C" fn(*const c_char, *const c_char, *const c_char, *mut c_void);
+type TapKeyCallback = extern "C" fn(u16, u64, bool, bool, *mut c_void) -> bool;
+
+extern "C" {
+    fn aa_macos_app_launch_epoch_ms(pid: i32) -> u64;
+    fn aa_macos_frontmost_pid() -> i32;
+    fn aa_macos_scoped_read(
+        pid: i32,
+        expected_launch_ms: u64,
+        require_foreground: bool,
+        out: *mut NativeReaderSnapshot,
+    ) -> i32;
+    fn aa_macos_observer_start(pid: i32, cb: ObserverCallback, ctx: *mut c_void) -> *mut c_void;
+    fn aa_macos_observer_stop(handle: *mut c_void);
+    fn aa_macos_speech_create(cb: SpeechEventCallback, ctx: *mut c_void) -> *mut c_void;
+    fn aa_macos_speech_speak(
+        handle: *mut c_void,
+        text_utf8: *const u8,
+        text_len: usize,
+        voice_utf8: *const u8,
+        voice_len: usize,
+        rate: f32,
+        volume: f32,
+        pitch: f32,
+        interrupt: bool,
+        generation: u64,
+        mark: u64,
+    ) -> bool;
+    fn aa_macos_speech_stop(handle: *mut c_void) -> bool;
+    fn aa_macos_speech_is_speaking(handle: *mut c_void) -> bool;
+    fn aa_macos_speech_destroy(handle: *mut c_void) -> bool;
+    fn aa_macos_list_voices(cb: VoiceEnumCallback, ctx: *mut c_void);
+    fn aa_macos_tap_start(cb: TapKeyCallback, ctx: *mut c_void) -> *mut c_void;
+    fn aa_macos_tap_disable(handle: *mut c_void);
+    fn aa_macos_tap_stop(handle: *mut c_void);
+}
+
+fn decode_utf16_opt(buf: &[u16], len: usize) -> Option<String> {
+    if len == 0 {
+        return None;
+    }
+    let slice = buf.get(..len)?;
+    let s = String::from_utf16_lossy(slice);
+    (!s.is_empty()).then_some(s)
+}
+
+pub fn app_launch_epoch_ms(pid: i32) -> Option<u64> {
+    if pid <= 0 {
+        return None;
+    }
+    // SAFETY: pure read-only NSRunningApplication lookup.
+    let ts = unsafe { aa_macos_app_launch_epoch_ms(pid) };
+    (ts != 0).then_some(ts)
+}
+
+pub fn frontmost_pid() -> Option<i32> {
+    // SAFETY: pure read-only NSWorkspace frontmostApplication lookup.
+    let pid = unsafe { aa_macos_frontmost_pid() };
+    (pid > 0).then_some(pid)
+}
+
+pub fn scoped_read(
+    pid: i32,
+    expected_launch_ms: u64,
+    require_foreground: bool,
+) -> Result<AppSnapshot, ReaderError> {
+    if pid <= 0 {
+        return Err(ReaderError::WrongTarget);
+    }
+    let mut raw = Box::new(NativeReaderSnapshot {
+        pid: 0,
+        launch_epoch_ms: 0,
+        is_protected: false,
+        has_text: false,
+        enabled: false,
+        focused: false,
+        checked: -1,
+        selected: -1,
+        app_name: [0; MAX_META],
+        app_name_len: 0,
+        window_title: [0; MAX_META],
+        window_title_len: 0,
+        role: [0; MAX_META],
+        role_len: 0,
+        subrole: [0; MAX_META],
+        subrole_len: 0,
+        name: [0; MAX_META],
+        name_len: 0,
+        description: [0; MAX_META],
+        description_len: 0,
+        text_units: [0; MAX_TEXT_UNITS],
+        text_count: 0,
+        sel_start: 0,
+        sel_length: 0,
+        has_line: false,
+        line_start: 0,
+        line_length: 0,
+    });
+    // SAFETY: raw is exclusively owned and valid for the synchronous FFI call.
+    let status =
+        unsafe { aa_macos_scoped_read(pid, expected_launch_ms, require_foreground, raw.as_mut()) };
+    match status {
+        0 => {}
+        1 => return Err(ReaderError::PermissionDenied),
+        2 => return Err(ReaderError::Protected),
+        3 => return Err(ReaderError::WrongTarget),
+        4 => return Err(ReaderError::Stale),
+        5 => return Err(ReaderError::Oversize),
+        6 => return Err(ReaderError::Malformed),
+        _ => return Err(ReaderError::Unavailable),
+    }
+    let text = if raw.has_text && !raw.is_protected {
+        let units = raw
+            .text_units
+            .get(..raw.text_count)
+            .ok_or(ReaderError::Oversize)?;
+        let s = String::from_utf16(units).map_err(|_| ReaderError::Malformed)?;
+        let line = raw.has_line.then_some((raw.line_start, raw.line_length));
+        Some(
+            context_with_line(s, raw.sel_start, raw.sel_length, line)
+                .ok_or(ReaderError::Malformed)?,
+        )
+    } else {
+        None
+    };
+    Ok(AppSnapshot {
+        pid: raw.pid,
+        launch_epoch_ms: raw.launch_epoch_ms,
+        is_protected: raw.is_protected,
+        app_name: decode_utf16_opt(&raw.app_name, raw.app_name_len),
+        window_title: decode_utf16_opt(&raw.window_title, raw.window_title_len),
+        role: decode_utf16_opt(&raw.role, raw.role_len).unwrap_or_default(),
+        subrole: decode_utf16_opt(&raw.subrole, raw.subrole_len),
+        name: decode_utf16_opt(&raw.name, raw.name_len),
+        description: decode_utf16_opt(&raw.description, raw.description_len),
+        enabled: raw.enabled,
+        focused: raw.focused,
+        checked: match raw.checked {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        },
+        selected: match raw.selected {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        },
+        text,
+    })
+}
+
+pub fn list_voices() -> Vec<VoiceDescriptor> {
+    extern "C" fn on_voice(
+        id: *const c_char,
+        name: *const c_char,
+        lang: *const c_char,
+        ctx: *mut c_void,
+    ) {
+        if id.is_null() || name.is_null() || lang.is_null() || ctx.is_null() {
+            return;
+        }
+        // SAFETY: pointers are valid NUL-terminated UTF-8 strings for the duration of this callback.
+        let out = unsafe { &mut *(ctx as *mut Vec<VoiceDescriptor>) };
+        let id = unsafe { CStr::from_ptr(id) }.to_string_lossy().into_owned();
+        let name = unsafe { CStr::from_ptr(name) }
+            .to_string_lossy()
+            .into_owned();
+        let language = unsafe { CStr::from_ptr(lang) }
+            .to_string_lossy()
+            .into_owned();
+        out.push(VoiceDescriptor { id, name, language });
+    }
+    let mut voices = Vec::new();
+    // SAFETY: callback runs synchronously on this thread with exclusive pointer to `voices`.
+    unsafe { aa_macos_list_voices(on_voice, (&mut voices as *mut Vec<VoiceDescriptor>).cast()) };
+    voices
+}
+
+// ---------------------------------------------------------------------------
+// Scoped AXObserver wrapper
+// ---------------------------------------------------------------------------
+
+struct ObserverContext {
+    tx: std::sync::mpsc::SyncSender<AxNotification>,
+    seq: AtomicU64,
+    dropped: AtomicU64,
+}
+
+pub struct ScopedAxObserver {
+    handle: *mut c_void,
+    ctx: *mut ObserverContext,
+}
+
+// SAFETY: handle is stopped and joined cleanly on Drop.
+unsafe impl Send for ScopedAxObserver {}
+
+impl ScopedAxObserver {
+    pub fn start(
+        pid: i32,
+        tx: std::sync::mpsc::SyncSender<AxNotification>,
+    ) -> Result<Self, ReaderError> {
+        if pid <= 0 {
+            return Err(ReaderError::WrongTarget);
+        }
+        extern "C" fn on_event(kind: u32, timestamp_ms: u64, ctx: *mut c_void) {
+            if ctx.is_null() {
+                return;
+            }
+            // SAFETY: ctx lives until after aa_macos_observer_stop joins the thread.
+            let state = unsafe { &*(ctx as *const ObserverContext) };
+            let kind = match kind {
+                1 => AxEventKind::FocusedUIElementChanged,
+                2 => AxEventKind::FocusedWindowChanged,
+                3 => AxEventKind::TitleChanged,
+                4 => AxEventKind::SelectedTextChanged,
+                5 => AxEventKind::ValueChanged,
+                _ => return,
+            };
+            let sequence = state.seq.fetch_add(1, Ordering::Relaxed) + 1;
+            if state
+                .tx
+                .try_send(AxNotification {
+                    kind,
+                    timestamp_ms,
+                    sequence,
+                })
+                .is_err()
+            {
+                state.dropped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let ctx = Box::into_raw(Box::new(ObserverContext {
+            tx,
+            seq: AtomicU64::new(0),
+            dropped: AtomicU64::new(0),
+        }));
+        // SAFETY: ctx remains valid until after aa_macos_observer_stop returns.
+        let handle = unsafe { aa_macos_observer_start(pid, on_event, ctx.cast()) };
+        if handle.is_null() {
+            // SAFETY: start failed; no thread references ctx.
+            let _ = unsafe { Box::from_raw(ctx) };
+            return Err(ReaderError::Unavailable);
+        }
+        Ok(Self { handle, ctx })
+    }
+
+    pub fn dropped_events(&self) -> u64 {
+        // SAFETY: ctx is alive for the lifetime of Self.
+        unsafe { (*self.ctx).dropped.load(Ordering::Relaxed) }
+    }
+}
+
+impl Drop for ScopedAxObserver {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            // SAFETY: stops and joins the observer thread before freeing ctx.
+            unsafe { aa_macos_observer_stop(self.handle) };
+            self.handle = std::ptr::null_mut();
+        }
+        if !self.ctx.is_null() {
+            // SAFETY: observer thread has joined.
+            let _ = unsafe { Box::from_raw(self.ctx) };
+            self.ctx = std::ptr::null_mut();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Persistent generation-fenced AVSpeechSynthesizer driver
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default)]
+pub struct SpeechMetrics {
+    pub started: u64,
+    pub finished: u64,
+    pub cancelled: u64,
+    pub stale_callbacks_ignored: u64,
+    pub onset_ms_samples: Vec<u64>,
+}
+
+struct SpeechShared {
+    queue: Mutex<Queue>,
+    busy: AtomicBool,
+    metrics: Mutex<SpeechMetrics>,
+}
+
+pub struct NativeSpeechDriver {
+    handle: *mut c_void,
+    shared: Arc<SpeechShared>,
+    ctx: *mut Arc<SpeechShared>,
+    voice: Option<String>,
+    rate: f32,
+    volume: f32,
+    pitch: f32,
+    next_mark: u64,
+}
+
+// SAFETY: AVSpeech calls are serialized on the internal GCD serial queue.
+unsafe impl Send for NativeSpeechDriver {}
+
+impl NativeSpeechDriver {
+    pub fn start(voice: Option<String>) -> Result<Self, ReaderError> {
+        let shared = Arc::new(SpeechShared {
+            queue: Mutex::new(Queue::default()),
+            busy: AtomicBool::new(false),
+            metrics: Mutex::new(SpeechMetrics::default()),
+        });
+        let ctx = Box::into_raw(Box::new(Arc::clone(&shared)));
+        extern "C" fn on_speech_event(
+            kind: u32,
+            generation: u64,
+            mark: u64,
+            onset_ms: u64,
+            ctx: *mut c_void,
+        ) {
+            if ctx.is_null() {
+                return;
+            }
+            // SAFETY: ctx outlives the AVSpeechSynthesizer delegate.
+            let shared = unsafe { &*(ctx as *const Arc<SpeechShared>) };
+            let current_gen = shared.queue.lock().map(|q| q.generation()).unwrap_or(0);
+            let is_current = generation == current_gen;
+            if let Ok(mut m) = shared.metrics.lock() {
+                if !is_current {
+                    m.stale_callbacks_ignored = m.stale_callbacks_ignored.saturating_add(1);
+                } else {
+                    match kind {
+                        1 => {
+                            m.started = m.started.saturating_add(1);
+                            m.onset_ms_samples.push(onset_ms);
+                        }
+                        2 => m.finished = m.finished.saturating_add(1),
+                        3 => m.cancelled = m.cancelled.saturating_add(1),
+                        _ => {}
+                    }
+                }
+            }
+            if (kind == 2 || kind == 3) && is_current {
+                shared.busy.store(false, Ordering::Release);
+                if let Ok(mut q) = shared.queue.lock() {
+                    let _ = q.report_mark(generation, mark);
+                }
+            }
+        }
+        // SAFETY: ctx lives until after aa_macos_speech_destroy clears the delegate.
+        let handle = unsafe { aa_macos_speech_create(on_speech_event, ctx.cast()) };
+        if handle.is_null() {
+            let _ = unsafe { Box::from_raw(ctx) };
+            return Err(ReaderError::Unavailable);
+        }
+        Ok(Self {
+            handle,
+            shared,
+            ctx,
+            voice,
+            rate: 0.52,
+            volume: 1.0,
+            pitch: 1.0,
+            next_mark: 1,
+        })
+    }
+
+    pub fn speak(&mut self, text: &str, interrupt: bool) -> bool {
+        let clean = text.replace(['\u{001d}', '\u{001e}'], "");
+        if clean.trim().is_empty() {
+            return true;
+        }
+        let mark = self.next_mark;
+        self.next_mark = self.next_mark.saturating_add(1);
+        let pushed = self.shared.queue.lock().is_ok_and(|mut q| {
+            q.push(Message::Speak(Utterance {
+                text: clean,
+                voice: self.voice.clone(),
+                rate: 0,
+                volume: 100,
+                pitch: 0,
+                interrupt,
+                mark: Some(mark),
+            }))
+        });
+        if !pushed {
+            return false;
+        }
+        self.pump()
+    }
+
+    pub fn stop(&mut self) -> bool {
+        let _ = self
+            .shared
+            .queue
+            .lock()
+            .map(|mut q| q.push(Message::Control(0)));
+        self.pump()
+    }
+
+    pub fn pump(&mut self) -> bool {
+        let busy = self.shared.busy.load(Ordering::Acquire);
+        let (msg, generation) = match self.shared.queue.lock() {
+            Ok(mut q) => (q.pop_ready(busy), q.generation()),
+            Err(_) => return false,
+        };
+        let Some(msg) = msg else {
+            return true;
+        };
+        match msg {
+            Message::Control(0) => {
+                self.shared.busy.store(false, Ordering::Release);
+                // SAFETY: handle is valid for Self's lifetime.
+                unsafe { aa_macos_speech_stop(self.handle) }
+            }
+            Message::Control(_) => true,
+            Message::Speak(utt) => {
+                self.shared.busy.store(true, Ordering::Release);
+                let (v_ptr, v_len) = match utt.voice.as_deref() {
+                    Some(v) => (v.as_ptr(), v.len()),
+                    None => (std::ptr::null(), 0),
+                };
+                // SAFETY: UTF-8 slices live through synchronous GCD dispatch.
+                let ok = unsafe {
+                    aa_macos_speech_speak(
+                        self.handle,
+                        utt.text.as_ptr(),
+                        utt.text.len(),
+                        v_ptr,
+                        v_len,
+                        self.rate,
+                        self.volume,
+                        self.pitch,
+                        utt.interrupt,
+                        generation,
+                        utt.mark.unwrap_or(0),
+                    )
+                };
+                if !ok {
+                    self.shared.busy.store(false, Ordering::Release);
+                }
+                ok
+            }
+        }
+    }
+
+    pub fn is_speaking(&self) -> bool {
+        // SAFETY: handle is valid for Self's lifetime.
+        unsafe { aa_macos_speech_is_speaking(self.handle) }
+    }
+
+    pub fn metrics(&self) -> SpeechMetrics {
+        self.shared
+            .metrics
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn shutdown(mut self) -> bool {
+        let idle = if !self.handle.is_null() {
+            // SAFETY: stops synth, waits up to 2s for idle, clears delegate, frees handle.
+            let ok = unsafe { aa_macos_speech_destroy(self.handle) };
+            self.handle = std::ptr::null_mut();
+            ok
+        } else {
+            true
+        };
+        if !self.ctx.is_null() {
+            // SAFETY: delegate was cleared in aa_macos_speech_destroy.
+            let _ = unsafe { Box::from_raw(self.ctx) };
+            self.ctx = std::ptr::null_mut();
+        }
+        idle
+    }
+}
+
+impl Drop for NativeSpeechDriver {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            // SAFETY: stops synth and clears delegate before freeing ctx.
+            let _ = unsafe { aa_macos_speech_destroy(self.handle) };
+            self.handle = std::ptr::null_mut();
+        }
+        if !self.ctx.is_null() {
+            // SAFETY: delegate cleared above.
+            let _ = unsafe { Box::from_raw(self.ctx) };
+            self.ctx = std::ptr::null_mut();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Opt-in fail-open CGEventTap wrapper
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TapSignal {
+    Command(crate::commands::Command),
+    PassiveEdit(u16, u64),
+}
+
+struct TapContext {
+    policy: Mutex<TapPolicy>,
+    target_admitted: Arc<AtomicBool>,
+    tx: std::sync::mpsc::SyncSender<TapSignal>,
+}
+
+pub struct ScopedEventTap {
+    handle: *mut c_void,
+    ctx: *mut TapContext,
+}
+
+// SAFETY: handle is stopped and joined cleanly on Drop.
+unsafe impl Send for ScopedEventTap {}
+
+impl ScopedEventTap {
+    pub fn start(
+        target_admitted: Arc<AtomicBool>,
+        tx: std::sync::mpsc::SyncSender<TapSignal>,
+    ) -> Result<Self, ReaderError> {
+        extern "C" fn on_key(
+            keycode: u16,
+            flags: u64,
+            is_down: bool,
+            is_repeat: bool,
+            ctx: *mut c_void,
+        ) -> bool {
+            if ctx.is_null() {
+                return false;
+            }
+            // SAFETY: ctx lives until aa_macos_tap_stop joins the tap thread.
+            let state = unsafe { &*(ctx as *const TapContext) };
+            let Ok(mut policy) = state.policy.try_lock() else {
+                return false; // fail open under contention
+            };
+            if !state.target_admitted.load(Ordering::Acquire) {
+                policy.clear();
+                return false;
+            }
+            policy.handle(keycode, is_down, is_repeat, || {
+                if let Some(cmd) = crate::commands::Command::from_native(keycode, flags) {
+                    return state.tx.try_send(TapSignal::Command(cmd)).is_ok();
+                }
+                if crate::commands::passive_edit(keycode, flags).is_some() {
+                    let _ = state.tx.try_send(TapSignal::PassiveEdit(keycode, flags));
+                }
+                false
+            })
+        }
+        let ctx = Box::into_raw(Box::new(TapContext {
+            policy: Mutex::new(TapPolicy::default()),
+            target_admitted,
+            tx,
+        }));
+        // SAFETY: ctx remains valid until after aa_macos_tap_stop returns.
+        let handle = unsafe { aa_macos_tap_start(on_key, ctx.cast()) };
+        if handle.is_null() {
+            let _ = unsafe { Box::from_raw(ctx) };
+            return Err(ReaderError::PermissionDenied);
+        }
+        Ok(Self { handle, ctx })
+    }
+
+    pub fn emergency_disable(&self) {
+        if !self.handle.is_null() {
+            // SAFETY: atomic disable + CGEventTapEnable(false).
+            unsafe { aa_macos_tap_disable(self.handle) };
+        }
+    }
+}
+
+impl Drop for ScopedEventTap {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            // SAFETY: disables tap and joins tap thread before freeing ctx.
+            unsafe { aa_macos_tap_stop(self.handle) };
+            self.handle = std::ptr::null_mut();
+        }
+        if !self.ctx.is_null() {
+            // SAFETY: tap thread has joined.
+            let _ = unsafe { Box::from_raw(self.ctx) };
+            self.ctx = std::ptr::null_mut();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_pid_rejected_before_native_call() {
+        assert_eq!(
+            scoped_read(0, 0, true).err(),
+            Some(ReaderError::WrongTarget)
+        );
+        assert_eq!(
+            scoped_read(-5, 0, false).err(),
+            Some(ReaderError::WrongTarget)
+        );
+        assert_eq!(app_launch_epoch_ms(0), None);
+    }
+
+    #[test]
+    fn protected_snapshot_redacts_all_content_on_focus_conversion() {
+        let snap = AppSnapshot {
+            pid: 42,
+            launch_epoch_ms: 12345,
+            is_protected: true,
+            app_name: Some("Fixture".into()),
+            window_title: Some("Login".into()),
+            role: "AXTextField".into(),
+            subrole: Some("AXSecureTextField".into()),
+            name: Some("secret-label".into()),
+            description: Some("secret-desc".into()),
+            enabled: true,
+            focused: true,
+            checked: None,
+            selected: None,
+            text: crate::text::context("should-not-leak".into(), 0, 0),
+        };
+        let focus = snap.to_focus_event(1);
+        assert!(focus.password);
+        assert!(focus.content_denied);
+        assert_eq!(focus.name, None);
+        assert_eq!(focus.description, None);
+        assert_eq!(focus.value, None);
+        assert_eq!(focus.text, None);
+    }
+}

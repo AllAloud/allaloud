@@ -76,6 +76,34 @@ impl TtsManager {
         Ok(Self::with_engine(synthesizers, engine, engine_type))
     }
 
+    /// Strict verified startup for supervised/portable sessions: refuses failed
+    /// native initialization or a missing requested voice with no silent or
+    /// cross-provider fallback.
+    pub fn new_verified(
+        synthesizers: Arc<dyn SynthesizerFactory>,
+        engine_type: Synthesizer,
+        requested_voice: Option<&str>,
+    ) -> Result<Self, TtsError> {
+        if engine_type == Synthesizer::NoSpeech {
+            return Err(TtsError::InitFailed(
+                "verified native speech requires a real synthesizer, not NoSpeech".into(),
+            ));
+        }
+        let mut engine = synthesizers.make(engine_type)?;
+        if let Some(wanted) = requested_voice {
+            let voices = engine.get_voices();
+            let resolved = voices
+                .iter()
+                .find(|v| v.id == wanted || v.name == wanted)
+                .map(|v| v.id.clone())
+                .ok_or_else(|| TtsError::VoiceNotFound(wanted.to_owned()))?;
+            engine.set_voice(&resolved)?;
+        }
+        let mut mgr = Self::with_engine(synthesizers, engine, engine_type);
+        mgr.voice = requested_voice.map(str::to_owned);
+        Ok(mgr)
+    }
+
     /// A manager whose synthesizers are all silent.
     pub fn silent() -> Self {
         Self::with_engine(

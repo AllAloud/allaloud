@@ -8,6 +8,7 @@ pub mod events;
 pub mod hook;
 pub mod host;
 pub mod logging;
+pub mod session;
 pub mod settings_file;
 pub mod speech;
 pub mod synthesizer;
@@ -16,6 +17,10 @@ pub mod ui_host;
 pub use error::RuntimeError;
 pub use events::{EventSink, EventSource, MockEventSource};
 pub use hook::{HookCallback, KeyboardHook, MockKeyboardHook};
+pub use session::{
+    bounded_event_channel, AdmittedEvent, BoundedEventIngress, BoundedEventReceiver,
+    IngressOutcome, LatencyRing, LatencySummary, SessionGate, DEFAULT_EVENT_CAPACITY,
+};
 pub use speech::{
     SilentSynthesizers, SpeechIdle, SpeechLog, SpeechLogEntry, SpeechLogKind, SpeechThread,
     TtsManager,
