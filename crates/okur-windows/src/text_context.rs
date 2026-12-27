@@ -144,8 +144,14 @@ mod reader {
             let mut rows = Vec::new();
             let mut remaining = MAX_TEXT_CHARS as usize;
             for i in 0..count {
+                if !still_admitted() {
+                    return None;
+                }
                 let range = ranges.GetElement(i).ok()?;
-                let row = range.GetText(MAX_TEXT_CHARS).ok()?.to_string();
+                // Request no more than the remaining budget plus one unit to
+                // detect an overbudget result rather than silently truncate.
+                let max = i32::try_from(remaining.checked_add(1)?).ok()?;
+                let row = range.GetText(max).ok()?.to_string();
                 remaining = remaining.checked_sub(row.encode_utf16().count())?;
                 rows.push(row.trim_end_matches(['\r', '\n']).replace("\r\n", "\n"));
             }

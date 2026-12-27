@@ -22,7 +22,7 @@
       "why": "the engine reaches application modules through the AppModule contract only"
     },
     "uia_outside_xa11y": {
-      "count": 250,
+      "count": 249,
       "mode": "block",
       "why": "no new application UIA call sites outside the explicitly relocated transition bridge (ADR 001)"
     },

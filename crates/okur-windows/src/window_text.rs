@@ -428,7 +428,12 @@ mod reader {
     /// element: a WPF text box at 125% placed its line 40 pixels above itself, over the button
     /// before it (old-pc, 2026-10-24), and the element's own place is then the better one.
     fn visible_lines(element: &IUIAutomationElement) -> Option<Vec<ScreenItem>> {
-        if !crate::uia_bridge::text_acquisition_allowed(element) {
+        let admitted = || {
+            crate::uia_bridge::text_acquisition_allowed(element)
+                && (boolean(element, UIA_HasKeyboardFocusPropertyId) != Some(true)
+                    || crate::uia_bridge::focused_native_window_allowed())
+        };
+        if !admitted() {
             return None;
         }
         // SAFETY: UIA client calls on valid objects.
@@ -445,7 +450,11 @@ mod reader {
                 element.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
             let ranges = pattern.GetVisibleRanges().ok()?;
             let mut lines = Vec::new();
-            for i in 0..ranges.Length().ok()? {
+            let count = ranges.Length().ok()?;
+            if !(0..=1024).contains(&count) {
+                return None;
+            }
+            for i in 0..count {
                 let visible = ranges.GetElement(i).ok()?;
                 let start = visible.Clone().ok()?;
                 start
@@ -469,6 +478,9 @@ mod reader {
                     if past >= 0 {
                         break;
                     }
+                    if !admitted() {
+                        return None;
+                    }
                     let text = line.GetText(MAX_LINE_CHARS).ok()?.to_string();
                     let text = text.trim_end_matches(['\r', '\n']).to_owned();
                     let rects = crate::uia_bridge::text_range_rectangles(&line);
@@ -488,7 +500,7 @@ mod reader {
                     }
                 }
             }
-            Some(lines)
+            admitted().then_some(lines)
         }
     }
 
