@@ -703,6 +703,8 @@ static uint32_t aar_notif_kind(CFStringRef notif) {
     if (CFEqual(notif, kAXTitleChangedNotification)) return 3;
     if (CFEqual(notif, kAXSelectedTextChangedNotification)) return 4;
     if (CFEqual(notif, kAXValueChangedNotification)) return 5;
+    if (CFEqual(notif, kAXSelectedRowsChangedNotification) ||
+        CFEqual(notif, kAXSelectedChildrenChangedNotification)) return 6;
     return 0;
 }
 
@@ -758,6 +760,9 @@ static void *aar_observer_thread(void *arg) {
                 }
                 goto done;
             }
+            // Optional selection-change notifications for Finder outlines/lists/icon views.
+            (void)AXObserverAddNotification(observer, app_el, kAXSelectedRowsChangedNotification, h);
+            (void)AXObserverAddNotification(observer, app_el, kAXSelectedChildrenChangedNotification, h);
             source = AXObserverGetRunLoopSource(observer);
             if (!source) goto done;
             CFRunLoopRef rl = CFRunLoopGetCurrent();

@@ -289,14 +289,33 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
                     Key::Alpha('T') | Key::UpArrow | Key::DownArrow | Key::Numpad5 | Key::Tab
                 );
             let is_silence = ev.key == Key::Control && !ev.modifiers.alt && !ev.modifiers.win;
-            if !is_okur_chord && !is_silence {
+            let no_cmd_mods = !ev.modifiers.ctrl
+                && !ev.modifiers.alt
+                && !ev.modifiers.win
+                && !ev.modifiers.insert;
+            let is_browse_key = target_gate::is_browse_mode()
+                && no_cmd_mods
+                && matches!(
+                    ev.key,
+                    Key::DownArrow
+                        | Key::UpArrow
+                        | Key::Alpha('H' | 'U' | 'F' | 'B' | 'L' | 'P')
+                        | Key::Enter
+                        | Key::Escape
+                );
+            let is_forms_escape = target_gate::is_forms_mode()
+                && no_cmd_mods
+                && !ev.modifiers.shift
+                && ev.key == Key::Escape;
+            if !is_okur_chord && !is_silence && !is_browse_key && !is_forms_escape {
                 return KeyAction::PassThrough;
             }
             // Carry the exact generation verified at the hook boundary (zero locks).
             let Some(gen) = target_gate::hook_thread_generation() else {
                 return KeyAction::PassThrough;
             };
-            if tx.try_send((gen, ev)).is_ok() && is_okur_chord {
+            let should_consume = is_okur_chord || is_browse_key || is_forms_escape;
+            if tx.try_send((gen, ev)).is_ok() && should_consume {
                 KeyAction::Consume
             } else {
                 KeyAction::PassThrough
@@ -342,6 +361,11 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
     let mut synthetic_probes: u64 = 0;
     let mut interactive_commands: u64 = 0;
     let mut stale_commands_dropped: u64 = 0;
+    let mut web_buffer_refreshes: u64 = 0;
+    let mut native_activations: u64 = 0;
+    let mut web_latencies = okur_runtime::LatencyRing::new(128);
+    let mut web_doc_hash: Option<u64> = None;
+    let mut last_web_check = Instant::now() - Duration::from_secs(1);
     let mut speech_pump_errors: u64 = 0;
     let mut exit_reason = "hold-deadline";
 
@@ -365,9 +389,20 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
 
         match harness.poll_once(incarnation, args.require_foreground) {
             Ok(_) => {
+                let mut saw_browser_surface = false;
                 while let Some(admitted) = harness.rx.try_recv_current() {
-                    engine.handle_accessibility_event(&admitted.event);
-                    if !initial_probes_done && !args.allow_hook {
+                    if let AccessibilityEvent::Focus(ref f) = admitted.event {
+                        let cls = f.platform.element_class.as_deref().unwrap_or("");
+                        if cls.starts_with("Chrome_")
+                            || cls.eq_ignore_ascii_case("MozillaWindowClass")
+                        {
+                            saw_browser_surface = true;
+                        }
+                    }
+                    if !saw_browser_surface {
+                        engine.handle_accessibility_event(&admitted.event);
+                    }
+                    if !initial_probes_done && !args.allow_hook && !saw_browser_surface {
                         // Synthetic read-only probes only when no live hook is active.
                         initial_probes_done = true;
                         let m_insert = Modifiers {
@@ -387,10 +422,46 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
                         }
                     }
                 }
+                if saw_browser_surface && last_web_check.elapsed() >= Duration::from_millis(250) {
+                    last_web_check = Instant::now();
+                    if let Ok(doc) = okur_windows::scoped_reader::observe_scoped_web_document(
+                        incarnation,
+                        args.require_foreground,
+                    ) {
+                        if web_doc_hash != Some(doc.doc_hash) {
+                            web_latencies.push(doc.walk_ms);
+                            engine.cursor = VirtualCursor::new(VirtualBuffer::from_aom(&doc.root));
+                            engine.app_mode = okur_core::engine::AppMode::VirtualBuffer;
+                            engine.forms_mode = false;
+                            web_doc_hash = Some(doc.doc_hash);
+                            web_buffer_refreshes = web_buffer_refreshes.saturating_add(1);
+                        }
+                        target_gate::set_web_mode(
+                            engine.app_mode == okur_core::engine::AppMode::VirtualBuffer
+                                && !engine.forms_mode,
+                            engine.forms_mode,
+                        );
+                    }
+                } else if !saw_browser_surface && web_doc_hash.is_some() {
+                    web_doc_hash = None;
+                    engine.forms_mode = false;
+                    engine.app_mode = okur_core::engine::AppMode::NativeControl;
+                    engine.cursor = VirtualCursor::new(VirtualBuffer::from_aom(&AomNode::new(
+                        0,
+                        Role::Document,
+                    )));
+                    target_gate::set_web_mode(false, false);
+                }
             }
             Err(_) => {
                 // On any target/permission/protected loss: cancel pending speech,
-                // clear prior engine text snapshot, and discard queued commands.
+                // clear prior engine text & web buffer, and discard queued commands.
+                web_doc_hash = None;
+                engine.forms_mode = false;
+                engine.app_mode = okur_core::engine::AppMode::NativeControl;
+                engine.cursor =
+                    VirtualCursor::new(VirtualBuffer::from_aom(&AomNode::new(0, Role::Document)));
+                target_gate::set_web_mode(false, false);
                 if let Ok(mut guard) = sapi_shared.lock() {
                     if let Some(sapi) = guard.as_mut() {
                         if sapi.cancel_all().is_err() {
@@ -416,8 +487,46 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
                 cmd_gen,
             ) && target_gate::verify_generation(cmd_gen)
             {
-                engine.handle_key_event(&key);
+                if key.key == Key::Enter
+                    && engine.app_mode == okur_core::engine::AppMode::VirtualBuffer
+                    && !engine.forms_mode
+                {
+                    let rid = engine.cursor.current_node().and_then(|node| {
+                        (node.role.is_interactive_control()
+                            && node.attributes.get("password").map(String::as_str) != Some("true"))
+                        .then(|| okur_windows_model::node_ids::runtime_id(node))
+                        .flatten()
+                    });
+                    if let (Some(runtime_id), Some(expected_doc)) = (rid, web_doc_hash) {
+                        let live_ok = okur_windows::scoped_reader::observe_scoped_web_document(
+                            incarnation,
+                            args.require_foreground,
+                        )
+                        .is_ok_and(|d| d.doc_hash == expected_doc);
+                        if live_ok
+                            && okur_windows::scoped_reader::activate_scoped_web_node(
+                                incarnation,
+                                args.require_foreground,
+                                &runtime_id,
+                            )
+                        {
+                            native_activations = native_activations.saturating_add(1);
+                            web_doc_hash = None;
+                        } else {
+                            stale_commands_dropped = stale_commands_dropped.saturating_add(1);
+                        }
+                    } else {
+                        engine.handle_key_event(&key);
+                    }
+                } else {
+                    engine.handle_key_event(&key);
+                }
                 interactive_commands = interactive_commands.saturating_add(1);
+                target_gate::set_web_mode(
+                    engine.app_mode == okur_core::engine::AppMode::VirtualBuffer
+                        && !engine.forms_mode,
+                    engine.forms_mode,
+                );
             } else {
                 stale_commands_dropped = stale_commands_dropped.saturating_add(1);
             }
@@ -461,6 +570,7 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
     };
     let logical_utterances = logical_count.lock().map(|n| *n).unwrap_or(0);
     let lat = harness.latency_summary();
+    let web_lat = web_latencies.summary();
 
     drop(lease);
     let clean_retirement = hook_retired_ok && speech_idle && speech_errors == 0;
@@ -470,9 +580,11 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
         "retirement-failed"
     };
     if receipt(&format!(
-        r#"{{"event":"supervised-session","status":"{status}","reason":"{exit_reason}","reads":{},"synthetic_probes":{},"interactive_commands":{},"stale_commands_dropped":{},"logical_utterances":{},"protected_refusals":{},"unknown_focus_refusals":{},"wrong_target_refusals":{},"timeout_errors":{},"read_p50_ms":{},"read_p95_ms":{},"read_p99_ms":{},"speech_spoken":{},"speech_errors":{},"speech_idle":{},"hook_retired":{},"submit_p50_ms":{},"submit_p95_ms":{},"global_flag_touched":false,"audible_verified":false}}"#,
+        r#"{{"event":"supervised-session","status":"{status}","reason":"{exit_reason}","reads":{},"synthetic_probes":{},"web_refreshes":{},"native_activations":{},"interactive_commands":{},"stale_commands_dropped":{},"logical_utterances":{},"protected_refusals":{},"unknown_focus_refusals":{},"wrong_target_refusals":{},"timeout_errors":{},"read_p50_ms":{},"read_p95_ms":{},"read_p99_ms":{},"web_p50_ms":{},"speech_spoken":{},"speech_errors":{},"speech_idle":{},"hook_retired":{},"submit_p50_ms":{},"submit_p95_ms":{},"global_flag_touched":false,"audible_verified":false}}"#,
         harness.reads,
         synthetic_probes,
+        web_buffer_refreshes,
+        native_activations,
         interactive_commands,
         stale_commands_dropped,
         logical_utterances,
@@ -483,6 +595,7 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
         lat.p50_ms,
         lat.p95_ms,
         lat.p99_ms,
+        web_lat.p50_ms,
         speech_spoken,
         speech_errors,
         speech_idle,

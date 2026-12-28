@@ -76,6 +76,32 @@
   ```
   Verify: `Cmd-,` opens Settings, `Tab`/`Shift+Tab`/arrows announce all 9 registry-backed labels and values, `Apply` persists to the fresh isolated directory, `Cancel` discards unapplied edits, `Done` closes dialog, `Cmd-Q` exits cleanly.
 
+## Increment 3 — Interactive Web Navigation, Native Activation & Multilingual Coordination (2026-12-28)
+
+### 1. Interactive Web Navigation & Activation Integrated into Real Session Loops
+- **macOS `run_session` (`crates/okur-macos/src/{commands.rs, tap_policy.rs, reader_native.m, reader_native.rs, session.rs, bin/macos-lab.rs}`)**:
+  - Added `BrowseCommand` (`Down`, `Up`, `H`/`Shift+H`, `U`/`Shift+U`, `F`/`Shift+F`, `B`/`Shift+B`, `L`/`Shift+L`, `P`/`Shift+P`, `Return` activate, `Escape` exit forms mode) with strict key-down/key-up pairing (`TapPolicy::handle_browse`) and coherent `TapAuthority::set_web_mode(browse_mode, forms_mode)`. Native `Cmd`/`Ctrl`/`Opt` shortcuts and ordinary typing in `forms_mode` ALWAYS pass through untouched.
+  - Integrated automatic `AXWebArea` virtual-buffer loading, `doc_hash` invalidation on navigation/reload/tab-switch/app-switch, bounded periodic refresh (250 ms), live `doc_hash` revalidation before `scoped_press` (`AXPress`) activation (never activating stale or password nodes), and full buffer clearing on `revoke_session_state`.
+  - Enriched Finder tracking: added optional `kAXSelectedRowsChangedNotification` / `kAXSelectedChildrenChangedNotification` subscriptions in `ScopedAxObserver` and included `name` + `selected` in `same_control` comparison so every Finder file/folder selection change triggers a fresh announcement.
+  - Added regression test `browse_commands_preserve_shortcuts_and_ordinary_forms_typing` (`okur-macos` 39/39 pass, strict Clippy clean).
+- **Windows `supervised-session` (`crates/okur-windows/src/{hook/target_gate.rs, scoped_reader.rs}`, `crates/okur/src/preview.rs`)**:
+  - Added lock-free `BROWSE_MODE` / `FORMS_MODE` flags in `target_gate` (cleared automatically on `revoke` / `reset_unrestricted`) so the `WH_KEYBOARD_LL` hook admits browse-mode navigation keys without blocking and preserves 100% of ordinary typing in forms mode (`Escape` returns to browse mode).
+  - Added `doc_hash` to `ScopedWebSnapshot` and `activate_scoped_web_node(incarnation, require_foreground, runtime_id)` (pre/post incarnation & foreground check, `text_acquisition_allowed` password guard, `uia_bridge::find_by_runtime_id` + `do_default_action`, zero growth in `uia_outside_xa11y = 249`).
+  - Integrated automatic browser virtual-buffer refresh, `doc_hash` invalidation, stale buffer clearing on target/permission/protected loss, and live-verified UIA activation on `Enter` directly into `supervised-session`.
+  - Verified on Windows 11 ARM64 (`okur.exe` SHA-256 `e13baebc3d7c209ced02705660b670adf8337e2276ef7a2a8a8b4e2031c110da`): `check-sources.ps1` + `check-structure.ps1` PASS, strict Clippy PASS, `okur` 26/26 PASS, `okur-windows` 82/82 PASS (2 pre-existing live ignored).
+
+### 2. Multilingual Speech Coordination & Native Settings Verification
+- **Multilingual coordination (`1572a246` preserved untouched)**: Reviewed `docs/allaloud/multilingual-workspace-admission-20261228.md` and ran `cargo test --locked -p okur-language` + `cargo test --locked -p okur-runtime --features multilingual-routing` (52/52 PASS, including `multilingual_voice_settings_survive_restart_and_explicit_off_override`), strict Clippy PASS, `openspec validate --all --strict` 21/21 PASS. No second speech scheduler created; native provider catalog readback (`tasks 2.1–2.4`) remains explicitly tracked under `admit-multilingual-speech-routing`.
+- **Native Settings**: `okur-macos-ui` 9/9 PASS + strict Clippy clean; `tests/packaging` 5/5 PASS.
+
+### 3. Three-Outcome Qualification Status (Machine vs. Audible)
+- **Outcome 1 (Native AX/UIA observation + virtual-buffer/activation wiring)**: **PASS** (macOS Apple Silicon & Windows 11 ARM64).
+- **Outcome 2 (Synthesized utterance & speech lifecycle)**: **PASS** for TextEdit/Notepad/fixtures (Stages 2–3); ready to run for interactive Safari/Finder & Edge/Explorer.
+- **Outcome 3 (Human-confirmed audible output & usability)**:
+  - **PASS** for TextEdit/Notepad/fixtures + EN/HE/RU macOS speech + EN Windows Zira/David speech + protected-field isolation.
+  - **PENDING OWNER AUTHORIZATION**: Interactive audible Safari/Finder (`macos-inc3-interactive.py`) and Edge/Explorer (`win-inc3-interactive.ps1`) walkthroughs + manual VoiceOver walkthrough of `AllAloud Settings Preview.app`.
+  - **UNVERIFIED / HOLD**: Physical Windows x64 hardware; Windows Hebrew/Russian audible TTS (voice packs not installed in VM).
+
 ## Honest Platform Dispositions
 
 - **macOS Apple Silicon**: **READY FOR OWNER-SUPERVISED CLOSED-BETA SESSIONS** (controlled TextEdit & synthetic fixture reading/typing/interruption/protected-field isolation verified with first-person audible confirmation; not yet general daily-use or public beta).

@@ -63,10 +63,29 @@ pub struct ScopedObservation {
 pub struct ScopedWebSnapshot {
     pub pid: u32,
     pub hwnd_raw: isize,
+    pub doc_hash: u64,
     pub root: okur_core::AomNode,
     pub node_count: usize,
     pub protected_redacted: usize,
     pub walk_ms: u64,
+}
+
+fn hash_aom_summary(node: &okur_core::AomNode, depth: usize, seed: &mut u64) {
+    const FNV_PRIME: u64 = 1_099_511_628_211;
+    let mix = |s: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *s = (*s ^ u64::from(b)).wrapping_mul(FNV_PRIME);
+        }
+    };
+    if let Some(ref name) = node.name {
+        mix(seed, name.as_bytes());
+    }
+    mix(seed, &(node.children.len() as u64).to_le_bytes());
+    if depth < 4 {
+        for child in node.children.iter().take(24) {
+            hash_aom_summary(child, depth + 1, seed);
+        }
+    }
 }
 
 fn sanitize_web_aom(node: &mut okur_core::AomNode) -> (usize, usize) {
@@ -125,14 +144,63 @@ pub fn observe_scoped_web_document(
 
     let mut root = okur_windows_model::uia_snapshot::to_aom(&snap.root);
     let (node_count, protected_redacted) = sanitize_web_aom(&mut root);
+    let mut doc_hash: u64 = 14_695_981_039_346_656_037u64 ^ (fg.0 as usize as u64);
+    hash_aom_summary(&root, 0, &mut doc_hash);
     Ok(ScopedWebSnapshot {
         pid: expected.pid,
         hwnd_raw: fg.0 as isize,
+        doc_hash,
         root,
         node_count,
         protected_redacted,
         walk_ms: t0.elapsed().as_millis() as u64,
     })
+}
+
+/// Activate a verified, non-protected UIA web element by RuntimeId inside the
+/// currently owned foreground window. Never activates stale or cross-app nodes.
+pub fn activate_scoped_web_node(
+    expected: ProcessIncarnation,
+    require_foreground: bool,
+    runtime_id: &[i32],
+) -> bool {
+    if runtime_id.is_empty() || process_incarnation(expected.pid) != Some(expected) {
+        return false;
+    }
+    crate::com::init_mta();
+    // SAFETY: read-only foreground window & owner check.
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_invalid() {
+        return false;
+    }
+    let mut fg_pid = 0u32;
+    // SAFETY: read-only window owner query.
+    unsafe { GetWindowThreadProcessId(fg, Some(&mut fg_pid)) };
+    if require_foreground && fg_pid != expected.pid {
+        return false;
+    }
+    let Ok(uia) = crate::uia_capture::automation() else {
+        return false;
+    };
+    // SAFETY: fg is a valid live HWND owned by expected.pid.
+    let Ok(root_el) = (unsafe { uia.ElementFromHandle(fg) }) else {
+        return false;
+    };
+    let Some(el) = crate::uia_bridge::find_by_runtime_id(&uia, &root_el, runtime_id) else {
+        return false;
+    };
+    if !crate::uia_bridge::text_acquisition_allowed(&el) {
+        return false;
+    }
+    // Revalidate incarnation & foreground immediately before action.
+    if process_incarnation(expected.pid) != Some(expected) {
+        return false;
+    }
+    // SAFETY: read-only foreground check.
+    if require_foreground && unsafe { GetForegroundWindow() } != fg {
+        return false;
+    }
+    crate::uia_bridge::do_default_action(&el).is_ok()
 }
 
 /// Acquire rich UIA focus metadata for non-edit targets (such as File Explorer

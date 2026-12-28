@@ -115,10 +115,10 @@ pub fn speech_delivery_qualified(
 #[cfg(target_os = "macos")]
 mod native_session {
     use super::*;
-    use crate::commands::{passive_edit, Command};
+    use crate::commands::{passive_edit, BrowseCommand, Command};
     use crate::reader_native::{
-        app_launch_epoch_ms, is_pid_frontmost, live_focus_identity, pump_runloop_ms, scoped_read,
-        scoped_web_tree, AppSnapshot, AxNotification, NativeSpeechDriver, ReaderError,
+        app_launch_epoch_ms, is_pid_frontmost, live_focus_identity, pump_runloop_ms, scoped_press,
+        scoped_read, scoped_web_tree, AppSnapshot, AxNotification, NativeSpeechDriver, ReaderError,
         ScopedAxObserver, ScopedEventTap, TapAuthority, TapSignal, TapSignalKind,
     };
     use crate::web_tree::{build_web_aom, count_aom_nodes};
@@ -161,6 +161,9 @@ mod native_session {
         pub stale_rejections: u64,
         pub permission_denials: u64,
         pub ax_latency: LatencySummary,
+        pub web_refresh_latency: LatencySummary,
+        pub web_buffer_refreshes: u64,
+        pub native_activations: u64,
         pub speech_onset: LatencySummary,
         pub speech_started_callbacks: u64,
         pub speech_finished_callbacks: u64,
@@ -331,11 +334,17 @@ mod native_session {
         engine: &mut ScreenReaderEngine,
         driver: &Mutex<Option<NativeSpeechDriver>>,
         last_snapshot: &mut Option<AppSnapshot>,
+        web_doc_hash: &mut Option<u64>,
         tap_rx: &mpsc::Receiver<TapSignal>,
         receipt: &mut SessionReceipt,
     ) {
         let _ = authority.revoke();
         *last_snapshot = None;
+        *web_doc_hash = None;
+        engine.forms_mode = false;
+        engine.app_mode = okur_core::engine::AppMode::NativeControl;
+        engine.cursor =
+            VirtualCursor::new(VirtualBuffer::from_aom(&AomNode::new(0, Role::Document)));
         if let Ok(mut guard) = driver.lock() {
             if let Some(drv) = guard.as_mut() {
                 let _ = drv.stop();
@@ -401,14 +410,18 @@ mod native_session {
         };
 
         let mut ax_samples = BoundedSamples::new(512);
+        let mut web_samples = BoundedSamples::new(256);
         let mut generation: u64 = 1;
         let mut last_snapshot: Option<AppSnapshot> = None;
+        let mut web_doc_hash: Option<u64> = None;
 
         let refresh = |eng: &mut ScreenReaderEngine,
                        rcpt: &mut SessionReceipt,
                        samples: &mut BoundedSamples,
+                       web_lat: &mut BoundedSamples,
                        gen: &mut u64,
                        last: &mut Option<AppSnapshot>,
+                       doc_hash: &mut Option<u64>,
                        auth: &TapAuthority|
          -> bool {
             let t0 = Instant::now();
@@ -417,24 +430,69 @@ mod native_session {
                     samples.push(t0.elapsed().as_millis() as u64);
                     rcpt.ax_reads = rcpt.ax_reads.saturating_add(1);
                     if snap.is_protected {
-                        revoke_session_state(auth, eng, &driver, last, &tap_rx, rcpt);
+                        revoke_session_state(auth, eng, &driver, last, doc_hash, &tap_rx, rcpt);
                         rcpt.protected_refusals = rcpt.protected_refusals.saturating_add(1);
                         return false;
                     }
                     let _ = auth.admit(snap.pid, snap.launch_epoch_ms, snap.element_hash);
+
+                    // If target exposes an AXWebArea (e.g. Safari), refresh virtual buffer
+                    // whenever document identity/hash changes (navigation, reload, tab switch).
+                    let is_web_candidate = snap.role == "AXWebArea"
+                        || snap.app_name.as_deref().is_some_and(|a| {
+                            a.eq_ignore_ascii_case("Safari")
+                                || a.eq_ignore_ascii_case("Google Chrome")
+                                || a.eq_ignore_ascii_case("Firefox")
+                        });
+                    if is_web_candidate {
+                        let tw = Instant::now();
+                        if let Ok(tree) =
+                            scoped_web_tree(config.target_pid, launch_ms, config.require_foreground)
+                        {
+                            if *doc_hash != Some(tree.doc_hash) {
+                                web_lat.push(tw.elapsed().as_millis() as u64);
+                                let aom = build_web_aom(&tree.nodes, snap.window_title.as_deref());
+                                eng.cursor = VirtualCursor::new(VirtualBuffer::from_aom(&aom));
+                                eng.app_mode = okur_core::engine::AppMode::VirtualBuffer;
+                                eng.forms_mode = false;
+                                *doc_hash = Some(tree.doc_hash);
+                                rcpt.web_buffer_refreshes =
+                                    rcpt.web_buffer_refreshes.saturating_add(1);
+                            }
+                            auth.set_web_mode(
+                                eng.app_mode == okur_core::engine::AppMode::VirtualBuffer
+                                    && !eng.forms_mode,
+                                eng.forms_mode,
+                            );
+                            *last = Some(snap);
+                            return true;
+                        }
+                    }
+
+                    // Non-web control or Finder item: clear stale web buffer if we left a page.
+                    if doc_hash.is_some() {
+                        *doc_hash = None;
+                        eng.forms_mode = false;
+                        eng.app_mode = okur_core::engine::AppMode::NativeControl;
+                        eng.cursor = VirtualCursor::new(VirtualBuffer::from_aom(&AomNode::new(
+                            0,
+                            Role::Document,
+                        )));
+                    }
+                    auth.set_web_mode(false, false);
+
                     let same_control = last.as_ref().is_some_and(|prev| {
                         prev.element_hash == snap.element_hash
                             && prev.role == snap.role
                             && prev.window_title == snap.window_title
+                            && prev.name == snap.name
+                            && prev.selected == snap.selected
                     });
                     if same_control {
                         if let Some(ref txt) = snap.text {
                             eng.handle_accessibility_event(&AccessibilityEvent::TextContext(
                                 txt.clone(),
                             ));
-                        } else {
-                            let focus = snap.to_focus_event(*gen);
-                            eng.handle_accessibility_event(&AccessibilityEvent::Focus(focus));
                         }
                     } else {
                         *gen = gen.saturating_add(1);
@@ -445,22 +503,22 @@ mod native_session {
                     true
                 }
                 Err(ReaderError::Protected) => {
-                    revoke_session_state(auth, eng, &driver, last, &tap_rx, rcpt);
+                    revoke_session_state(auth, eng, &driver, last, doc_hash, &tap_rx, rcpt);
                     rcpt.protected_refusals = rcpt.protected_refusals.saturating_add(1);
                     false
                 }
                 Err(ReaderError::PermissionDenied) => {
-                    revoke_session_state(auth, eng, &driver, last, &tap_rx, rcpt);
+                    revoke_session_state(auth, eng, &driver, last, doc_hash, &tap_rx, rcpt);
                     rcpt.permission_denials = rcpt.permission_denials.saturating_add(1);
                     false
                 }
                 Err(ReaderError::WrongTarget | ReaderError::Stale) => {
-                    revoke_session_state(auth, eng, &driver, last, &tap_rx, rcpt);
+                    revoke_session_state(auth, eng, &driver, last, doc_hash, &tap_rx, rcpt);
                     rcpt.stale_rejections = rcpt.stale_rejections.saturating_add(1);
                     false
                 }
                 Err(_) => {
-                    revoke_session_state(auth, eng, &driver, last, &tap_rx, rcpt);
+                    revoke_session_state(auth, eng, &driver, last, doc_hash, &tap_rx, rcpt);
                     false
                 }
             }
@@ -470,12 +528,15 @@ mod native_session {
             &mut engine,
             &mut receipt,
             &mut ax_samples,
+            &mut web_samples,
             &mut generation,
             &mut last_snapshot,
+            &mut web_doc_hash,
             &authority,
         );
 
         let mut command_clock: u64 = 1000;
+        let mut last_poll = Instant::now();
         while Instant::now() < deadline {
             if let Some(ref stop_path) = config.stop_file {
                 if stop_path.exists() {
@@ -506,6 +567,7 @@ mod native_session {
                     &mut engine,
                     &driver,
                     &mut last_snapshot,
+                    &mut web_doc_hash,
                     &tap_rx,
                     &mut receipt,
                 );
@@ -516,13 +578,21 @@ mod native_session {
                 receipt.ax_events_received = receipt.ax_events_received.saturating_add(1);
                 needs_refresh = true;
             }
+            // Periodic bounded poll (250ms) catches Finder selection or browser DOM/tab
+            // updates that do not emit an AX notification on the application element.
+            if !needs_refresh && last_poll.elapsed() >= Duration::from_millis(250) {
+                needs_refresh = true;
+            }
             if needs_refresh {
+                last_poll = Instant::now();
                 let _ = refresh(
                     &mut engine,
                     &mut receipt,
                     &mut ax_samples,
+                    &mut web_samples,
                     &mut generation,
                     &mut last_snapshot,
+                    &mut web_doc_hash,
                     &authority,
                 );
             }
@@ -536,6 +606,7 @@ mod native_session {
                         &mut engine,
                         &driver,
                         &mut last_snapshot,
+                        &mut web_doc_hash,
                         &tap_rx,
                         &mut receipt,
                     );
@@ -564,17 +635,16 @@ mod native_session {
                                 &mut engine,
                                 &mut receipt,
                                 &mut ax_samples,
+                                &mut web_samples,
                                 &mut generation,
                                 &mut last_snapshot,
+                                &mut web_doc_hash,
                                 &authority,
                             ) {
                                 receipt.stale_signals_dropped =
                                     receipt.stale_signals_dropped.saturating_add(1);
                                 continue;
                             }
-                            // CRITICAL: a successful refresh on a DIFFERENT element advances
-                            // generation / changes element_hash and MUST NOT authorize this
-                            // previously queued command.
                             if !authority.verify_exact(
                                 sig.generation,
                                 config.target_pid,
@@ -593,6 +663,56 @@ mod native_session {
                             receipt.interactive_commands =
                                 receipt.interactive_commands.saturating_add(1);
                         }
+                    }
+                    TapSignalKind::Browse(bcmd) => {
+                        command_clock = command_clock.saturating_add(100);
+                        let mut key = bcmd.engine_key();
+                        key.time_ms = command_clock;
+                        if bcmd == BrowseCommand::Activate {
+                            let target_elem = engine.cursor.current_node().and_then(|node| {
+                                (node.role.is_interactive_control()
+                                    && node.attributes.get("password").map(String::as_str)
+                                        != Some("true"))
+                                .then(|| {
+                                    node.attributes
+                                        .get("macos_element_hash")
+                                        .and_then(|s| s.parse::<u64>().ok())
+                                })
+                                .flatten()
+                            });
+                            if let (Some(elem_hash), Some(expected_doc)) =
+                                (target_elem, web_doc_hash)
+                            {
+                                // Revalidate live doc_hash before invoking AXPress so stale nodes
+                                // from a previous page or tab are NEVER activated.
+                                let live_ok = scoped_web_tree(
+                                    config.target_pid,
+                                    launch_ms,
+                                    config.require_foreground,
+                                )
+                                .is_ok_and(|t| t.doc_hash == expected_doc);
+                                if live_ok && scoped_press(config.target_pid, launch_ms, elem_hash)
+                                {
+                                    receipt.native_activations =
+                                        receipt.native_activations.saturating_add(1);
+                                    web_doc_hash = None;
+                                } else {
+                                    receipt.stale_signals_dropped =
+                                        receipt.stale_signals_dropped.saturating_add(1);
+                                }
+                            } else {
+                                engine.handle_key_event(&key);
+                            }
+                        } else {
+                            engine.handle_key_event(&key);
+                        }
+                        receipt.interactive_commands =
+                            receipt.interactive_commands.saturating_add(1);
+                        authority.set_web_mode(
+                            engine.app_mode == okur_core::engine::AppMode::VirtualBuffer
+                                && !engine.forms_mode,
+                            engine.forms_mode,
+                        );
                     }
                     TapSignalKind::PassiveEdit(code, flags) => {
                         if let Some(mut key) = passive_edit(code, flags) {
@@ -630,6 +750,7 @@ mod native_session {
             receipt.logical_utterances = *n;
         }
         receipt.ax_latency = ax_samples.summary();
+        receipt.web_refresh_latency = web_samples.summary();
 
         if let Ok(mut guard) = driver.lock() {
             if let Some(drv) = guard.take() {

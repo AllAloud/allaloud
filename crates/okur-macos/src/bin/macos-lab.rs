@@ -346,12 +346,14 @@ fn run() -> i32 {
             match okur_macos::session::run_session(cfg) {
                 Ok(r) => {
                     println!(
-                        "{{\"event\":\"session\",\"status\":\"{}\",\"exit_reason\":\"{}\",\"pid\":{},\"observer\":{},\"tap\":{},\"speech\":{},\"speech_errors\":{},\"speech_idle\":{},\"ax_reads\":{},\"ax_events\":{},\"ax_dropped\":{},\"interactive_commands\":{},\"stale_signals_dropped\":{},\"logical_utterances\":{},\"protected_refusals\":{},\"stale_rejections\":{},\"permission_denials\":{},\"ax_p50_ms\":{},\"ax_p95_ms\":{},\"ax_p99_ms\":{},\"onset_p50_ms\":{},\"onset_p95_ms\":{},\"stale_speech_ignored\":{},\"audible_verified\":false}}",
+                        "{{\"event\":\"session\",\"status\":\"{}\",\"exit_reason\":\"{}\",\"pid\":{},\"observer\":{},\"tap\":{},\"speech\":{},\"speech_errors\":{},\"speech_idle\":{},\"ax_reads\":{},\"ax_events\":{},\"ax_dropped\":{},\"web_refreshes\":{},\"native_activations\":{},\"interactive_commands\":{},\"stale_signals_dropped\":{},\"logical_utterances\":{},\"protected_refusals\":{},\"stale_rejections\":{},\"permission_denials\":{},\"ax_p50_ms\":{},\"ax_p95_ms\":{},\"ax_p99_ms\":{},\"web_p50_ms\":{},\"onset_p50_ms\":{},\"onset_p95_ms\":{},\"stale_speech_ignored\":{},\"audible_verified\":false}}",
                         r.status, r.exit_reason, r.target_pid, r.observer_started, r.tap_started,
                         r.speech_started, r.speech_errors, r.speech_idle_on_exit, r.ax_reads, r.ax_events_received,
-                        r.ax_events_dropped, r.interactive_commands, r.stale_signals_dropped, r.logical_utterances,
+                        r.ax_events_dropped, r.web_buffer_refreshes, r.native_activations,
+                        r.interactive_commands, r.stale_signals_dropped, r.logical_utterances,
                         r.protected_refusals, r.stale_rejections, r.permission_denials,
                         r.ax_latency.p50_ms, r.ax_latency.p95_ms, r.ax_latency.p99_ms,
+                        r.web_refresh_latency.p50_ms,
                         r.speech_onset.p50_ms, r.speech_onset.p95_ms, r.stale_speech_callbacks_ignored
                     );
                     if r.status == "ok" {

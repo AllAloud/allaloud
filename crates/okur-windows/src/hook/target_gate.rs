@@ -71,11 +71,34 @@ impl VerifiedTarget {
 }
 
 static SCOPED_MODE: AtomicBool = AtomicBool::new(false);
+static BROWSE_MODE: AtomicBool = AtomicBool::new(false);
+static FORMS_MODE: AtomicBool = AtomicBool::new(false);
 static STATE: Mutex<VerifiedTarget> = Mutex::new(VerifiedTarget::unrestricted());
 
 /// Fast lock-free check for whether scoped target authority is active.
 pub fn is_scoped() -> bool {
     SCOPED_MODE.load(Ordering::Acquire)
+}
+
+/// Fast lock-free check for whether the active scoped target is in web browse mode.
+pub fn is_browse_mode() -> bool {
+    BROWSE_MODE.load(Ordering::Acquire)
+}
+
+/// Fast lock-free check for whether the active scoped target is in web forms mode.
+pub fn is_forms_mode() -> bool {
+    FORMS_MODE.load(Ordering::Acquire)
+}
+
+/// Publish current web browse/forms mode (automatically cleared on revoke).
+pub fn set_web_mode(browse: bool, forms: bool) {
+    if current() == TargetAuthority::Admitted {
+        BROWSE_MODE.store(browse && !forms, Ordering::Release);
+        FORMS_MODE.store(forms, Ordering::Release);
+    } else {
+        BROWSE_MODE.store(false, Ordering::Release);
+        FORMS_MODE.store(false, Ordering::Release);
+    }
 }
 
 /// Current coherent target snapshot (fails closed if poisoned).
@@ -162,6 +185,8 @@ pub fn revoke(reason: TargetAuthority) -> u64 {
         safe_reason != TargetAuthority::Unrestricted,
         Ordering::Release,
     );
+    BROWSE_MODE.store(false, Ordering::Release);
+    FORMS_MODE.store(false, Ordering::Release);
     next_gen
 }
 

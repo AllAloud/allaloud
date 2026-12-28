@@ -117,6 +117,88 @@ pub fn passive_edit(code: u16, flags: u64) -> Option<KeyEvent> {
     ))
 }
 
+/// Virtual-buffer browse-mode commands admitted ONLY when `TapAuthority` marks
+/// an active, verified, non-protected web document in browse mode (never while
+/// typing in forms mode or native edits, except Escape to exit forms mode).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BrowseCommand {
+    NextLine,
+    PrevLine,
+    Heading { reverse: bool },
+    Link { reverse: bool },
+    Form { reverse: bool },
+    Button { reverse: bool },
+    List { reverse: bool },
+    Paragraph { reverse: bool },
+    Activate,
+    ExitFormsMode,
+}
+
+impl BrowseCommand {
+    /// Slot index (0..16) for key-down/key-up pairing in `TapPolicy`.
+    pub fn slot(code: u16) -> Option<u32> {
+        match code {
+            125 => Some(0), // DownArrow
+            126 => Some(1), // UpArrow
+            4 => Some(2),   // H
+            32 => Some(3),  // U
+            3 => Some(4),   // F
+            11 => Some(5),  // B
+            37 => Some(6),  // L
+            35 => Some(7),  // P
+            36 => Some(8),  // Return
+            53 => Some(9),  // Escape
+            _ => None,
+        }
+    }
+
+    /// Translate a native macOS keycode+flags into a browse command.
+    /// Rejects any Command, Control, or Option modifier so native shortcuts
+    /// (Cmd+L, Cmd+W, Cmd+Q, Cmd+Tab, etc.) always pass through untouched.
+    pub fn from_native(code: u16, flags: u64, forms_mode: bool) -> Option<Self> {
+        const FORBIDDEN: u64 = (1 << 18) | (1 << 19) | (1 << 20); // Ctrl | Opt | Cmd
+        if flags & FORBIDDEN != 0 {
+            return None;
+        }
+        let shift = flags & (1 << 17) != 0;
+        if forms_mode {
+            return (code == 53 && !shift).then_some(Self::ExitFormsMode);
+        }
+        match code {
+            125 if !shift => Some(Self::NextLine),
+            126 if !shift => Some(Self::PrevLine),
+            4 => Some(Self::Heading { reverse: shift }),
+            32 => Some(Self::Link { reverse: shift }),
+            3 => Some(Self::Form { reverse: shift }),
+            11 => Some(Self::Button { reverse: shift }),
+            37 => Some(Self::List { reverse: shift }),
+            35 => Some(Self::Paragraph { reverse: shift }),
+            36 if !shift => Some(Self::Activate),
+            53 if !shift => Some(Self::ExitFormsMode),
+            _ => None,
+        }
+    }
+
+    pub fn engine_key(self) -> KeyEvent {
+        let m = |shift: bool| Modifiers {
+            shift,
+            ..Modifiers::none()
+        };
+        match self {
+            Self::NextLine => KeyEvent::new(Key::DownArrow, Modifiers::none(), true),
+            Self::PrevLine => KeyEvent::new(Key::UpArrow, Modifiers::none(), true),
+            Self::Heading { reverse } => KeyEvent::new(Key::Alpha('H'), m(reverse), true),
+            Self::Link { reverse } => KeyEvent::new(Key::Alpha('U'), m(reverse), true),
+            Self::Form { reverse } => KeyEvent::new(Key::Alpha('F'), m(reverse), true),
+            Self::Button { reverse } => KeyEvent::new(Key::Alpha('B'), m(reverse), true),
+            Self::List { reverse } => KeyEvent::new(Key::Alpha('L'), m(reverse), true),
+            Self::Paragraph { reverse } => KeyEvent::new(Key::Alpha('P'), m(reverse), true),
+            Self::Activate => KeyEvent::new(Key::Enter, Modifiers::none(), true),
+            Self::ExitFormsMode => KeyEvent::new(Key::Escape, Modifiers::none(), true),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,5 +247,42 @@ mod tests {
         assert!(passive_edit(0, 0).is_none()); // printable input never observed
         assert!(passive_edit(123, 1 << 20).is_none()); // Command+arrow preserved
         assert!(passive_edit(126, 1 << 19).is_none()); // paragraph movement not yet mapped
+    }
+
+    #[test]
+    fn browse_commands_preserve_shortcuts_and_ordinary_forms_typing() {
+        // Browse mode maps H/Shift+H, U, F, B, L, P, Down, Up, Return, Escape.
+        assert_eq!(
+            BrowseCommand::from_native(4, 0, false),
+            Some(BrowseCommand::Heading { reverse: false })
+        );
+        assert_eq!(
+            BrowseCommand::from_native(4, 1 << 17, false),
+            Some(BrowseCommand::Heading { reverse: true })
+        );
+        assert_eq!(
+            BrowseCommand::from_native(32, 0, false),
+            Some(BrowseCommand::Link { reverse: false })
+        );
+        assert_eq!(
+            BrowseCommand::from_native(3, 0, false),
+            Some(BrowseCommand::Form { reverse: false })
+        );
+        assert_eq!(
+            BrowseCommand::from_native(36, 0, false),
+            Some(BrowseCommand::Activate)
+        );
+        // Native Command/Ctrl/Option shortcuts MUST pass through untouched.
+        assert_eq!(BrowseCommand::from_native(4, 1 << 20, false), None); // Cmd+H
+        assert_eq!(BrowseCommand::from_native(3, 1 << 20, false), None); // Cmd+F
+        assert_eq!(BrowseCommand::from_native(37, 1 << 20, false), None); // Cmd+L
+                                                                          // In forms mode, ALL ordinary letters pass through untouched; only Escape exits forms mode.
+        assert_eq!(BrowseCommand::from_native(4, 0, true), None);
+        assert_eq!(BrowseCommand::from_native(3, 0, true), None);
+        assert_eq!(BrowseCommand::from_native(36, 0, true), None);
+        assert_eq!(
+            BrowseCommand::from_native(53, 0, true),
+            Some(BrowseCommand::ExitFormsMode)
+        );
     }
 }

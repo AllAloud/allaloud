@@ -937,6 +937,8 @@ pub struct TapSnapshot {
     pub launch_epoch_ms: u64,
     pub element_hash: u64,
     pub generation: u64,
+    pub browse_mode: bool,
+    pub forms_mode: bool,
 }
 
 /// Coherently published focused-element tap authority (no torn reads).
@@ -959,6 +961,8 @@ impl TapAuthority {
                 launch_epoch_ms: 0,
                 element_hash: 0,
                 generation: 1,
+                browse_mode: false,
+                forms_mode: false,
             }),
         }
     }
@@ -993,8 +997,24 @@ impl TapAuthority {
             launch_epoch_ms,
             element_hash,
             generation: next_gen,
+            browse_mode: if changed { false } else { guard.browse_mode },
+            forms_mode: if changed { false } else { guard.forms_mode },
         };
         next_gen
+    }
+
+    pub fn set_web_mode(&self, browse_mode: bool, forms_mode: bool) {
+        let mut guard = match self.state.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if guard.admitted {
+            guard.browse_mode = browse_mode;
+            guard.forms_mode = forms_mode;
+        } else {
+            guard.browse_mode = false;
+            guard.forms_mode = false;
+        }
     }
 
     pub fn revoke(&self) -> u64 {
@@ -1009,6 +1029,8 @@ impl TapAuthority {
             launch_epoch_ms: 0,
             element_hash: 0,
             generation: next_gen,
+            browse_mode: false,
+            forms_mode: false,
         };
         next_gen
     }
@@ -1063,6 +1085,7 @@ impl TapAuthority {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TapSignalKind {
     Command(crate::commands::Command),
+    Browse(crate::commands::BrowseCommand),
     PassiveEdit(u16, u64),
 }
 
@@ -1133,6 +1156,34 @@ impl ScopedEventTap {
                 policy.clear();
                 return false;
             };
+            if (snap.browse_mode || snap.forms_mode)
+                && crate::commands::Command::from_native(keycode, flags).is_none()
+            {
+                let forms = snap.forms_mode;
+                if crate::commands::BrowseCommand::from_native(keycode, flags, forms).is_some()
+                    || !is_down
+                {
+                    let consumed = policy.handle_browse(keycode, is_down, is_repeat, || {
+                        if let Some(bcmd) =
+                            crate::commands::BrowseCommand::from_native(keycode, flags, forms)
+                        {
+                            state
+                                .tx
+                                .try_send(TapSignal {
+                                    generation: gen,
+                                    element_hash: live_hash,
+                                    kind: TapSignalKind::Browse(bcmd),
+                                })
+                                .is_ok()
+                        } else {
+                            false
+                        }
+                    });
+                    if consumed {
+                        return true;
+                    }
+                }
+            }
             policy.handle(keycode, is_down, is_repeat, || {
                 if let Some(cmd) = crate::commands::Command::from_native(keycode, flags) {
                     return state

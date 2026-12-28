@@ -3,6 +3,8 @@
 pub struct TapPolicy {
     // Only the explicit commands can be consumed. One bit per allowlisted key.
     consumed: u16,
+    // Separate bitmask for browse-mode navigation keys (cleared on mode/focus change).
+    browse_consumed: u16,
 }
 fn slot(code: u16) -> Option<u32> {
     crate::commands::Command::from_code(code).map(|command| command as u32)
@@ -10,6 +12,43 @@ fn slot(code: u16) -> Option<u32> {
 impl TapPolicy {
     pub fn clear(&mut self) {
         self.consumed = 0;
+        self.browse_consumed = 0;
+    }
+
+    /// Pair key-down/key-up for browse-mode navigation keys when `browse_mode`
+    /// or `forms_mode` (Escape only) is active. Never swallows ordinary typing.
+    pub fn handle_browse(
+        &mut self,
+        code: u16,
+        down: bool,
+        repeat: bool,
+        dispatch: impl FnOnce() -> bool,
+    ) -> bool {
+        let Some(index) = crate::commands::BrowseCommand::slot(code) else {
+            return false;
+        };
+        let Some(mask) = 1u16.checked_shl(index) else {
+            return false;
+        };
+        let consumed = self.browse_consumed & mask != 0;
+        if !down {
+            self.browse_consumed &= !mask;
+            return consumed;
+        }
+        if repeat {
+            return consumed;
+        }
+        if consumed {
+            self.browse_consumed &= !mask;
+            return false;
+        }
+        let accepted = dispatch();
+        if accepted {
+            self.browse_consumed |= mask;
+        } else {
+            self.browse_consumed &= !mask;
+        }
+        accepted
     }
 
     /// Returns true only for an accepted command or its corresponding up/repeat.
