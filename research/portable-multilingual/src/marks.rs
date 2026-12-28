@@ -53,6 +53,8 @@ impl Edit<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Owner {
     pub session: u64,
+    pub utterance: u64,
+    pub output_epoch: u64,
     pub source_revision: u64,
     pub profile_generation: u64,
     pub manager_generation: u64,
@@ -62,6 +64,8 @@ pub struct Owner {
 impl Owner {
     fn valid(self) -> bool {
         self.session != 0
+            && self.utterance != 0
+            && self.output_epoch != 0
             && self.source_revision != 0
             && self.profile_generation != 0
             && self.manager_generation != 0
@@ -466,6 +470,12 @@ impl<'a> Tracker<'a> {
             next: 0,
             cancelled: false,
         }
+    }
+    pub fn owner(&self) -> Owner {
+        self.map.owner
+    }
+    pub fn source_bytes(&self) -> usize {
+        self.map.source_bytes
     }
     pub fn cancel(&mut self) {
         self.cancelled = true;

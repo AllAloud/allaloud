@@ -2,6 +2,8 @@ use allaloud_language_planner_probe::{marks::*, Offset, Sensitivity};
 fn owner() -> Owner {
     Owner {
         session: 11,
+        utterance: 2,
+        output_epoch: 9,
         source_revision: 7,
         profile_generation: 3,
         manager_generation: 8,
