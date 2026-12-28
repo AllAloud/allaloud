@@ -125,7 +125,13 @@
     - **EN (`Microsoft Zira`)**: `EN_RC=0`, `reads=325`, `logical_utterances=5`, `speech_spoken=5`, `read_p50_ms=0ms`, `submit_p50_ms=0ms`
     - **HE (`Microsoft Asaf`)**: `HE_RC=0`, `reads=336`, `logical_utterances=5`, `speech_spoken=5`, `read_p50_ms=0ms`, `submit_p50_ms=0ms`
     - **RU (`Microsoft Irina`)**: `RU_RC=0`, `reads=334`, `logical_utterances=5`, `speech_spoken=5`, `read_p50_ms=0ms`, `submit_p50_ms=0ms`
-  - First-person listening (Alexey): confirmed hearing all three voices — English, Hebrew, and Russian — on Windows 11 ARM64 Notepad (noting English spoke 2 lines/clauses while Hebrew and Russian spoke the first line under the fixed line-1 probe).
+  - First-person listening (Alexey): confirmed hearing all three voices — English, Hebrew, and Russian — on Windows 11 ARM64 Notepad.
+- **Windows 11 Notepad (`RichEditD2DPT`) `EM_GETSEL` CRLF caret-drift bug caught and fixed (`crates/okur-windows/src/scoped_reader.rs`, `okur.exe` SHA-256 `d54400bd5b9f0d741e80a33aa2f82357bd42333eb86db54a86cddad9e6b89db4`)**:
+  - *Symptom*: Interactive 3-line navigation (`Insert+Up` → `Down` → `Insert+Up` → `Down` → `Insert+Up`) on Windows 11 Notepad spoke `"line 1, BLANK, line 2"` in EN/RU and repeated line 2 in HE.
+  - *Root cause*: `RichEditD2DPT` returns `\r\n` (2 UTF-16 code units per line break) from `WM_GETTEXT` while `EM_GETSEL` counts line breaks as 1 code unit (`\r`).
+  - *Fix*: Added `is_richedit_class` CRLF→LF normalization before mapping `EM_GETSEL` UTF-16 offsets to scalar indices, plus regression test `richedit_crlf_em_getsel_offsets_land_on_exact_lines_en_he_ru` (`scoped_reader` 5/5 PASS, strict Clippy PASS).
+  - *Re-test receipts*: EN (`Microsoft Zira`), HE (`Microsoft Asaf`), RU (`Microsoft Irina`) each `rc=0`, `interactive_commands=3`, `logical_utterances=4`, `speech_spoken=4`, `speech_errors=0`, `read_p50_ms=0ms`, `submit_p50_ms=0ms`, `hook_retired=true`, `speech_idle=true`.
+  - *First-person listening (Alexey)*: confirmed `"Wow, now it was perfect!"` — accurate Line 1 → Line 2 → Line 3 reading in English, Hebrew, and Russian.
 
 ## Honest Platform Dispositions
 

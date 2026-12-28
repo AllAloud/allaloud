@@ -276,6 +276,18 @@ pub fn is_admitted_native_edit_class(class: &str) -> bool {
     )
 }
 
+/// RichEdit 2.0+ controls (including Windows 11 Notepad's `RichEditD2DPT`)
+/// count line breaks as a single `\r` code unit in `EM_GETSEL`, while
+/// `WM_GETTEXT` returns `\r\n` (2 code units). Normalizing `\r\n` to `\n`
+/// aligns `EM_GETSEL` offsets to the exact line and character.
+pub fn is_richedit_class(class: &str) -> bool {
+    let upper = class.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "RICHEDIT20W" | "RICHEDIT50W" | "RICHEDIT60W" | "RICHEDITD2DPT"
+    )
+}
+
 fn read_window_title(hwnd: HWND) -> String {
     let mut buf = [0u16; 512];
     // SAFETY: initialized stack buffer, bounded length.
@@ -324,19 +336,35 @@ fn send_bounded(
     Ok(result)
 }
 
+#[cfg(test)]
 fn parse_edit_selection(
     text: String,
     sel_start_utf16: usize,
     sel_end_utf16: usize,
 ) -> Result<TextContext, ScopedError> {
+    parse_edit_selection_with_mode(text, sel_start_utf16, sel_end_utf16, false)
+}
+
+fn parse_edit_selection_with_mode(
+    text: String,
+    sel_start_utf16: usize,
+    sel_end_utf16: usize,
+    is_richedit: bool,
+) -> Result<TextContext, ScopedError> {
     if sel_start_utf16 > sel_end_utf16 {
         return Err(ScopedError::Malformed);
     }
-    let start_scalar = utf16_to_scalar(&text, sel_start_utf16).ok_or(ScopedError::Malformed)?;
-    let end_scalar = utf16_to_scalar(&text, sel_end_utf16).ok_or(ScopedError::Malformed)?;
+    let normalized = if is_richedit {
+        text.replace("\r\n", "\n")
+    } else {
+        text
+    };
+    let start_scalar =
+        utf16_to_scalar(&normalized, sel_start_utf16).ok_or(ScopedError::Malformed)?;
+    let end_scalar = utf16_to_scalar(&normalized, sel_end_utf16).ok_or(ScopedError::Malformed)?;
     let selection = (start_scalar != end_scalar).then_some((start_scalar, end_scalar));
     Ok(TextContext {
-        text,
+        text: normalized,
         caret: end_scalar,
         selection,
         font: None,
@@ -350,7 +378,7 @@ fn parse_edit_selection(
 /// Read bounded text and caret from a verified non-protected native edit HWND
 /// using bounded SendMessageTimeoutW. Rejects timeouts, hangs, and malformed
 /// UTF-16 selections instead of fabricating caret 0.
-fn read_native_edit_text(hwnd: HWND) -> Result<TextContext, ScopedError> {
+fn read_native_edit_text(hwnd: HWND, is_richedit: bool) -> Result<TextContext, ScopedError> {
     const EM_GETSEL: u32 = 0x00B0;
 
     if !native_window_text_allowed(hwnd) {
@@ -385,7 +413,7 @@ fn read_native_edit_text(hwnd: HWND) -> Result<TextContext, ScopedError> {
     if !native_window_text_allowed(hwnd) {
         return Err(ScopedError::Protected);
     }
-    parse_edit_selection(text, sel_start as usize, sel_end as usize)
+    parse_edit_selection_with_mode(text, sel_start as usize, sel_end as usize, is_richedit)
 }
 
 fn utf16_to_scalar(text: &str, target_units: usize) -> Option<usize> {
@@ -532,7 +560,7 @@ pub fn observe_scoped(
     let window_title = read_window_title(fg);
 
     let text = if is_admitted_native_edit_class(&control_class) {
-        match read_native_edit_text(focus_hwnd) {
+        match read_native_edit_text(focus_hwnd, is_richedit_class(&control_class)) {
             Ok(ctx) => Some(ctx),
             Err(err) => {
                 let _ = target_gate::revoke(TargetAuthority::ProtectedFailOpen);
@@ -784,6 +812,61 @@ mod tests {
             LPARAM(0),
         );
         assert_eq!(res, Err(ScopedError::Timeout));
+    }
+
+    #[test]
+    fn richedit_crlf_em_getsel_offsets_land_on_exact_lines_en_he_ru() {
+        assert!(is_richedit_class("RichEditD2DPT"));
+        assert!(!is_richedit_class("Edit"));
+        // Windows 11 Notepad (RichEditD2DPT): WM_GETTEXT returns \r\n, while
+        // EM_GETSEL counts each line break as 1 code unit (\r).
+        for (doc, l1, l2, l3) in [
+            (
+                "First English line.\r\nSecond English line.\r\nThird English line.\r\n",
+                "First English line.",
+                "Second English line.",
+                "Third English line.",
+            ),
+            (
+                "שורה ראשונה.\r\nשורה שנייה.\r\nשורה שלישית.\r\n",
+                "שורה ראשונה.",
+                "שורה שנייה.",
+                "שורה שלישית.",
+            ),
+            (
+                "Первая строка.\r\nВторая строка.\r\nТретья строка.\r\n",
+                "Первая строка.",
+                "Вторая строка.",
+                "Третья строка.",
+            ),
+        ] {
+            let line2_pos = l1.encode_utf16().count() + 1;
+            let line3_pos = line2_pos + l2.encode_utf16().count() + 1;
+            let c1 = parse_edit_selection_with_mode(doc.to_owned(), 0, 0, true);
+            let c2 = parse_edit_selection_with_mode(doc.to_owned(), line2_pos, line2_pos, true);
+            let c3 = parse_edit_selection_with_mode(doc.to_owned(), line3_pos, line3_pos, true);
+            assert!(c1.is_ok() && c2.is_ok() && c3.is_ok());
+            if let (Ok(t1), Ok(t2), Ok(t3)) = (c1, c2, c3) {
+                let line_at = |ctx: &TextContext| -> String {
+                    let chars: Vec<char> = ctx.text.chars().collect();
+                    let start = chars
+                        .get(..ctx.caret)
+                        .and_then(|s| s.iter().rposition(|&c| c == '\n'))
+                        .map_or(0, |p| p + 1);
+                    let end = chars
+                        .get(ctx.caret..)
+                        .and_then(|s| s.iter().position(|&c| c == '\n'))
+                        .map_or(chars.len(), |p| ctx.caret + p);
+                    chars
+                        .get(start..end)
+                        .map(|s| s.iter().collect())
+                        .unwrap_or_default()
+                };
+                assert_eq!(line_at(&t1), l1);
+                assert_eq!(line_at(&t2), l2);
+                assert_eq!(line_at(&t3), l3);
+            }
+        }
     }
 
     #[test]
