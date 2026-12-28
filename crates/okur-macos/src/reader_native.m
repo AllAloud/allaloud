@@ -252,25 +252,73 @@ uint64_t aa_macos_app_launch_epoch_ms(pid_t pid) {
     return aar_proc_start_ms(pid);
 }
 
+// Authoritative, zero-cache live frontmost check for `expected_pid`.
+// Never falls back to cached NSWorkspace.sharedWorkspace.frontmostApplication.
+// Returns true ONLY when Accessibility is trusted and either:
+//  - System-wide AXFocusedApplication resolves directly to `expected_pid`, OR
+//  - System-wide AX returns kAXErrorCannotComplete (non-GUI CLI process) AND
+//    the target application's own live `kAXFrontmostAttribute` is Boolean true
+//    within a bounded 50 ms AX messaging timeout.
+bool aa_macos_is_pid_frontmost(pid_t expected_pid) {
+    if (expected_pid <= 0) return false;
+    @autoreleasepool {
+        AXUIElementRef sys = NULL;
+        CFTypeRef focused_app = NULL;
+        AXUIElementRef app_el = NULL;
+        CFTypeRef frontmost = NULL;
+        @try {
+            if (!AXIsProcessTrusted()) return false;
+            sys = AXUIElementCreateSystemWide();
+            if (sys && AXUIElementSetMessagingTimeout(sys, 0.05f) == kAXErrorSuccess) {
+                AXError status = AXUIElementCopyAttributeValue(sys, kAXFocusedApplicationAttribute, &focused_app);
+                if (status == kAXErrorSuccess && focused_app && CFGetTypeID(focused_app) == AXUIElementGetTypeID()) {
+                    pid_t ax_pid = 0;
+                    return AXUIElementGetPid((AXUIElementRef)focused_app, &ax_pid) == kAXErrorSuccess &&
+                           ax_pid == expected_pid;
+                }
+                // Any explicit timeout or permission failure fails closed immediately.
+                if (status != kAXErrorCannotComplete && status != kAXErrorAttributeUnsupported) {
+                    return false;
+                }
+            }
+            // Live per-application AXFrontmost query (uncached, bounded 50 ms).
+            app_el = AXUIElementCreateApplication(expected_pid);
+            if (!app_el || AXUIElementSetMessagingTimeout(app_el, 0.05f) != kAXErrorSuccess) {
+                return false;
+            }
+            if (AXUIElementCopyAttributeValue(app_el, kAXFrontmostAttribute, &frontmost) != kAXErrorSuccess) {
+                return false;
+            }
+            return frontmost && CFGetTypeID(frontmost) == CFBooleanGetTypeID() &&
+                   CFBooleanGetValue((CFBooleanRef)frontmost);
+        } @catch (NSException *ex) {
+            (void)ex;
+            return false;
+        } @finally {
+            if (frontmost) CFRelease(frontmost);
+            if (app_el) CFRelease(app_el);
+            if (focused_app) CFRelease(focused_app);
+            if (sys) CFRelease(sys);
+        }
+    }
+}
+
 pid_t aa_macos_frontmost_pid(void) {
     @autoreleasepool {
         AXUIElementRef sys = NULL;
         CFTypeRef focused_app = NULL;
         @try {
+            if (!AXIsProcessTrusted()) return 0;
             sys = AXUIElementCreateSystemWide();
-            if (sys) {
-                (void)AXUIElementSetMessagingTimeout(sys, 0.05f);
-                focused_app = aar_attr(sys, kAXFocusedApplicationAttribute);
-                if (focused_app && CFGetTypeID(focused_app) == AXUIElementGetTypeID()) {
-                    pid_t ax_pid = 0;
-                    if (AXUIElementGetPid((AXUIElementRef)focused_app, &ax_pid) == kAXErrorSuccess && ax_pid > 0) {
-                        return ax_pid;
-                    }
-                }
+            if (!sys) return 0;
+            if (AXUIElementSetMessagingTimeout(sys, 0.05f) != kAXErrorSuccess) return 0;
+            focused_app = aar_attr(sys, kAXFocusedApplicationAttribute);
+            if (!focused_app || CFGetTypeID(focused_app) != AXUIElementGetTypeID()) return 0;
+            pid_t ax_pid = 0;
+            if (AXUIElementGetPid((AXUIElementRef)focused_app, &ax_pid) != kAXErrorSuccess || ax_pid <= 0) {
+                return 0;
             }
-            NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
-            if (!front || front.terminated) return 0;
-            return front.processIdentifier;
+            return ax_pid;
         } @catch (NSException *ex) {
             (void)ex;
             return 0;
@@ -295,7 +343,7 @@ bool aa_macos_live_focus_identity(pid_t expected_pid, uint64_t expected_launch_m
         @try {
             if (!AXIsProcessTrusted()) return false;
             if (IsSecureEventInputEnabled()) return false;
-            if (aa_macos_frontmost_pid() != expected_pid) return false;
+            if (!aa_macos_is_pid_frontmost(expected_pid)) return false;
             if (aa_macos_app_launch_epoch_ms(expected_pid) != expected_launch_ms) return false;
             app_el = AXUIElementCreateApplication(expected_pid);
             if (!app_el || AXUIElementSetMessagingTimeout(app_el, 0.05f) != kAXErrorSuccess) return false;
@@ -329,11 +377,8 @@ static int aar_revalidate_witness(
     if (!AXIsProcessTrusted()) return AAR_PERMISSION;
     if (IsSecureEventInputEnabled()) return AAR_PROTECTED;
     if (aa_macos_app_launch_epoch_ms(pid) != actual_launch) return AAR_STALE;
-    if (require_foreground) {
-        pid_t front_pid = aa_macos_frontmost_pid();
-        if (front_pid != pid || aa_macos_app_launch_epoch_ms(front_pid) != actual_launch) {
-            return AAR_WRONG_TARGET;
-        }
+    if (require_foreground && !aa_macos_is_pid_frontmost(pid)) {
+        return AAR_WRONG_TARGET;
     }
     AXUIElementRef now_win = (AXUIElementRef)aar_attr(app_el, kAXFocusedWindowAttribute);
     AXUIElementRef now_focus = (AXUIElementRef)aar_attr(app_el, kAXFocusedUIElementAttribute);
@@ -384,11 +429,8 @@ int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_fo
             uint64_t actual_launch = aa_macos_app_launch_epoch_ms(pid);
             if (actual_launch == 0) return AAR_WRONG_TARGET;
             if (expected_launch_ms != 0 && actual_launch != expected_launch_ms) return AAR_STALE;
-            if (require_foreground) {
-                pid_t front_pid = aa_macos_frontmost_pid();
-                if (front_pid != pid || aa_macos_app_launch_epoch_ms(front_pid) != actual_launch) {
-                    return AAR_WRONG_TARGET;
-                }
+            if (require_foreground && !aa_macos_is_pid_frontmost(pid)) {
+                return AAR_WRONG_TARGET;
             }
 
             NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 1.5;
@@ -461,6 +503,73 @@ int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_fo
             }
             if (el_name && CFGetTypeID(el_name) == CFStringGetTypeID()) {
                 out->name_len = aar_copy_cfstring((CFStringRef)el_name, out->name, AAR_MAX_META);
+            }
+
+            // Finder/list containers: if focus is on an outline/list/table/browser
+            // without a direct item name, inspect the first owned non-protected
+            // selected row/child to announce the active item and selection state.
+            if (out->name_len == 0 && !aar_is_text_bearing_role(role) &&
+                (aar_cfstr_eq(role, CFSTR("AXOutline")) ||
+                 aar_cfstr_eq(role, CFSTR("AXList")) ||
+                 aar_cfstr_eq(role, CFSTR("AXTable")) ||
+                 aar_cfstr_eq(role, CFSTR("AXBrowser")) ||
+                 aar_cfstr_eq(role, CFSTR("AXGroup")))) {
+                CFTypeRef sel_arr = aar_attr(focus_el, kAXSelectedRowsAttribute);
+                if (!sel_arr || CFGetTypeID(sel_arr) != CFArrayGetTypeID() || CFArrayGetCount((CFArrayRef)sel_arr) == 0) {
+                    if (sel_arr) CFRelease(sel_arr);
+                    sel_arr = aar_attr(focus_el, kAXSelectedChildrenAttribute);
+                }
+                if (sel_arr && CFGetTypeID(sel_arr) == CFArrayGetTypeID() && CFArrayGetCount((CFArrayRef)sel_arr) > 0) {
+                    AXUIElementRef item = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)sel_arr, 0);
+                    if (aar_owner(item, pid)) {
+                        CFTypeRef item_role = aar_attr(item, kAXRoleAttribute);
+                        if (!aar_element_is_protected(item, item_role, NULL)) {
+                            CFTypeRef item_name = aar_attr(item, CFSTR("AXFilename"));
+                            if (!item_name || CFGetTypeID(item_name) != CFStringGetTypeID() || CFStringGetLength((CFStringRef)item_name) == 0) {
+                                if (item_name) CFRelease(item_name);
+                                item_name = aar_attr(item, kAXTitleAttribute);
+                            }
+                            if (!item_name || CFGetTypeID(item_name) != CFStringGetTypeID() || CFStringGetLength((CFStringRef)item_name) == 0) {
+                                if (item_name) CFRelease(item_name);
+                                item_name = aar_attr(item, kAXDescriptionAttribute);
+                            }
+                            // Finder list rows often put the filename on a child cell/text element.
+                            if ((!item_name || CFGetTypeID(item_name) != CFStringGetTypeID() || CFStringGetLength((CFStringRef)item_name) == 0)) {
+                                if (item_name) { CFRelease(item_name); item_name = NULL; }
+                                CFTypeRef kids = aar_attr(item, kAXChildrenAttribute);
+                                if (kids && CFGetTypeID(kids) == CFArrayGetTypeID()) {
+                                    CFIndex n = CFArrayGetCount((CFArrayRef)kids);
+                                    for (CFIndex i = 0; i < n && i < 8 && !item_name; i++) {
+                                        AXUIElementRef cell = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)kids, i);
+                                        if (!aar_owner(cell, pid)) continue;
+                                        CFTypeRef cr = aar_attr(cell, kAXRoleAttribute);
+                                        if (!aar_element_is_protected(cell, cr, NULL)) {
+                                            CFTypeRef cand = aar_attr(cell, kAXValueAttribute);
+                                            if (!cand || CFGetTypeID(cand) != CFStringGetTypeID() || CFStringGetLength((CFStringRef)cand) == 0) {
+                                                if (cand) CFRelease(cand);
+                                                cand = aar_attr(cell, kAXTitleAttribute);
+                                            }
+                                            if (cand && CFGetTypeID(cand) == CFStringGetTypeID() && CFStringGetLength((CFStringRef)cand) > 0) {
+                                                item_name = cand;
+                                            } else if (cand) {
+                                                CFRelease(cand);
+                                            }
+                                        }
+                                        if (cr) CFRelease(cr);
+                                    }
+                                }
+                                if (kids) CFRelease(kids);
+                            }
+                            if (item_name && CFGetTypeID(item_name) == CFStringGetTypeID()) {
+                                out->name_len = aar_copy_cfstring((CFStringRef)item_name, out->name, AAR_MAX_META);
+                                out->selected = 1;
+                            }
+                            if (item_name) CFRelease(item_name);
+                        }
+                        if (item_role) CFRelease(item_role);
+                    }
+                }
+                if (sel_arr) CFRelease(sel_arr);
             }
 
             el_desc = aar_attr(focus_el, kAXHelpAttribute);
@@ -1310,4 +1419,341 @@ bool aa_macos_tap_stop(void *handle) {
     }
     aar_tap_release(h);
     return did_exit;
+}
+
+// ---------------------------------------------------------------------------
+// Scoped macOS AXWebArea bounded tree acquisition & scoped AXPress
+// ---------------------------------------------------------------------------
+
+typedef struct {
+    int32_t parent_idx;
+    uint64_t element_hash;
+    uint8_t heading_level;
+    bool is_protected;
+    bool focused;
+    bool enabled;
+    int8_t checked;
+    int8_t selected;
+    uint16_t role[128];
+    size_t role_len;
+    uint16_t subrole[128];
+    size_t subrole_len;
+    uint16_t name[AAR_MAX_META];
+    size_t name_len;
+    uint16_t value[AAR_MAX_META];
+    size_t value_len;
+} AAWebNode;
+
+static uint64_t aar_hash_cfstr(uint64_t seed, CFTypeRef val) {
+    if (!val || CFGetTypeID(val) != CFStringGetTypeID()) return seed;
+    CFHashCode h = CFHash(val);
+    return (seed ^ (uint64_t)h) * 1099511628211ULL;
+}
+
+static AXUIElementRef aar_find_web_area(AXUIElementRef app_el, pid_t pid, NSTimeInterval deadline) {
+    // 1. Climb from focused element first (fast path when focus is inside Safari content).
+    AXUIElementRef cur = (AXUIElementRef)aar_attr(app_el, kAXFocusedUIElementAttribute);
+    for (int depth = 0; depth < 24 && cur && NSProcessInfo.processInfo.systemUptime < deadline; depth++) {
+        if (!aar_owner(cur, pid)) {
+            CFRelease(cur);
+            cur = NULL;
+            break;
+        }
+        CFTypeRef r = aar_attr(cur, kAXRoleAttribute);
+        bool is_web = aar_cfstr_eq(r, CFSTR("AXWebArea"));
+        if (r) CFRelease(r);
+        if (is_web) {
+            return cur; // caller owns
+        }
+        AXUIElementRef parent = (AXUIElementRef)aar_attr(cur, kAXParentAttribute);
+        CFRelease(cur);
+        cur = parent;
+    }
+    if (cur) CFRelease(cur);
+
+    // 2. Bounded BFS from focused window to locate AXWebArea (e.g. when focus is on toolbar/window).
+    AXUIElementRef win = (AXUIElementRef)aar_attr(app_el, kAXFocusedWindowAttribute);
+    if (!aar_owner(win, pid)) {
+        if (win) CFRelease(win);
+        return NULL;
+    }
+    AXUIElementRef queue[256];
+    size_t head = 0, tail = 0;
+    queue[tail++] = win;
+    AXUIElementRef found = NULL;
+    while (head < tail && NSProcessInfo.processInfo.systemUptime < deadline) {
+        AXUIElementRef el = queue[head++];
+        CFTypeRef r = aar_attr(el, kAXRoleAttribute);
+        bool is_web = aar_cfstr_eq(r, CFSTR("AXWebArea"));
+        if (r) CFRelease(r);
+        if (is_web) {
+            found = (AXUIElementRef)CFRetain(el);
+            CFRelease(el);
+            break;
+        }
+        CFTypeRef kids = aar_attr(el, kAXChildrenAttribute);
+        CFRelease(el);
+        if (kids && CFGetTypeID(kids) == CFArrayGetTypeID()) {
+            CFIndex n = CFArrayGetCount((CFArrayRef)kids);
+            for (CFIndex i = 0; i < n && tail < 256; i++) {
+                AXUIElementRef c = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)kids, i);
+                if (aar_owner(c, pid)) {
+                    queue[tail++] = (AXUIElementRef)CFRetain(c);
+                }
+            }
+        }
+        if (kids) CFRelease(kids);
+    }
+    while (head < tail) {
+        CFRelease(queue[head++]);
+    }
+    return found;
+}
+
+static void aar_walk_web_node(
+    AXUIElementRef el,
+    pid_t pid,
+    int32_t parent_idx,
+    int depth,
+    NSTimeInterval deadline,
+    AAWebNode *out_nodes,
+    size_t max_nodes,
+    size_t *out_count
+) {
+    if (!el || depth > 16 || *out_count >= max_nodes || NSProcessInfo.processInfo.systemUptime >= deadline) {
+        return;
+    }
+    if (!aar_owner(el, pid)) return;
+
+    size_t my_idx = *out_count;
+    AAWebNode *dst = &out_nodes[my_idx];
+    memset(dst, 0, sizeof(*dst));
+    dst->parent_idx = parent_idx;
+    dst->element_hash = (uint64_t)CFHash(el);
+    dst->checked = -1;
+    dst->selected = -1;
+    dst->enabled = true;
+
+    CFTypeRef role = aar_attr(el, kAXRoleAttribute);
+    CFTypeRef subrole = NULL;
+    bool is_protected = aar_element_is_protected(el, role, &subrole);
+    dst->is_protected = is_protected;
+
+    if (role && CFGetTypeID(role) == CFStringGetTypeID()) {
+        dst->role_len = aar_copy_cfstring((CFStringRef)role, dst->role, 128);
+    }
+    if (subrole && CFGetTypeID(subrole) == CFStringGetTypeID()) {
+        dst->subrole_len = aar_copy_cfstring((CFStringRef)subrole, dst->subrole, 128);
+    }
+
+    CFTypeRef en = aar_attr(el, kAXEnabledAttribute);
+    dst->enabled = aar_cfbool(en, true);
+    if (en) CFRelease(en);
+
+    CFTypeRef foc = aar_attr(el, kAXFocusedAttribute);
+    dst->focused = aar_cfbool(foc, false);
+    if (foc) CFRelease(foc);
+
+    CFTypeRef sel = aar_attr(el, kAXSelectedAttribute);
+    dst->selected = aar_cfbool_tri(sel);
+    if (sel) CFRelease(sel);
+
+    if (!is_protected) {
+        if (aar_cfstr_eq(role, CFSTR("AXHeading"))) {
+            CFTypeRef lvl = aar_attr(el, kAXValueAttribute);
+            if (lvl && CFGetTypeID(lvl) == CFNumberGetTypeID()) {
+                int v = 0;
+                if (CFNumberGetValue((CFNumberRef)lvl, kCFNumberIntType, &v) && v >= 1 && v <= 6) {
+                    dst->heading_level = (uint8_t)v;
+                }
+            }
+            if (lvl) CFRelease(lvl);
+        }
+
+        CFTypeRef name = aar_attr(el, kAXTitleAttribute);
+        if (!name || CFGetTypeID(name) != CFStringGetTypeID() || CFStringGetLength((CFStringRef)name) == 0) {
+            if (name) CFRelease(name);
+            name = aar_attr(el, kAXDescriptionAttribute);
+        }
+        if ((!name || CFGetTypeID(name) != CFStringGetTypeID() || CFStringGetLength((CFStringRef)name) == 0) &&
+            aar_cfstr_eq(role, CFSTR("AXStaticText"))) {
+            if (name) CFRelease(name);
+            name = aar_attr(el, kAXValueAttribute);
+        }
+        if (name && CFGetTypeID(name) == CFStringGetTypeID()) {
+            dst->name_len = aar_copy_cfstring((CFStringRef)name, dst->name, AAR_MAX_META);
+        }
+        if (name) CFRelease(name);
+
+        if (aar_cfstr_eq(role, CFSTR("AXTextField")) ||
+            aar_cfstr_eq(role, CFSTR("AXTextArea")) ||
+            aar_cfstr_eq(role, CFSTR("AXSearchField"))) {
+            CFTypeRef val = aar_attr(el, kAXValueAttribute);
+            if (val && CFGetTypeID(val) == CFStringGetTypeID()) {
+                dst->value_len = aar_copy_cfstring((CFStringRef)val, dst->value, AAR_MAX_META);
+            }
+            if (val) CFRelease(val);
+        } else if (aar_cfstr_eq(role, CFSTR("AXCheckBox")) || aar_cfstr_eq(role, CFSTR("AXRadioButton"))) {
+            CFTypeRef val = aar_attr(el, kAXValueAttribute);
+            if (val && CFGetTypeID(val) == CFNumberGetTypeID()) {
+                int v = 0;
+                if (CFNumberGetValue((CFNumberRef)val, kCFNumberIntType, &v)) {
+                    dst->checked = (v != 0) ? 1 : 0;
+                }
+            }
+            if (val) CFRelease(val);
+        }
+    }
+
+    if (role) CFRelease(role);
+    if (subrole) CFRelease(subrole);
+
+    *out_count = my_idx + 1;
+
+    // Never descend into protected elements.
+    if (is_protected) return;
+
+    CFTypeRef kids = aar_attr(el, kAXChildrenAttribute);
+    if (kids && CFGetTypeID(kids) == CFArrayGetTypeID()) {
+        CFIndex n = CFArrayGetCount((CFArrayRef)kids);
+        for (CFIndex i = 0; i < n && *out_count < max_nodes && NSProcessInfo.processInfo.systemUptime < deadline; i++) {
+            AXUIElementRef child = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)kids, i);
+            aar_walk_web_node(child, pid, (int32_t)my_idx, depth + 1, deadline, out_nodes, max_nodes, out_count);
+        }
+    }
+    if (kids) CFRelease(kids);
+}
+
+int aa_macos_scoped_web_tree(
+    pid_t pid,
+    uint64_t expected_launch_ms,
+    bool require_foreground,
+    AAWebNode *out_nodes,
+    size_t max_nodes,
+    size_t *out_count,
+    uint64_t *out_doc_hash
+) {
+    if (out_count) *out_count = 0;
+    if (out_doc_hash) *out_doc_hash = 0;
+    if (pid <= 0 || !out_nodes || max_nodes == 0 || !out_count || !out_doc_hash) return AAR_MALFORMED;
+    @autoreleasepool {
+        AXUIElementRef app_el = NULL;
+        AXUIElementRef web_area = NULL;
+        @try {
+            if (!AXIsProcessTrusted()) return AAR_PERMISSION;
+            if (IsSecureEventInputEnabled()) return AAR_PROTECTED;
+            uint64_t actual_launch = aa_macos_app_launch_epoch_ms(pid);
+            if (actual_launch == 0) return AAR_WRONG_TARGET;
+            if (expected_launch_ms != 0 && actual_launch != expected_launch_ms) return AAR_STALE;
+            if (require_foreground && !aa_macos_is_pid_frontmost(pid)) {
+                return AAR_WRONG_TARGET;
+            }
+            NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 1.5;
+            app_el = AXUIElementCreateApplication(pid);
+            if (!app_el || AXUIElementSetMessagingTimeout(app_el, 0.15f) != kAXErrorSuccess) {
+                return AAR_UNAVAILABLE;
+            }
+            web_area = aar_find_web_area(app_el, pid, deadline);
+            if (!web_area) return AAR_UNAVAILABLE;
+
+            uint64_t doc_hash = 14695981039346656037ULL ^ (uint64_t)CFHash(web_area);
+            CFTypeRef url = aar_attr(web_area, kAXURLAttribute);
+            CFTypeRef title = aar_attr(web_area, kAXTitleAttribute);
+            doc_hash = aar_hash_cfstr(doc_hash, url);
+            doc_hash = aar_hash_cfstr(doc_hash, title);
+            if (url) CFRelease(url);
+            if (title) CFRelease(title);
+
+            size_t count = 0;
+            aar_walk_web_node(web_area, pid, -1, 0, deadline, out_nodes, max_nodes, &count);
+
+            // Post-walk authority revalidation: reject stale results if target changed.
+            if (!AXIsProcessTrusted()) {
+                *out_count = 0;
+                return AAR_PERMISSION;
+            }
+            if (IsSecureEventInputEnabled()) {
+                *out_count = 0;
+                return AAR_PROTECTED;
+            }
+            if (aa_macos_app_launch_epoch_ms(pid) != actual_launch) {
+                *out_count = 0;
+                return AAR_STALE;
+            }
+            if (require_foreground && !aa_macos_is_pid_frontmost(pid)) {
+                *out_count = 0;
+                return AAR_WRONG_TARGET;
+            }
+            *out_count = count;
+            *out_doc_hash = doc_hash;
+            return count > 0 ? AAR_OK : AAR_UNAVAILABLE;
+        } @catch (NSException *ex) {
+            (void)ex;
+            *out_count = 0;
+            return AAR_UNAVAILABLE;
+        } @finally {
+            if (web_area) CFRelease(web_area);
+            if (app_el) CFRelease(app_el);
+        }
+    }
+}
+
+bool aa_macos_scoped_press(pid_t pid, uint64_t expected_launch_ms, uint64_t target_element_hash) {
+    if (pid <= 0 || expected_launch_ms == 0 || target_element_hash == 0) return false;
+    @autoreleasepool {
+        AXUIElementRef app_el = NULL;
+        AXUIElementRef web_area = NULL;
+        @try {
+            if (!AXIsProcessTrusted()) return false;
+            if (IsSecureEventInputEnabled()) return false;
+            if (!aa_macos_is_pid_frontmost(pid)) return false;
+            if (aa_macos_app_launch_epoch_ms(pid) != expected_launch_ms) return false;
+            NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 0.5;
+            app_el = AXUIElementCreateApplication(pid);
+            if (!app_el || AXUIElementSetMessagingTimeout(app_el, 0.1f) != kAXErrorSuccess) return false;
+            web_area = aar_find_web_area(app_el, pid, deadline);
+            if (!web_area) return false;
+
+            AXUIElementRef queue[256];
+            size_t head = 0, tail = 0;
+            queue[tail++] = (AXUIElementRef)CFRetain(web_area);
+            bool pressed = false;
+            while (head < tail && NSProcessInfo.processInfo.systemUptime < deadline) {
+                AXUIElementRef el = queue[head++];
+                if ((uint64_t)CFHash(el) == target_element_hash) {
+                    CFTypeRef role = aar_attr(el, kAXRoleAttribute);
+                    bool prot = aar_element_is_protected(el, role, NULL);
+                    if (role) CFRelease(role);
+                    if (!prot && aa_macos_is_pid_frontmost(pid) &&
+                        aa_macos_app_launch_epoch_ms(pid) == expected_launch_ms) {
+                        pressed = (AXUIElementPerformAction(el, kAXPressAction) == kAXErrorSuccess);
+                    }
+                    CFRelease(el);
+                    break;
+                }
+                CFTypeRef kids = aar_attr(el, kAXChildrenAttribute);
+                CFRelease(el);
+                if (kids && CFGetTypeID(kids) == CFArrayGetTypeID()) {
+                    CFIndex n = CFArrayGetCount((CFArrayRef)kids);
+                    for (CFIndex i = 0; i < n && tail < 256; i++) {
+                        AXUIElementRef c = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)kids, i);
+                        if (aar_owner(c, pid)) {
+                            queue[tail++] = (AXUIElementRef)CFRetain(c);
+                        }
+                    }
+                }
+                if (kids) CFRelease(kids);
+            }
+            while (head < tail) {
+                CFRelease(queue[head++]);
+            }
+            return pressed;
+        } @catch (NSException *ex) {
+            (void)ex;
+            return false;
+        } @finally {
+            if (web_area) CFRelease(web_area);
+            if (app_el) CFRelease(app_el);
+        }
+    }
 }

@@ -91,15 +91,37 @@ impl BoundedSamples {
     }
 }
 
+/// Pure qualification predicate for CLI speech delivery: fails explicitly on
+/// missing start callback, missing completion, timeout, speech errors, or
+/// non-idle retirement rather than treating post-cancel idle as success.
+pub fn speech_delivery_qualified(
+    logical_utterances: u64,
+    started: u64,
+    finished: u64,
+    cancelled: u64,
+    errors: u64,
+    timeouts: u64,
+    idle_on_exit: bool,
+) -> bool {
+    if errors > 0 || timeouts > 0 || !idle_on_exit {
+        return false;
+    }
+    if logical_utterances == 0 {
+        return true;
+    }
+    started > 0 && finished > 0 && finished.saturating_add(cancelled) >= started
+}
+
 #[cfg(target_os = "macos")]
 mod native_session {
     use super::*;
     use crate::commands::{passive_edit, Command};
     use crate::reader_native::{
-        app_launch_epoch_ms, frontmost_pid, live_focus_identity, pump_runloop_ms, scoped_read,
-        AppSnapshot, AxNotification, NativeSpeechDriver, ReaderError, ScopedAxObserver,
-        ScopedEventTap, TapAuthority, TapSignal, TapSignalKind,
+        app_launch_epoch_ms, is_pid_frontmost, live_focus_identity, pump_runloop_ms, scoped_read,
+        scoped_web_tree, AppSnapshot, AxNotification, NativeSpeechDriver, ReaderError,
+        ScopedAxObserver, ScopedEventTap, TapAuthority, TapSignal, TapSignalKind,
     };
+    use crate::web_tree::{build_web_aom, count_aom_nodes};
     use okur_core::event::{AccessibilityEvent, FocusEvent};
     use okur_core::speech::SpeechOutput;
     use okur_core::{AomNode, Role, ScreenReaderEngine, VirtualBuffer, VirtualCursor};
@@ -143,6 +165,7 @@ mod native_session {
         pub speech_started_callbacks: u64,
         pub speech_finished_callbacks: u64,
         pub speech_cancelled_callbacks: u64,
+        pub speech_step_timeouts: u64,
         pub stale_speech_callbacks_ignored: u64,
     }
 
@@ -218,7 +241,7 @@ mod native_session {
         );
         engine.app_mode = okur_core::engine::AppMode::NativeControl;
 
-        let wait_speech_step = |drv_lock: &Mutex<Option<NativeSpeechDriver>>| {
+        let wait_speech_step = |drv_lock: &Mutex<Option<NativeSpeechDriver>>| -> bool {
             let step_deadline = Instant::now() + Duration::from_secs(8);
             while Instant::now() < step_deadline {
                 pump_runloop_ms(20);
@@ -233,15 +256,16 @@ mod native_session {
                     })
                     .unwrap_or(false);
                 if !active {
-                    break;
+                    return true;
                 }
             }
+            false
         };
 
         let focus = snap.to_focus_event(1);
         engine.handle_accessibility_event(&AccessibilityEvent::Focus(focus));
-        if speak {
-            wait_speech_step(&driver);
+        if speak && !wait_speech_step(&driver) {
+            receipt.speech_step_timeouts = receipt.speech_step_timeouts.saturating_add(1);
         }
 
         let commands: &[Command] = if snap.text.is_some() {
@@ -259,8 +283,8 @@ mod native_session {
                 key.time_ms = 1000 * (idx as u64 + 1);
                 engine.handle_key_event(&key);
                 receipt.synthetic_probes = receipt.synthetic_probes.saturating_add(1);
-                if speak {
-                    wait_speech_step(&driver);
+                if speak && !wait_speech_step(&driver) {
+                    receipt.speech_step_timeouts = receipt.speech_step_timeouts.saturating_add(1);
                 }
             }
         }
@@ -284,7 +308,19 @@ mod native_session {
         } else {
             receipt.speech_idle_on_exit = true;
         }
-        if receipt.speech_errors > 0 || !receipt.speech_idle_on_exit {
+        if speak
+            && !speech_delivery_qualified(
+                receipt.logical_utterances,
+                receipt.speech_started_callbacks,
+                receipt.speech_finished_callbacks,
+                receipt.speech_cancelled_callbacks,
+                receipt.speech_errors,
+                receipt.speech_step_timeouts,
+                receipt.speech_idle_on_exit,
+            )
+        {
+            receipt.status = "speech-delivery-failed";
+        } else if receipt.speech_errors > 0 || !receipt.speech_idle_on_exit {
             receipt.status = "retirement-failed";
         }
         Ok(receipt)
@@ -462,7 +498,7 @@ mod native_session {
                 break;
             }
             if config.require_foreground
-                && frontmost_pid() != Some(config.target_pid)
+                && !is_pid_frontmost(config.target_pid)
                 && authority.snapshot().admitted
             {
                 revoke_session_state(
@@ -618,10 +654,165 @@ mod native_session {
         }
         Ok(receipt)
     }
+
+    #[derive(Clone, Debug, Default)]
+    pub struct WebReadReceipt {
+        pub status: &'static str,
+        pub target_pid: i32,
+        pub doc_hash: u64,
+        pub web_nodes: usize,
+        pub protected_nodes_redacted: usize,
+        pub walk_ms: u64,
+        pub nav_steps: u64,
+        pub entered_forms_mode: bool,
+        pub exited_forms_mode: bool,
+        pub logical_utterances: u64,
+        pub speech_started_callbacks: u64,
+        pub speech_finished_callbacks: u64,
+        pub speech_step_timeouts: u64,
+        pub speech_errors: u64,
+        pub speech_idle_on_exit: bool,
+        pub speech_onset: LatencySummary,
+    }
+
+    /// Acquire a live Safari `AXWebArea` tree, construct the portable `VirtualBuffer`,
+    /// and exercise document-order line, heading (`H`), link (`U`), form (`F`),
+    /// and explicit browse <-> forms mode transitions without leaking protected content.
+    pub fn evaluate_web_once(
+        pid: i32,
+        require_foreground: bool,
+        speak: bool,
+        voice: Option<String>,
+    ) -> Result<WebReadReceipt, ReaderError> {
+        use okur_core::input::{Key, KeyEvent, Modifiers};
+        if speak && !require_foreground {
+            return Err(ReaderError::WrongTarget);
+        }
+        let launch_ms = app_launch_epoch_ms(pid).ok_or(ReaderError::WrongTarget)?;
+        let t0 = Instant::now();
+        let tree = scoped_web_tree(pid, launch_ms, require_foreground)?;
+        let walk_ms = t0.elapsed().as_millis() as u64;
+
+        let protected_nodes_redacted = tree.nodes.iter().filter(|n| n.is_protected).count();
+        let aom = build_web_aom(&tree.nodes, None);
+        let web_nodes = count_aom_nodes(&aom);
+
+        let driver = if speak {
+            let drv = NativeSpeechDriver::start(voice)?;
+            Arc::new(Mutex::new(Some(drv)))
+        } else {
+            Arc::new(Mutex::new(None))
+        };
+        let utterance_count = Arc::new(Mutex::new(0u64));
+        let bridge = EngineSpeechBridge {
+            driver: Arc::clone(&driver),
+            utterance_count: Arc::clone(&utterance_count),
+        };
+
+        let mut engine = ScreenReaderEngine::new(
+            VirtualCursor::new(VirtualBuffer::from_aom(&aom)),
+            Box::new(bridge),
+        );
+        engine.app_mode = okur_core::engine::AppMode::VirtualBuffer;
+
+        let wait_speech_step = |drv_lock: &Mutex<Option<NativeSpeechDriver>>| -> bool {
+            let step_deadline = Instant::now() + Duration::from_secs(8);
+            while Instant::now() < step_deadline {
+                pump_runloop_ms(20);
+                let active = drv_lock
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| {
+                        g.as_mut().map(|d| {
+                            let _ = d.pump();
+                            d.has_pending_or_active()
+                        })
+                    })
+                    .unwrap_or(false);
+                if !active {
+                    return true;
+                }
+            }
+            false
+        };
+
+        let mut receipt = WebReadReceipt {
+            status: "ok",
+            target_pid: pid,
+            doc_hash: tree.doc_hash,
+            web_nodes,
+            protected_nodes_redacted,
+            walk_ms,
+            ..WebReadReceipt::default()
+        };
+
+        let nav_keys = [
+            KeyEvent::new(Key::DownArrow, Modifiers::none(), true),
+            KeyEvent::new(Key::Alpha('H'), Modifiers::none(), true),
+            KeyEvent::new(Key::Alpha('U'), Modifiers::none(), true),
+            KeyEvent::new(Key::Alpha('F'), Modifiers::none(), true),
+            KeyEvent::new(Key::Enter, Modifiers::none(), true),
+            KeyEvent::new(Key::Escape, Modifiers::none(), true),
+        ];
+
+        for (idx, mut key) in nav_keys.into_iter().enumerate() {
+            key.time_ms = 1000 * (idx as u64 + 1);
+            engine.handle_key_event(&key);
+            receipt.nav_steps = receipt.nav_steps.saturating_add(1);
+            if idx == 4 && engine.forms_mode {
+                receipt.entered_forms_mode = true;
+            }
+            if idx == 5 && !engine.forms_mode {
+                receipt.exited_forms_mode = true;
+            }
+            if speak && !wait_speech_step(&driver) {
+                receipt.speech_step_timeouts = receipt.speech_step_timeouts.saturating_add(1);
+            }
+        }
+
+        if let Ok(n) = utterance_count.lock() {
+            receipt.logical_utterances = *n;
+        }
+        let mut cancelled = 0u64;
+        if let Ok(mut guard) = driver.lock() {
+            if let Some(drv) = guard.take() {
+                let m = drv.metrics();
+                receipt.speech_started_callbacks = m.started;
+                receipt.speech_finished_callbacks = m.finished;
+                cancelled = m.cancelled;
+                receipt.speech_errors = m.errors;
+                receipt.speech_onset = LatencySummary::from_samples(&m.onset_ms_samples);
+                receipt.speech_idle_on_exit = drv.shutdown();
+            } else {
+                receipt.speech_idle_on_exit = true;
+            }
+        } else {
+            receipt.speech_idle_on_exit = true;
+        }
+        if speak
+            && !speech_delivery_qualified(
+                receipt.logical_utterances,
+                receipt.speech_started_callbacks,
+                receipt.speech_finished_callbacks,
+                cancelled,
+                receipt.speech_errors,
+                receipt.speech_step_timeouts,
+                receipt.speech_idle_on_exit,
+            )
+        {
+            receipt.status = "speech-delivery-failed";
+        } else if receipt.speech_errors > 0 || !receipt.speech_idle_on_exit {
+            receipt.status = "retirement-failed";
+        }
+        Ok(receipt)
+    }
 }
 
 #[cfg(target_os = "macos")]
-pub use native_session::{evaluate_app_once, run_session, SessionConfig, SessionReceipt};
+pub use native_session::{
+    evaluate_app_once, evaluate_web_once, run_session, SessionConfig, SessionReceipt,
+    WebReadReceipt,
+};
 
 #[cfg(test)]
 mod tests {
@@ -724,5 +915,26 @@ mod tests {
         let spoken = speech.take();
         assert!(!spoken.contains("שלום"));
         assert!(!spoken.contains("Alpha"));
+    }
+
+    #[test]
+    fn cli_speech_qualification_fails_on_missing_start_completion_or_timeout() {
+        // Complete delivery passes.
+        assert!(speech_delivery_qualified(5, 5, 5, 0, 0, 0, true));
+        // Interrupted + completed delivery passes.
+        assert!(speech_delivery_qualified(5, 5, 3, 2, 0, 0, true));
+        // Zero utterances (silent read) passes if idle and error-free.
+        assert!(speech_delivery_qualified(0, 0, 0, 0, 0, 0, true));
+        // Missing start callbacks despite idle on exit MUST FAIL.
+        assert!(!speech_delivery_qualified(5, 0, 0, 0, 0, 0, true));
+        // Started but never finished (only cancelled on shutdown) MUST FAIL.
+        assert!(!speech_delivery_qualified(5, 2, 0, 2, 0, 0, true));
+        // Started > finished + cancelled MUST FAIL.
+        assert!(!speech_delivery_qualified(5, 5, 2, 1, 0, 0, true));
+        // Any step timeout MUST FAIL even if idle on exit.
+        assert!(!speech_delivery_qualified(5, 5, 5, 0, 0, 1, true));
+        // Any speech error or non-idle exit MUST FAIL.
+        assert!(!speech_delivery_qualified(5, 5, 5, 0, 1, 0, true));
+        assert!(!speech_delivery_qualified(5, 5, 5, 0, 0, 0, false));
     }
 }

@@ -176,10 +176,10 @@ fn run() -> i32 {
             match okur_macos::session::evaluate_app_once(pid, require_fg, speak, voice) {
                 Ok(r) => {
                     println!(
-                        "{{\"event\":\"app_read\",\"status\":\"{}\",\"pid\":{},\"ax_reads\":{},\"ax_p50_ms\":{},\"ax_max_ms\":{},\"synthetic_probes\":{},\"logical_utterances\":{},\"speech_started\":{},\"speech_finished\":{},\"speech_errors\":{},\"speech_idle\":{},\"onset_p50_ms\":{},\"audible_verified\":false}}",
+                        "{{\"event\":\"app_read\",\"status\":\"{}\",\"pid\":{},\"ax_reads\":{},\"ax_p50_ms\":{},\"ax_max_ms\":{},\"synthetic_probes\":{},\"logical_utterances\":{},\"speech_started\":{},\"speech_finished\":{},\"speech_timeouts\":{},\"speech_errors\":{},\"speech_idle\":{},\"onset_p50_ms\":{},\"audible_verified\":false}}",
                         r.status, r.target_pid, r.ax_reads, r.ax_latency.p50_ms, r.ax_latency.max_ms,
                         r.synthetic_probes, r.logical_utterances, r.speech_started_callbacks,
-                        r.speech_finished_callbacks, r.speech_errors, r.speech_idle_on_exit, r.speech_onset.p50_ms
+                        r.speech_finished_callbacks, r.speech_step_timeouts, r.speech_errors, r.speech_idle_on_exit, r.speech_onset.p50_ms
                     );
                     if r.status == "ok" {
                         0
@@ -189,6 +189,61 @@ fn run() -> i32 {
                 }
                 Err(error) => {
                     println!("{{\"event\":\"app_read\",\"status\":\"{error:?}\"}}");
+                    if error == okur_macos::reader_native::ReaderError::PermissionDenied {
+                        77
+                    } else {
+                        1
+                    }
+                }
+            }
+        }
+        Some("--web-read") => {
+            let Some(pid) = args
+                .next()
+                .and_then(|v| v.parse::<i32>().ok())
+                .filter(|pid| *pid > 0)
+            else {
+                return 2;
+            };
+            let mut speak = false;
+            let mut require_fg = true;
+            let mut voice: Option<String> = None;
+            while let Some(flag) = args.next() {
+                match flag.as_str() {
+                    "--speak" => speak = true,
+                    "--allow-background" => require_fg = false,
+                    "--voice" => {
+                        let Some(v) = args.next() else {
+                            return 2;
+                        };
+                        voice = Some(v);
+                    }
+                    _ => return 2,
+                }
+            }
+            if speak && !require_fg {
+                println!(
+                    "{{\"event\":\"web_read\",\"status\":\"refused\",\"reason\":\"background-disallowed-with-speech\"}}"
+                );
+                return 2;
+            }
+            match okur_macos::session::evaluate_web_once(pid, require_fg, speak, voice) {
+                Ok(r) => {
+                    println!(
+                        "{{\"event\":\"web_read\",\"status\":\"{}\",\"pid\":{},\"doc_hash\":{},\"web_nodes\":{},\"protected_redacted\":{},\"walk_ms\":{},\"nav_steps\":{},\"entered_forms_mode\":{},\"exited_forms_mode\":{},\"logical_utterances\":{},\"speech_started\":{},\"speech_finished\":{},\"speech_timeouts\":{},\"speech_errors\":{},\"speech_idle\":{},\"onset_p50_ms\":{},\"audible_verified\":false}}",
+                        r.status, r.target_pid, r.doc_hash, r.web_nodes, r.protected_nodes_redacted,
+                        r.walk_ms, r.nav_steps, r.entered_forms_mode, r.exited_forms_mode,
+                        r.logical_utterances, r.speech_started_callbacks, r.speech_finished_callbacks,
+                        r.speech_step_timeouts, r.speech_errors, r.speech_idle_on_exit, r.speech_onset.p50_ms
+                    );
+                    if r.status == "ok" {
+                        0
+                    } else {
+                        1
+                    }
+                }
+                Err(error) => {
+                    println!("{{\"event\":\"web_read\",\"status\":\"{error:?}\"}}");
                     if error == okur_macos::reader_native::ReaderError::PermissionDenied {
                         77
                     } else {

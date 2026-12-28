@@ -8,6 +8,7 @@ pub mod speech_probe;
 pub mod speech_queue;
 pub mod tap_policy;
 pub mod text;
+pub mod web_tree;
 pub mod window;
 
 #[cfg(target_os = "macos")]

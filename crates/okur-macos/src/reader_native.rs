@@ -185,6 +185,7 @@ type TapKeyCallback = extern "C" fn(u16, u64, bool, bool, *mut c_void) -> bool;
 
 extern "C" {
     fn aa_macos_app_launch_epoch_ms(pid: i32) -> u64;
+    fn aa_macos_is_pid_frontmost(expected_pid: i32) -> bool;
     fn aa_macos_frontmost_pid() -> i32;
     fn aa_macos_live_focus_identity(
         expected_pid: i32,
@@ -233,6 +234,161 @@ extern "C" {
     fn aa_macos_tap_is_alive(handle: *mut c_void) -> bool;
     fn aa_macos_tap_disable(handle: *mut c_void);
     fn aa_macos_tap_stop(handle: *mut c_void) -> bool;
+    fn aa_macos_scoped_web_tree(
+        pid: i32,
+        expected_launch_ms: u64,
+        require_foreground: bool,
+        out_nodes: *mut RawCWebNode,
+        max_nodes: usize,
+        out_count: *mut usize,
+        out_doc_hash: *mut u64,
+    ) -> i32;
+    fn aa_macos_scoped_press(pid: i32, expected_launch_ms: u64, target_element_hash: u64) -> bool;
+}
+
+const MAX_WEB_NODES: usize = 512;
+
+#[repr(C)]
+struct RawCWebNode {
+    parent_idx: i32,
+    element_hash: u64,
+    heading_level: u8,
+    is_protected: bool,
+    focused: bool,
+    enabled: bool,
+    checked: i8,
+    selected: i8,
+    role: [u16; 128],
+    role_len: usize,
+    subrole: [u16; 128],
+    subrole_len: usize,
+    name: [u16; 512],
+    name_len: usize,
+    value: [u16; 512],
+    value_len: usize,
+}
+
+impl Default for RawCWebNode {
+    fn default() -> Self {
+        Self {
+            parent_idx: -1,
+            element_hash: 0,
+            heading_level: 0,
+            is_protected: false,
+            focused: false,
+            enabled: true,
+            checked: -1,
+            selected: -1,
+            role: [0; 128],
+            role_len: 0,
+            subrole: [0; 128],
+            subrole_len: 0,
+            name: [0; 512],
+            name_len: 0,
+            value: [0; 512],
+            value_len: 0,
+        }
+    }
+}
+
+/// Verified, content-redacted snapshot of a target application's `AXWebArea`.
+#[derive(Clone, Debug)]
+pub struct WebTreeSnapshot {
+    pub pid: i32,
+    pub launch_epoch_ms: u64,
+    pub doc_hash: u64,
+    pub nodes: Vec<crate::web_tree::RawWebNode>,
+}
+
+/// Acquire a bounded, password-redacted `AXWebArea` tree from `pid`.
+pub fn scoped_web_tree(
+    pid: i32,
+    expected_launch_ms: u64,
+    require_foreground: bool,
+) -> Result<WebTreeSnapshot, ReaderError> {
+    if pid <= 0 {
+        return Err(ReaderError::WrongTarget);
+    }
+    let mut raw: Vec<RawCWebNode> = (0..MAX_WEB_NODES).map(|_| RawCWebNode::default()).collect();
+    let mut count: usize = 0;
+    let mut doc_hash: u64 = 0;
+    // SAFETY: `raw` is heap-allocated with length MAX_WEB_NODES; out pointers are valid.
+    let status = unsafe {
+        aa_macos_scoped_web_tree(
+            pid,
+            expected_launch_ms,
+            require_foreground,
+            raw.as_mut_ptr(),
+            raw.len(),
+            &mut count,
+            &mut doc_hash,
+        )
+    };
+    match status {
+        0 => {}
+        1 => return Err(ReaderError::PermissionDenied),
+        2 => return Err(ReaderError::Protected),
+        3 => return Err(ReaderError::WrongTarget),
+        4 => return Err(ReaderError::Stale),
+        5 => return Err(ReaderError::Oversize),
+        6 => return Err(ReaderError::Malformed),
+        8 => return Err(ReaderError::InvalidVoice),
+        _ => return Err(ReaderError::Unavailable),
+    }
+    let actual_count = count.min(raw.len());
+    let mut nodes = Vec::with_capacity(actual_count);
+    for item in raw.iter().take(actual_count) {
+        let parent_idx = usize::try_from(item.parent_idx).ok();
+        let role = decode_utf16_opt(&item.role, item.role_len).unwrap_or_default();
+        let subrole = decode_utf16_opt(&item.subrole, item.subrole_len);
+        let name = if item.is_protected {
+            None
+        } else {
+            decode_utf16_opt(&item.name, item.name_len)
+        };
+        let value = if item.is_protected {
+            None
+        } else {
+            decode_utf16_opt(&item.value, item.value_len)
+        };
+        nodes.push(crate::web_tree::RawWebNode {
+            parent_idx,
+            element_hash: item.element_hash,
+            role,
+            subrole,
+            heading_level: item.heading_level,
+            is_protected: item.is_protected,
+            focused: item.focused,
+            enabled: item.enabled,
+            checked: match item.checked {
+                0 => Some(false),
+                1 => Some(true),
+                _ => None,
+            },
+            selected: match item.selected {
+                0 => Some(false),
+                1 => Some(true),
+                _ => None,
+            },
+            name,
+            value,
+        });
+    }
+    Ok(WebTreeSnapshot {
+        pid,
+        launch_epoch_ms: expected_launch_ms,
+        doc_hash,
+        nodes,
+    })
+}
+
+/// Perform a scoped, target-verified `AXPress` on a non-protected web element.
+pub fn scoped_press(pid: i32, expected_launch_ms: u64, element_hash: u64) -> bool {
+    if pid <= 0 || expected_launch_ms == 0 || element_hash == 0 {
+        return false;
+    }
+    // SAFETY: synchronous FFI call bounded to 500 ms with live foreground/incarnation revalidation.
+    unsafe { aa_macos_scoped_press(pid, expected_launch_ms, element_hash) }
 }
 
 fn decode_utf16_opt(buf: &[u16], len: usize) -> Option<String> {
@@ -251,6 +407,14 @@ pub fn app_launch_epoch_ms(pid: i32) -> Option<u64> {
     // SAFETY: pure read-only NSRunningApplication/sysctl lookup.
     let ts = unsafe { aa_macos_app_launch_epoch_ms(pid) };
     (ts != 0).then_some(ts)
+}
+
+pub fn is_pid_frontmost(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: live bounded AX frontmost check (never uses cached NSWorkspace).
+    unsafe { aa_macos_is_pid_frontmost(pid) }
 }
 
 pub fn frontmost_pid() -> Option<i32> {
@@ -1158,5 +1322,40 @@ mod tests {
         let start = std::time::Instant::now();
         pump_runloop_ms(5);
         assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn tap_authority_rejects_rapid_app_switch_pid_reincarnation_and_aba_focus_change() {
+        let auth = TapAuthority::new();
+        // Initial admission on PID 100, launch 5000, element 111.
+        let g1 = auth.admit(100, 5000, 111);
+        assert!(auth.verify_exact(g1, 100, 5000, 111));
+
+        // PID reincarnation: same PID 100, new launch epoch 6000 MUST NOT match g1.
+        assert_eq!(auth.verify_live(100, 6000, 111), None);
+        assert!(!auth.verify_exact(g1, 100, 6000, 111));
+
+        // Rapid app switch: PID 200 becomes frontmost -> revoke -> switch back to PID 100.
+        let g_rev = auth.revoke();
+        assert!(g_rev > g1);
+        assert_eq!(auth.verify_live(100, 5000, 111), None);
+        let g2 = auth.admit(100, 5000, 111);
+        assert!(g2 > g_rev);
+        // Old queued command from g1 MUST still be rejected even after returning to element 111.
+        assert!(!auth.verify_exact(g1, 100, 5000, 111));
+        assert!(auth.verify_exact(g2, 100, 5000, 111));
+
+        // Focus A -> B -> A between admission and execution: g2 is invalidated.
+        let g3 = auth.admit(100, 5000, 222);
+        let g4 = auth.admit(100, 5000, 111);
+        assert!(g4 > g3 && g3 > g2);
+        assert!(!auth.verify_exact(g2, 100, 5000, 111));
+        assert!(auth.verify_exact(g4, 100, 5000, 111));
+
+        // Permission revocation / AX timeout (invalid/zero identity) revokes and fails open.
+        let g5 = auth.admit(0, 0, 0);
+        assert!(g5 > g4);
+        assert!(!auth.snapshot().admitted);
+        assert!(!auth.verify_exact(g4, 100, 5000, 111));
     }
 }

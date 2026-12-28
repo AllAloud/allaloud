@@ -48,6 +48,34 @@
 - **Full browser virtual-buffer / Finder / Explorer rich navigation**: Scoped focus/title/edit probes pass on Safari/Finder and Edge/Explorer, but full UIA/AX web virtual-buffer heading/link/form browse mode is not yet implemented in the scoped supervised host.
 - **Owner manual VoiceOver/keyboard walkthrough of `AllAloud Settings Preview.app` and Windows Settings Center**: Automated persistence/corrupt-file recovery and packaging tests pass; interactive owner UI walkthrough remains to be run.
 
+## Increment 2 — Safety Hardening & Real Web/File Navigation Slice (2026-12-28)
+
+### 1. Native Safety Boundary Hardening
+- **macOS authority-bearing focus check (`crates/okur-macos/src/reader_native.m`)**: Removed the cached `NSWorkspace.sharedWorkspace.frontmostApplication` fallback from `aa_macos_frontmost_pid()` and introduced `aa_macos_is_pid_frontmost(pid)` using live system-wide `kAXFocusedApplicationAttribute` / per-app live `kAXFrontmostAttribute` (50 ms bounded AX timeout). Any timeout, permission denial, or AX failure revokes authority, suppresses stale speech, and lets ordinary keys pass through.
+- **Explicit CLI speech qualification failure (`crates/okur-macos/src/session.rs`, `bin/macos-lab.rs`)**: Added `speech_delivery_qualified(...)` and `speech_step_timeouts` so `--app-read --speak` and `--web-read --speak` fail explicitly (`status="speech-delivery-failed"`, `rc=1`) on missing start callback, missing completion, timeout, speech error, or non-idle exit rather than treating post-cancel idle as success.
+- **Adversarial regressions (`okur-macos` 38/38 pass)**: Added `cli_speech_qualification_fails_on_missing_start_completion_or_timeout` and `tap_authority_rejects_rapid_app_switch_pid_reincarnation_and_aba_focus_change` covering PID reincarnation, rapid app switching, A→B→A focus change between admission and execution, and permission/AX revocation.
+
+### 2. Real Native Web & File Navigation Slices (Portable `okur-core` `VirtualBuffer`)
+- **macOS Safari (`crates/okur-macos/src/web_tree.rs`, `reader_native.m`, `session.rs`, `macos-lab --web-read`)**:
+  - Bounded, password-redacted `AXWebArea` tree walker (`aa_macos_scoped_web_tree`, max 512 nodes / depth 16 / 1.5 s deadline, pre/post-walk incarnation & live foreground revalidation, `doc_hash` invalidation witness) + scoped `aa_macos_scoped_press`.
+  - Live Safari synthetic HTML fixture (`h1`, `h2`, `p`, `ul/li`, `a`, `input[type=text]`, `input[type=password]`, `button`, EN/HE/RU/emoji): `rc=0`, `web_nodes=23`, `protected_redacted=1`, `walk_ms=102`, `nav_steps=6` (`Down`, `H`, `U`, `F`, `Enter`, `Escape`), `entered_forms_mode=true`, `exited_forms_mode=true`, `logical_utterances=8`, `speech_idle=true`.
+- **macOS Finder (`reader_native.m`)**: Enriched `aa_macos_scoped_read` for `AXOutline`/`AXList`/`AXTable`/`AXBrowser` to inspect owned, non-protected selected rows/children for filename and selection state (`rc=0`, `ax_p50_ms=136`).
+- **Windows 11 ARM64 Microsoft Edge (`crates/okur-windows/src/scoped_reader.rs`, `crates/okur/src/preview.rs`, `okur.exe supervised-web`)**:
+  - Added `observe_scoped_web_document` (using existing `uia_capture::capture_foreground_document_quick()` + `okur_windows_model::uia_snapshot::to_aom`, COM MTA init, recursive password redaction, pre/post-walk incarnation & foreground revalidation, zero growth in `uia_outside_xa11y = 249`).
+  - Rebuilt native ARM64 `okur.exe` (`SHA-256 28e4af29ca591416ac66e3fc4e30cbe4b68a12c197dcd47e21c917e43b942c81`).
+  - Live Edge synthetic HTML fixture: `EDGE_WEB_RC=0`, `web_nodes=25`, `protected_redacted=1`, `walk_ms=102`, `nav_steps=6` (`Down`, `H`, `U`, `F`, `Enter`, `Escape`), `entered_forms_mode=true`, `exited_forms_mode=true`, `logical_utterances=8`, `global_flag_touched=false`.
+- **Windows 11 ARM64 File Explorer (`crates/okur-windows/src/scoped_reader.rs`)**:
+  - Enriched non-edit scoped observations via `uia_capture::focus_chain` + `okur_windows_model::event_trace::focus_event_from_chain` (carrying item name, selection state, folder name, and password redaction).
+  - Live foreground File Explorer (`FG_PID=6260`): `EXPLORER_FG_RC=0`, `reads=11`, `logical_utterances=4`, `read_p50_ms=24`, `read_p95_ms=95`, `protected_refusals=0`, `global_flag_touched=false`.
+
+### 3. Native Settings Verification & Manual Walkthrough Steps
+- Automated checks: `okur-macos-ui` 9/9 pass + strict Clippy clean; `okur-runtime` settings persistence & corrupt-file recovery 13/13 pass; `tests/packaging/test_qualification.py` 5/5 pass; `AllAloud Settings Preview.app` built/signed/zipped cleanly.
+- Manual owner walkthrough command (isolated disposable profile, VoiceOver preserved):
+  ```bash
+  open "/private/tmp/allaloud-stage4-pkg/AllAloud Settings Preview.app"
+  ```
+  Verify: `Cmd-,` opens Settings, `Tab`/`Shift+Tab`/arrows announce all 9 registry-backed labels and values, `Apply` persists to the fresh isolated directory, `Cancel` discards unapplied edits, `Done` closes dialog, `Cmd-Q` exits cleanly.
+
 ## Honest Platform Dispositions
 
 - **macOS Apple Silicon**: **READY FOR OWNER-SUPERVISED CLOSED-BETA SESSIONS** (controlled TextEdit & synthetic fixture reading/typing/interruption/protected-field isolation verified with first-person audible confirmation; not yet general daily-use or public beta).

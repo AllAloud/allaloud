@@ -54,7 +54,122 @@ pub struct ScopedObservation {
     pub control_class: String,
     pub is_protected: bool,
     pub text: Option<TextContext>,
+    pub explorer_focus: Option<FocusEvent>,
     pub read_ms: u64,
+}
+
+/// Verified, password-redacted UIA web document snapshot scoped to a target process.
+#[derive(Clone, Debug)]
+pub struct ScopedWebSnapshot {
+    pub pid: u32,
+    pub hwnd_raw: isize,
+    pub root: okur_core::AomNode,
+    pub node_count: usize,
+    pub protected_redacted: usize,
+    pub walk_ms: u64,
+}
+
+fn sanitize_web_aom(node: &mut okur_core::AomNode) -> (usize, usize) {
+    let mut nodes = 1usize;
+    let mut redacted = 0usize;
+    let is_pw = node.attributes.get("password").is_some_and(|v| v == "true");
+    if is_pw {
+        node.name = None;
+        node.value = None;
+        node.children.clear();
+        return (nodes, 1);
+    }
+    for child in &mut node.children {
+        let (cn, cr) = sanitize_web_aom(child);
+        nodes = nodes.saturating_add(cn);
+        redacted = redacted.saturating_add(cr);
+    }
+    (nodes, redacted)
+}
+
+/// Acquire a bounded, password-redacted UIA document tree (e.g. Microsoft Edge)
+/// scoped strictly to `expected` process incarnation and live foreground window.
+pub fn observe_scoped_web_document(
+    expected: ProcessIncarnation,
+    require_foreground: bool,
+) -> Result<ScopedWebSnapshot, ScopedError> {
+    crate::com::init_mta();
+    let t0 = Instant::now();
+    if process_incarnation(expected.pid) != Some(expected) {
+        return Err(ScopedError::StaleIncarnation);
+    }
+    // SAFETY: read-only foreground window query.
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_invalid() {
+        return Err(ScopedError::WrongTarget);
+    }
+    let mut fg_pid = 0u32;
+    // SAFETY: read-only window owner query.
+    unsafe { GetWindowThreadProcessId(fg, Some(&mut fg_pid)) };
+    if require_foreground && fg_pid != expected.pid {
+        return Err(ScopedError::WrongTarget);
+    }
+
+    let snap = crate::uia_capture::capture_foreground_document_quick()
+        .map_err(|_| ScopedError::Unavailable)?;
+
+    // Post-walk authority revalidation: reject stale results if target changed.
+    if process_incarnation(expected.pid) != Some(expected) {
+        return Err(ScopedError::StaleIncarnation);
+    }
+    // SAFETY: read-only foreground check.
+    let fg_after = unsafe { GetForegroundWindow() };
+    if require_foreground && fg_after != fg {
+        return Err(ScopedError::WrongTarget);
+    }
+
+    let mut root = okur_windows_model::uia_snapshot::to_aom(&snap.root);
+    let (node_count, protected_redacted) = sanitize_web_aom(&mut root);
+    Ok(ScopedWebSnapshot {
+        pid: expected.pid,
+        hwnd_raw: fg.0 as isize,
+        root,
+        node_count,
+        protected_redacted,
+        walk_ms: t0.elapsed().as_millis() as u64,
+    })
+}
+
+/// Acquire rich UIA focus metadata for non-edit targets (such as File Explorer
+/// items, selection state, and folder names) scoped strictly to `expected`.
+fn observe_scoped_uia_focus(
+    expected: ProcessIncarnation,
+    fg: HWND,
+    window_class: &str,
+    window_title: &str,
+    require_foreground: bool,
+) -> Option<FocusEvent> {
+    crate::com::init_mta();
+    let uia = crate::uia_capture::automation().ok()?;
+    let chain = crate::uia_capture::focus_chain(&uia);
+    if chain.is_empty() {
+        return None;
+    }
+    if process_incarnation(expected.pid) != Some(expected) {
+        return None;
+    }
+    // SAFETY: read-only foreground check.
+    if require_foreground && unsafe { GetForegroundWindow() } != fg {
+        return None;
+    }
+    let mut ev = okur_windows_model::event_trace::focus_event_from_chain(
+        &chain,
+        Some(window_class),
+        (!window_title.is_empty()).then_some(window_title),
+    )?;
+    if ev.password || ev.content_denied {
+        ev.password = true;
+        ev.content_denied = true;
+        ev.name = None;
+        ev.value = None;
+        ev.text = None;
+    }
+    Some(ev)
 }
 
 /// Query exact kernel process creation time for `pid`.
@@ -386,6 +501,13 @@ pub fn observe_scoped(
         return Err(ScopedError::Protected);
     }
 
+    let explorer_focus = if !is_admitted_native_edit_class(&control_class) {
+        let fg_class = read_class_name(fg).unwrap_or_else(|| control_class.clone());
+        observe_scoped_uia_focus(expected, fg, &fg_class, &window_title, require_foreground)
+    } else {
+        None
+    };
+
     let _ = target_gate::admit_target(
         expected.pid,
         expected.creation_time_100ns,
@@ -400,12 +522,28 @@ pub fn observe_scoped(
         control_class,
         is_protected: false,
         text,
+        explorer_focus,
         read_ms: t0.elapsed().as_millis() as u64,
     })
 }
 
 impl ScopedObservation {
     pub fn to_focus_event(&self) -> FocusEvent {
+        if let Some(ref rich) = self.explorer_focus {
+            let mut ev = rich.clone();
+            ev.platform.window_id = Some(format!(
+                "win:{}:{}:{}",
+                self.pid, self.hwnd_raw, self.focus_hwnd_raw
+            ));
+            if self.is_protected {
+                ev.password = true;
+                ev.content_denied = true;
+                ev.name = None;
+                ev.value = None;
+                ev.text = None;
+            }
+            return ev;
+        }
         let role = if is_admitted_native_edit_class(&self.control_class) {
             Role::Edit
         } else {

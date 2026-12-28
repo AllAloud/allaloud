@@ -501,6 +501,154 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
     }
 }
 
+/// Scoped UIA web-document navigation verification (e.g. Microsoft Edge):
+/// acquires a verified, password-redacted UIA document tree, loads the portable
+/// `VirtualBuffer`, exercises document-order reading, headings (`H`), links (`U`),
+/// form controls (`F`), and explicit browse <-> forms mode transitions, with
+/// optional local verified SAPI 5 speech and zero global hooks or SPI mutation.
+pub(crate) fn web_session(args: SessionArgs<'_>) -> i32 {
+    use okur_core::input::{Key, KeyEvent, Modifiers};
+    use okur_core::{ScreenReaderEngine, VirtualBuffer, VirtualCursor};
+    use okur_windows::scoped_reader::{observe_scoped_web_document, process_incarnation};
+    use std::sync::{Arc, Mutex};
+
+    if !args.awaited || args.target_pid == 0 {
+        return refuse("explicit-opt-in");
+    }
+    let (Some(frame), Some(stop_name)) = (
+        preview_policy::session_frame_for(args.lease_id),
+        preview_policy::stop_name(args.lease_id),
+    ) else {
+        return refuse("lease-id");
+    };
+    if !await_supervisor(frame) {
+        return refuse("supervisor-frame");
+    }
+    let Some(incarnation) = process_incarnation(args.target_pid) else {
+        return refuse("target-unavailable");
+    };
+    let (lease, _stop_rx) = match acquire(&stop_name) {
+        Ok(admitted) => admitted,
+        Err(reason) => return refuse(reason),
+    };
+
+    let gate = okur_runtime::SessionGate::new(u64::from(std::process::id()));
+    let sapi_shared = if args.speak {
+        match okur_windows::VerifiedSapi5::start(Arc::clone(&gate), args.voice) {
+            Ok(sapi) => Arc::new(Mutex::new(Some(sapi))),
+            Err(_) => {
+                gate.retire();
+                drop(lease);
+                return refuse("speech-startup");
+            }
+        }
+    } else {
+        Arc::new(Mutex::new(None))
+    };
+
+    let doc = match observe_scoped_web_document(incarnation, args.require_foreground) {
+        Ok(d) => d,
+        Err(_) => {
+            gate.retire();
+            if let Ok(mut g) = sapi_shared.lock() {
+                if let Some(s) = g.take() {
+                    let _ = s.shutdown(Duration::from_secs(2));
+                }
+            }
+            drop(lease);
+            return refuse("web-document-unavailable");
+        }
+    };
+
+    let logical_count = Arc::new(Mutex::new(0u64));
+    let bridge = SupervisedSpeechBridge {
+        sapi: Arc::clone(&sapi_shared),
+        logical_count: Arc::clone(&logical_count),
+    };
+    let mut engine = ScreenReaderEngine::new(
+        VirtualCursor::new(VirtualBuffer::from_aom(&doc.root)),
+        Box::new(bridge),
+    );
+    engine.app_mode = okur_core::engine::AppMode::VirtualBuffer;
+
+    let nav_keys = [
+        KeyEvent::new(Key::DownArrow, Modifiers::none(), true),
+        KeyEvent::new(Key::Alpha('H'), Modifiers::none(), true),
+        KeyEvent::new(Key::Alpha('U'), Modifiers::none(), true),
+        KeyEvent::new(Key::Alpha('F'), Modifiers::none(), true),
+        KeyEvent::new(Key::Enter, Modifiers::none(), true),
+        KeyEvent::new(Key::Escape, Modifiers::none(), true),
+    ];
+
+    let mut nav_steps = 0u64;
+    let mut entered_forms_mode = false;
+    let mut exited_forms_mode = false;
+    for (idx, mut key) in nav_keys.into_iter().enumerate() {
+        key.time_ms = 1000 * (idx as u64 + 1);
+        engine.handle_key_event(&key);
+        nav_steps = nav_steps.saturating_add(1);
+        if idx == 4 && engine.forms_mode {
+            entered_forms_mode = true;
+        }
+        if idx == 5 && !engine.forms_mode {
+            exited_forms_mode = true;
+        }
+        if args.speak {
+            std::thread::sleep(Duration::from_millis(600));
+            if let Ok(mut g) = sapi_shared.lock() {
+                if let Some(s) = g.as_mut() {
+                    let _ = s.pump();
+                }
+            }
+        }
+    }
+
+    gate.retire();
+    let sapi_receipt = sapi_shared
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take())
+        .map(|s| s.shutdown(Duration::from_secs(2)));
+    let (speech_spoken, speech_idle, speech_errors, submit_p50) = match sapi_receipt {
+        Some(r) => (
+            r.spoken_count,
+            r.idle_on_exit,
+            r.speech_errors,
+            r.submission_latency.p50_ms,
+        ),
+        None => (0, true, 0, 0),
+    };
+    let logical_utterances = logical_count.lock().map(|n| *n).unwrap_or(0);
+    drop(lease);
+
+    let clean = speech_idle && speech_errors == 0 && doc.node_count > 0;
+    let status = if clean { "ok" } else { "retirement-failed" };
+    if receipt(&format!(
+        r#"{{"event":"supervised-web","status":"{status}","target_pid":{},"web_nodes":{},"protected_redacted":{},"walk_ms":{},"nav_steps":{},"entered_forms_mode":{},"exited_forms_mode":{},"logical_utterances":{},"speech_spoken":{},"speech_errors":{},"speech_idle":{},"submit_p50_ms":{},"global_flag_touched":false,"audible_verified":false}}"#,
+        args.target_pid,
+        doc.node_count,
+        doc.protected_redacted,
+        doc.walk_ms,
+        nav_steps,
+        entered_forms_mode,
+        exited_forms_mode,
+        logical_utterances,
+        speech_spoken,
+        speech_errors,
+        speech_idle,
+        submit_p50
+    ))
+    .is_err()
+    {
+        return 1;
+    }
+    if clean {
+        0
+    } else {
+        1
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
