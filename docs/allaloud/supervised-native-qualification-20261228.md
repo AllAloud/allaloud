@@ -113,7 +113,7 @@
 - **Windows 11 ARM64 Microsoft Edge (`--allow-hook --speak` Zira, 15s bounded, `okur.exe` SHA-256 `b62284aba18c36a56c877ceb898664790ae82c1e565fcb8c12744fa27eedf8d3`)**:
   - Fixed browser detection in `supervised-session` to check `window_class`, `top_window_class`, and `element_class` (`Chrome_*`, `MozillaWindowClass`, `RootWebArea`), and announced fresh web page load.
   - Machine receipt: `EDGE_INT_RC=0`, `reads=196`, `web_refreshes=2`, `native_activations=1`, `interactive_commands=7` (`H`, `U`, `F`, `Enter` forms mode, `z` typing pass-through, `Esc` browse mode, `B`, `Enter` live UIA activation), `logical_utterances=10`, `speech_spoken=10`, `read_p50_ms=14ms`, `web_p50_ms=28ms`, `submit_p50_ms=20ms`, `hook_retired=true`, `speech_idle=true`, `global_flag_touched=false`.
-  - First-person listening (Alexey): awaiting confirmation of Edge Zira + Explorer David output.
+  - First-person listening (Alexey): confirmed hearing Zira (female voice) read multiple web elements in Edge (`"first woman that read many things"`), followed by David (male voice) reading `"allaloud alpha beta"` in File Explorer.
 - **Windows 11 ARM64 File Explorer (`--allow-hook --speak` David, 12s bounded)**:
   - Machine receipt: `EXPLORER_INT_RC=0`, `reads=85`, `logical_utterances=4`, `speech_spoken=4`, `read_p50_ms=19ms`, `submit_p50_ms=48ms`, `hook_retired=true`, `speech_idle=true`, `global_flag_touched=false`.
   - First-person listening (Alexey): confirmed hearing Windows Explorer speak live (`"now it reads, I hear the sound"`).
