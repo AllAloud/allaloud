@@ -19,3 +19,12 @@ This product includes color names from X.Org's rgb.txt
 (https://gitlab.freedesktop.org/xorg/app/rgb), Copyright 1985, 1989, 1998 The Open Group and
 Copyright (c) 1994, 2008, Oracle and/or its affiliates. They are in
 crates/okur-core/locales/en-US/colors.txt, whose header holds their permission notice.
+
+The optional multilingual-routing foundation (okur-language) uses Unicode
+16.0 data via unicode-segmentation 1.12.0 (MIT OR Apache-2.0), unicode-script
+0.5.7 (MIT OR Apache-2.0), and unicode-general-category 1.1.0 (Apache-2.0).
+The registry archive license and copyright texts are retained in
+docs/allaloud/licenses/okur-language/. These packages are not enabled by
+default in the native runtime; the lockfile preserves exact registry checksums.
+Unicode data files are governed by the Unicode Data Files and Software license:
+https://unicode.org/copyright.html; see the included Unicode license text.

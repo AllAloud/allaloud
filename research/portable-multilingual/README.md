@@ -1,5 +1,5 @@
-# AllAloud portable multilingual planner — independent research checkpoint
-December 28, 2026. Standalone non-publishing Rust prototype; no changes to the AllAloud repository, integration branch, native sessions, settings or permissions.
+# AllAloud portable multilingual planner — qualification history
+December 28, 2026. Historical standalone research checkpoints below. The current harness re-exports the single workspace implementation in crates/okur-language; see Workspace admission. No native playback or real user settings are activated.
 
 ## Reproduce
 - cargo +1.97.1 test --release --offline --locked -- --nocapture
@@ -80,3 +80,14 @@ tracked from an unbound mapping, and a wrong child cannot bind it. Preparation
 is refused after submission begins. The 29th test verifies the complete
 prepare → voice/readback → submit → native stream → started → mapped progress
 → cancel/retire sequence, including duplicate and incorrect child rejection.
+
+## Workspace admission
+The single implementation now lives in `crates/okur-language`; this research
+workspace re-exports that library rather than retaining a separate parser.
+The 29 tests continue to exercise the actual implementation, including the
+historical corpus. The optional `okur-runtime/multilingual-routing` feature
+adds a `SpeechFence` around the existing SessionGate, refusing stale focus,
+document, output, source, voice profile and manager generations. No existing
+native reader or SpeechThread is wired to the feature yet, and it is disabled
+in default native builds. Actual provider ownership, settings, audible speech,
+charge ledger and native revalidation remain mandatory before activation.

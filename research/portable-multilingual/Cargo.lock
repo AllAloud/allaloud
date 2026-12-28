@@ -6,6 +6,14 @@ version = 4
 name = "allaloud-language-planner-probe"
 version = "0.1.0"
 dependencies = [
+ "okur-language",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "okur-language"
+version = "0.1.0"
+dependencies = [
  "unicode-general-category",
  "unicode-script",
  "unicode-segmentation",

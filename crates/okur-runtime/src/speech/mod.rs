@@ -3,6 +3,9 @@
 
 pub mod thread;
 
+#[cfg(feature = "multilingual-routing")]
+pub mod multilingual;
+
 pub use thread::{MarkReport, SpeechIdle, SpeechThread};
 
 use crate::synthesizer::{NoSpeechEngine, SynthesizerFactory, TtsEngine, TtsError, VoiceInfo};

@@ -1304,6 +1304,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "okur-language"
+version = "0.1.0"
+dependencies = [
+ "unicode-general-category",
+ "unicode-script",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "okur-linux"
 version = "0.1.0"
 dependencies = [
@@ -1369,6 +1378,7 @@ name = "okur-runtime"
 version = "0.1.0"
 dependencies = [
  "okur-core",
+ "okur-language",
  "okur-ui-model",
  "serde",
  "serde_json",
@@ -2258,10 +2268,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "unicode-general-category"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b993bddc193ae5bd0d623b49ec06ac3e9312875fdae725a975c51db1cc1677f"
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-script"
+version = "0.5.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9fb421b350c9aff471779e262955939f565ec18b86c15364e6bdf0d662ca7c1f"
+
+[[package]]
+name = "unicode-segmentation"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6ccf251212114b54433ec949fd6a7841275f9ada20dddd2f29e9ceea4501493"
 
 [[package]]
 name = "unicode-width"

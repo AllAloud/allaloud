@@ -5,7 +5,12 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 
+[features]
+# Compile-time admission for native integration; no default playback change.
+multilingual-routing = ["dep:okur-language"]
+
 [dependencies]
+okur-language = { workspace = true, optional = true }
 okur-core = { workspace = true }
 okur-ui-model = { workspace = true }
 serde = { workspace = true }
