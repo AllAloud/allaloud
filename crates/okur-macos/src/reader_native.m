@@ -1672,6 +1672,14 @@ int aa_macos_scoped_web_tree(
             size_t count = 0;
             aar_walk_web_node(web_area, pid, -1, 0, deadline, out_nodes, max_nodes, &count);
 
+            // Mix walked node count and non-protected node hashes/lengths into doc_hash
+            // so DOM load completion (e.g. 1 -> 23 nodes) and DOM mutations always
+            // invalidate stale virtual buffers even when URL and title are unchanged.
+            doc_hash = (doc_hash ^ (uint64_t)count) * 1099511628211ULL;
+            for (size_t i = 0; i < count && i < 64; ++i) {
+                doc_hash = (doc_hash ^ out_nodes[i].element_hash ^ (uint64_t)out_nodes[i].name_len) * 1099511628211ULL;
+            }
+
             // Post-walk authority revalidation: reject stale results if target changed.
             if (!AXIsProcessTrusted()) {
                 *out_count = 0;

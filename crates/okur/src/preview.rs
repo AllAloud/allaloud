@@ -392,9 +392,16 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
                 let mut saw_browser_surface = false;
                 while let Some(admitted) = harness.rx.try_recv_current() {
                     if let AccessibilityEvent::Focus(ref f) = admitted.event {
-                        let cls = f.platform.element_class.as_deref().unwrap_or("");
-                        if cls.starts_with("Chrome_")
-                            || cls.eq_ignore_ascii_case("MozillaWindowClass")
+                        let is_browser = |c: Option<&str>| {
+                            c.is_some_and(|s| {
+                                s.starts_with("Chrome_")
+                                    || s.eq_ignore_ascii_case("MozillaWindowClass")
+                                    || s.eq_ignore_ascii_case("RootWebArea")
+                            })
+                        };
+                        if is_browser(f.platform.element_class.as_deref())
+                            || is_browser(f.platform.window_class.as_deref())
+                            || is_browser(f.platform.top_window_class.as_deref())
                         {
                             saw_browser_surface = true;
                         }
@@ -428,13 +435,22 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
                         incarnation,
                         args.require_foreground,
                     ) {
-                        if web_doc_hash != Some(doc.doc_hash) {
+                        if web_doc_hash != Some(doc.doc_hash) && doc.node_count > 1 {
                             web_latencies.push(doc.walk_ms);
                             engine.cursor = VirtualCursor::new(VirtualBuffer::from_aom(&doc.root));
                             engine.app_mode = okur_core::engine::AppMode::VirtualBuffer;
                             engine.forms_mode = false;
                             web_doc_hash = Some(doc.doc_hash);
                             web_buffer_refreshes = web_buffer_refreshes.saturating_add(1);
+                            let line_key = KeyEvent::new(
+                                Key::UpArrow,
+                                Modifiers {
+                                    insert: true,
+                                    ..Modifiers::none()
+                                },
+                                true,
+                            );
+                            engine.handle_key_event(&line_key);
                         }
                         target_gate::set_web_mode(
                             engine.app_mode == okur_core::engine::AppMode::VirtualBuffer

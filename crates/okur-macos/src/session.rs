@@ -449,7 +449,7 @@ mod native_session {
                         if let Ok(tree) =
                             scoped_web_tree(config.target_pid, launch_ms, config.require_foreground)
                         {
-                            if *doc_hash != Some(tree.doc_hash) {
+                            if *doc_hash != Some(tree.doc_hash) && tree.nodes.len() > 1 {
                                 web_lat.push(tw.elapsed().as_millis() as u64);
                                 let aom = build_web_aom(&tree.nodes, snap.window_title.as_deref());
                                 eng.cursor = VirtualCursor::new(VirtualBuffer::from_aom(&aom));
@@ -458,6 +458,16 @@ mod native_session {
                                 *doc_hash = Some(tree.doc_hash);
                                 rcpt.web_buffer_refreshes =
                                     rcpt.web_buffer_refreshes.saturating_add(1);
+                                // Announce loaded page title / first line on fresh document load.
+                                let title_key = okur_core::input::KeyEvent::new(
+                                    okur_core::input::Key::UpArrow,
+                                    okur_core::input::Modifiers {
+                                        insert: true,
+                                        ..okur_core::input::Modifiers::none()
+                                    },
+                                    true,
+                                );
+                                eng.handle_key_event(&title_key);
                             }
                             auth.set_web_mode(
                                 eng.app_mode == okur_core::engine::AppMode::VirtualBuffer

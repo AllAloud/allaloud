@@ -603,6 +603,12 @@ impl ScopedObservation {
                 "win:{}:{}:{}",
                 self.pid, self.hwnd_raw, self.focus_hwnd_raw
             ));
+            if ev.platform.top_window_class.is_none() {
+                ev.platform.top_window_class = Some(self.control_class.clone());
+            }
+            if ev.platform.window_class.is_none() {
+                ev.platform.window_class = Some(self.control_class.clone());
+            }
             if self.is_protected {
                 ev.password = true;
                 ev.content_denied = true;

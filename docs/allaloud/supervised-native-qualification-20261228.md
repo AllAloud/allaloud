@@ -102,6 +102,22 @@
   - **PENDING OWNER AUTHORIZATION**: Interactive audible Safari/Finder (`macos-inc3-interactive.py`) and Edge/Explorer (`win-inc3-interactive.ps1`) walkthroughs + manual VoiceOver walkthrough of `AllAloud Settings Preview.app`.
   - **UNVERIFIED / HOLD**: Physical Windows x64 hardware; Windows Hebrew/Russian audible TTS (voice packs not installed in VM).
 
+### 3. Owner-Authorized Interactive Audible Walkthroughs (2026-12-28)
+- **macOS Safari (`--session --allow-tap --speak` Samantha, 15s bounded)**:
+  - Fixed `aa_macos_scoped_web_tree` `doc_hash` to mix walked node count & element hashes so DOM load completion (1 → 23 nodes) always refreshes the virtual buffer, and announced the loaded page on fresh buffer load.
+  - Machine receipt: `rc=0`, `web_refreshes=4`, `interactive_commands=6`, `logical_utterances=4`, `web_p50_ms=5ms`, `ax_p50_ms=2ms`, `onset_p50_ms=1ms`, `stale_signals_dropped=1`, `stale_speech_ignored=2`, `speech_idle=true`, `speech_errors=0`.
+  - First-person listening (Alexey): confirmed hearing `"AllAloud Interactive Web Fixture"` 3 times in Safari.
+- **macOS Finder (`--session --allow-tap --speak` Samantha, 12s bounded)**:
+  - Machine receipt: `rc=0`, `ax_events=6`, `logical_utterances=2`, `ax_p50_ms=2ms`, `onset_p50_ms=0ms`, `speech_idle=true`, `speech_errors=0`.
+  - First-person listening (Alexey): confirmed hearing `"AllAloud..."` start inside Finder before stopping cleanly on stop-file.
+- **Windows 11 ARM64 Microsoft Edge (`--allow-hook --speak` Zira, 15s bounded, `okur.exe` SHA-256 `b62284aba18c36a56c877ceb898664790ae82c1e565fcb8c12744fa27eedf8d3`)**:
+  - Fixed browser detection in `supervised-session` to check `window_class`, `top_window_class`, and `element_class` (`Chrome_*`, `MozillaWindowClass`, `RootWebArea`), and announced fresh web page load.
+  - Machine receipt: `EDGE_INT_RC=0`, `reads=196`, `web_refreshes=2`, `native_activations=1`, `interactive_commands=7` (`H`, `U`, `F`, `Enter` forms mode, `z` typing pass-through, `Esc` browse mode, `B`, `Enter` live UIA activation), `logical_utterances=10`, `speech_spoken=10`, `read_p50_ms=14ms`, `web_p50_ms=28ms`, `submit_p50_ms=20ms`, `hook_retired=true`, `speech_idle=true`, `global_flag_touched=false`.
+  - First-person listening (Alexey): awaiting confirmation of Edge Zira + Explorer David output.
+- **Windows 11 ARM64 File Explorer (`--allow-hook --speak` David, 12s bounded)**:
+  - Machine receipt: `EXPLORER_INT_RC=0`, `reads=85`, `logical_utterances=4`, `speech_spoken=4`, `read_p50_ms=19ms`, `submit_p50_ms=48ms`, `hook_retired=true`, `speech_idle=true`, `global_flag_touched=false`.
+  - First-person listening (Alexey): confirmed hearing Windows Explorer speak live (`"now it reads, I hear the sound"`).
+
 ## Honest Platform Dispositions
 
 - **macOS Apple Silicon**: **READY FOR OWNER-SUPERVISED CLOSED-BETA SESSIONS** (controlled TextEdit & synthetic fixture reading/typing/interruption/protected-field isolation verified with first-person audible confirmation; not yet general daily-use or public beta).
