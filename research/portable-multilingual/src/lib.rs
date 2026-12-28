@@ -87,13 +87,15 @@ pub struct Route {
 }
 impl Profile<'_> {
     fn selectable(&self, lang: Language) -> bool {
-        lang.index().and_then(|i| self.voices[i]).is_some_and(|v| {
-            v.available
-                && v.offline
-                && !v.provider.is_empty()
-                && !v.opaque_id.is_empty()
-                && (-10..=10).contains(&v.rate)
-        })
+        lang.index()
+            .and_then(|i| self.voices.get(i).copied().flatten())
+            .is_some_and(|v| {
+                v.available
+                    && v.offline
+                    && !v.provider.is_empty()
+                    && !v.opaque_id.is_empty()
+                    && (-10..=10).contains(&v.rate)
+            })
     }
     fn resolve(&self, requested: Language) -> Route {
         if self.selectable(requested) {
@@ -399,12 +401,12 @@ pub fn plan<'a>(
         {
             return Err(Error::InvalidHint);
         }
-        points[n] = h.start_utf8;
-        points[n + 1] = h.end_utf8;
+        *points.get_mut(n).ok_or(Error::TooManyHints)? = h.start_utf8;
+        *points.get_mut(n + 1).ok_or(Error::TooManyHints)? = h.end_utf8;
         n += 2;
     }
     for (i, h) in hints.iter().enumerate() {
-        for k in &hints[i + 1..] {
+        for k in hints.iter().skip(i + 1) {
             if h.provenance == k.provenance
                 && h.lang != k.lang
                 && h.start_utf8 < k.end_utf8
@@ -418,12 +420,12 @@ pub fn plan<'a>(
         if l.start_utf8 >= l.end_utf8 || l.end_utf8 > text.len() {
             return Err(Error::InvalidLiteral);
         }
-        points[n] = l.start_utf8;
-        points[n + 1] = l.end_utf8;
+        *points.get_mut(n).ok_or(Error::TooManyHints)? = l.start_utf8;
+        *points.get_mut(n + 1).ok_or(Error::TooManyHints)? = l.end_utf8;
         n += 2;
     }
     if n > 0 {
-        let points = &mut points[..n];
+        let points = points.get_mut(..n).ok_or(Error::TooManyHints)?;
         points.sort_unstable();
         let mut i = 0;
         for b in text
@@ -431,10 +433,10 @@ pub fn plan<'a>(
             .map(|(b, _)| b)
             .chain(std::iter::once(text.len()))
         {
-            if i < points.len() && points[i] < b {
+            if points.get(i).is_some_and(|p| *p < b) {
                 return Err(Error::InvalidHint);
             }
-            while i < points.len() && points[i] == b {
+            while points.get(i) == Some(&b) {
                 i += 1;
             }
             if i == points.len() {
@@ -607,3 +609,5 @@ pub mod marks;
 pub mod document;
 
 pub mod owner;
+
+pub mod session;

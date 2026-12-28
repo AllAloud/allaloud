@@ -109,6 +109,7 @@ fn serial_drained_children_never_overlap() {
     assert_eq!(l.completed_prefix(), r.end);
     assert_eq!(l.retained_backing(), 0);
     let n = start(&mut l, b, "hello", 101);
+    l.observe(n, Signal::Started).unwrap();
     assert_eq!(l.observe(n, Signal::BackingReleased), Ok(None));
     assert_eq!(l.retained_backing(), 256);
     assert_eq!(l.observe(a, Signal::Started), Err(Error::StaleChild));

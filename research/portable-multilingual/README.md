@@ -46,3 +46,28 @@ Five new tests (23 total) pass: terminal/release order, prohibited overlap, wron
 - macOS supervised runtime: crates/okur-macos/src/session.rs owns the EngineSpeechBridge; reader_native.rs / reader_native.m own native speech driver and delegate generation. Feed exact local voice ID and rate per child with actual readback, serial callbacks, bounded independent retirement. Reuse currently qualified single voice path for Off.
 - The general crates/okur-runtime/src/speech/thread.rs already has a speech thread and Say All marks; integrate once beneath that original owner and preserve original Off semantic parity, never route ordinary flows through two independent schedulers.
 - The original owner, not this metadata coordinator, must charge real source/presentation/native backing and verify source/lease/profile generation immediately before invoking native APIs. The caller must establish terminal/release or owned process termination using actual native evidence. No implicit new dependencies or safety claims. Exact voice profiles, source semantic metadata acquisition, presentation transformations, native event/mark units, real listening, stop/interrupt timing and actual charge still require integration/admission and owner-authorized qualification.
+
+## Phase 5: combined bounded native-owner handoff
+`src/session.rs` combines the existing revision-bound document planner and
+serial lease into one caller-driven portable adapter. The original owner feeds
+bounded bytes only after draining the prior fragment, obtains a borrowed ready
+run, reserves it without supplying replacement text or routes, verifies exact
+local voice/readback and delivers native terminal/release observations. Source
+advances only after a started-and-finished child with released backing; a
+missing start is now an explicit fault rather than false success. Stale current
+generation is rejected before reservation, voice or dispatch. Off and protected/
+unknown content never enter the planner; cancellation revokes source access
+immediately while retaining charged in-flight backing until verified retirement.
+No scheduler, native calls or production configuration are added.
+
+The fixed planner heap reservation is 20 KiB plus bounded run storage; actual
+capacity is checked at construction. The caller must separately charge its
+retained native/presentation backing in the existing aggregate owner ledger.
+This adapter does not claim to operate that ledger or verify native events.
+All production-library indexing/slicing warnings have been resolved with
+checked access; `cargo clippy --lib --offline --locked -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice` passes.
+Five integration-contract tests, 28 tests overall, cover 94,208 bytes / 12,288
+synthetic serial children, exact all-coordinate reconstruction, credit release
+ordering, missing start, stale epochs, missing voice, protected/Off refusal and
+cancel/uncertain-submission behavior. Test calls synthesize events; no actual
+provider token, audio, device or cursor behavior is claimed.

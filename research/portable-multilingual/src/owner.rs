@@ -247,7 +247,7 @@ impl<'a> SerialLease<'a> {
         }
         let voice = lang
             .index()
-            .and_then(|i| self.profile.voices[i])
+            .and_then(|i| self.profile.voices.get(i).copied().flatten())
             .ok_or(Error::VoiceUnavailable)?;
         if charged_bytes < text.len()
             || charged_bytes > available_owner_credit
@@ -456,10 +456,13 @@ impl<'a> SerialLease<'a> {
         };
         self.active = None;
         self.retained_backing = 0;
-        if state == LeaseState::Open && terminal == Terminal::Finished {
+        if state == LeaseState::Open && terminal == Terminal::Finished && receipt.started_callback {
             self.next = receipt.source_end;
         } else {
-            self.state = if state == LeaseState::Faulted || terminal == Terminal::Failed {
+            self.state = if state == LeaseState::Faulted
+                || terminal == Terminal::Failed
+                || (terminal == Terminal::Finished && !receipt.started_callback)
+            {
                 LeaseState::Faulted
             } else {
                 LeaseState::Retired
@@ -532,5 +535,6 @@ pub fn local_voice(profile: Profile<'_>, lang: Language) -> Option<Voice<'_>> {
     if !profile.selectable(lang) {
         return None;
     }
-    lang.index().and_then(|i| profile.voices[i])
+    lang.index()
+        .and_then(|i| profile.voices.get(i).copied().flatten())
 }

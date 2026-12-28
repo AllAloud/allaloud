@@ -269,14 +269,25 @@ fn identity(
     requests: &[MarkRequest],
     candidates: &mut [Candidate],
 ) -> Result<(), MapError> {
-    let (begin, _) = b.append(&source[start..end])?;
+    let (begin, _) = b.append(source.get(start..end).ok_or(MapError::InvalidBoundary)?)?;
     // Sparse incremental mapping; only registered source marks are retained.
     let mut prev = start;
     let mut pos = begin;
     for (i, r) in requests.iter().enumerate() {
         if r.source_utf8 >= start && r.source_utf8 <= end {
-            pos = plus(pos, measure(&source[prev..r.source_utf8], b.format)?);
-            candidates[i].add(pos);
+            pos = plus(
+                pos,
+                measure(
+                    source
+                        .get(prev..r.source_utf8)
+                        .ok_or(MapError::InvalidBoundary)?,
+                    b.format,
+                )?,
+            );
+            candidates
+                .get_mut(i)
+                .ok_or(MapError::TooManyMarks)?
+                .add(pos);
             prev = r.source_utf8;
         }
     }
@@ -319,14 +330,14 @@ pub fn build(
         if b > source.len() || (matches!(e, Edit::Replace { .. }) && a == b) {
             return Err(MapError::InvalidBoundary);
         }
-        points[n] = a;
-        points[n + 1] = b;
+        *points.get_mut(n).ok_or(MapError::TooManyTransforms)? = a;
+        *points.get_mut(n + 1).ok_or(MapError::TooManyTransforms)? = b;
         n += 2;
         pos = b;
     }
     let mut last = 0;
     for (i, r) in requests.iter().enumerate() {
-        if r.id == 0 || requests[..i].iter().any(|x| x.id == r.id) {
+        if r.id == 0 || requests.iter().take(i).any(|x| x.id == r.id) {
             return Err(MapError::DuplicateMark);
         }
         if r.source_utf8 < last {
@@ -335,11 +346,11 @@ pub fn build(
         if r.source_utf8 > source.len() {
             return Err(MapError::InvalidBoundary);
         }
-        points[n] = r.source_utf8;
+        *points.get_mut(n).ok_or(MapError::TooManyMarks)? = r.source_utf8;
         n += 1;
         last = r.source_utf8;
     }
-    let points = &mut points[..n];
+    let points = points.get_mut(..n).ok_or(MapError::TooManyMarks)?;
     points.sort_unstable();
     let mut p = 0;
     for boundary in source
@@ -347,10 +358,10 @@ pub fn build(
         .map(|(b, _)| b)
         .chain(std::iter::once(source.len()))
     {
-        if p < points.len() && points[p] < boundary {
+        if points.get(p).is_some_and(|p| *p < boundary) {
             return Err(MapError::InvalidBoundary);
         }
-        while p < points.len() && points[p] == boundary {
+        while points.get(p) == Some(&boundary) {
             p += 1;
         }
     }
@@ -376,10 +387,16 @@ pub fn build(
                 return Err(MapError::InteriorOfReplacement);
             }
             if r.source_utf8 == start {
-                candidates[i].add(before);
+                candidates
+                    .get_mut(i)
+                    .ok_or(MapError::TooManyMarks)?
+                    .add(before);
             }
             if r.source_utf8 == end {
-                candidates[i].add(after);
+                candidates
+                    .get_mut(i)
+                    .ok_or(MapError::TooManyMarks)?
+                    .add(after);
             }
         }
         cursor = end;
@@ -395,8 +412,15 @@ pub fn build(
     let mut marks = Vec::with_capacity(requests.len());
     let mut original = Offset::default();
     for (i, r) in requests.iter().enumerate() {
-        original = original.advance(&source[original.utf8..r.source_utf8]);
-        let point = candidates[i].resolve(r.affinity)?;
+        original = original.advance(
+            source
+                .get(original.utf8..r.source_utf8)
+                .ok_or(MapError::InvalidBoundary)?,
+        );
+        let point = candidates
+            .get(i)
+            .ok_or(MapError::TooManyMarks)?
+            .resolve(r.affinity)?;
         marks.push(MappedMark {
             id: r.id,
             source: original,
@@ -408,7 +432,7 @@ pub fn build(
     // remain monotonic; disallow affinity reversal at the same source point.
     if marks
         .windows(2)
-        .any(|w| w[0].payload.utf8 > w[1].payload.utf8)
+        .any(|w| matches!(w, [a,b] if a.payload.utf8 > b.payload.utf8))
     {
         return Err(MapError::OutOfOrderMark);
     }

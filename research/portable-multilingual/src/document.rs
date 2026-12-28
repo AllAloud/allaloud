@@ -113,7 +113,7 @@ impl<'a> DocumentPlanner<'a> {
             if h.revision != revision || h.lang == Language::Unknown || h.start_utf8 >= h.end_utf8 {
                 return Err(DocumentError::InvalidHint);
             }
-            if hints[i + 1..].iter().any(|k| {
+            if hints.iter().skip(i + 1).any(|k| {
                 h.provenance == k.provenance
                     && h.lang != k.lang
                     && h.start_utf8 < k.end_utf8
@@ -191,18 +191,28 @@ impl<'a> DocumentPlanner<'a> {
         if self.head > 0 && self.buffer.len() + bytes.len() > MAX_UNIT_BYTES {
             let len = self.buffer.len() - self.head;
             self.buffer.copy_within(self.head.., 0);
-            self.buffer[len..].fill(0);
+            self.buffer
+                .get_mut(len..)
+                .ok_or(DocumentError::InvalidUtf8)?
+                .fill(0);
             self.buffer.truncate(len);
             self.validated -= self.head;
             self.head = 0;
         }
         let old = self.buffer.len();
         self.buffer.extend_from_slice(bytes);
-        match std::str::from_utf8(&self.buffer[self.validated..]) {
+        match std::str::from_utf8(
+            self.buffer
+                .get(self.validated..)
+                .ok_or(DocumentError::InvalidUtf8)?,
+        ) {
             Ok(_) => self.validated = self.buffer.len(),
             Err(e) if e.error_len().is_none() && !eof => self.validated += e.valid_up_to(),
             Err(_) => {
-                self.buffer[old..].fill(0);
+                self.buffer
+                    .get_mut(old..)
+                    .ok_or(DocumentError::InvalidUtf8)?
+                    .fill(0);
                 self.buffer.truncate(old);
                 return Err(DocumentError::InvalidUtf8);
             }
@@ -262,8 +272,12 @@ impl<'a> DocumentPlanner<'a> {
         if !self.eof && buffered < MAX_FRAGMENT_BYTES {
             return Ok(Status::NeedInput);
         }
-        let valid = std::str::from_utf8(&self.buffer[self.head..self.validated])
-            .map_err(|_| DocumentError::InvalidUtf8)?;
+        let valid = std::str::from_utf8(
+            self.buffer
+                .get(self.head..self.validated)
+                .ok_or(DocumentError::InvalidUtf8)?,
+        )
+        .map_err(|_| DocumentError::InvalidUtf8)?;
         if self.eof {
             self.finish_boundary(
                 self.offset
@@ -293,7 +307,11 @@ impl<'a> DocumentPlanner<'a> {
         // default routing of neutral text is explicit and recorded.
         if self.leading.is_none() {
             let mut found = None;
-            for (i, g) in valid[self.leading_scanned..safe].grapheme_indices(true) {
+            for (i, g) in valid
+                .get(self.leading_scanned..safe)
+                .ok_or(DocumentError::InvalidUtf8)?
+                .grapheme_indices(true)
+            {
                 let i = i + self.leading_scanned;
                 let a = self
                     .offset
@@ -332,7 +350,11 @@ impl<'a> DocumentPlanner<'a> {
         let mut pos = self.offset;
         let mut pending: Option<Span> = None;
         let mut previous = self.previous;
-        for (i, g) in valid[..safe].grapheme_indices(true) {
+        for (i, g) in valid
+            .get(..safe)
+            .ok_or(DocumentError::InvalidUtf8)?
+            .grapheme_indices(true)
+        {
             if g.len() > MAX_FRAGMENT_BYTES {
                 if consumed == 0 {
                     return Err(DocumentError::OversizedGrapheme { offset: pos });
@@ -428,7 +450,10 @@ impl<'a> DocumentPlanner<'a> {
             return Ok(Status::NeedInput);
         }
         // The emitted copy is explicitly bounded and owned only by the caller.
-        self.buffer[self.head..self.head + consumed].fill(0);
+        self.buffer
+            .get_mut(self.head..self.head + consumed)
+            .ok_or(DocumentError::InvalidUtf8)?
+            .fill(0);
         self.head += consumed;
         self.offset = pos;
         self.previous = previous;
