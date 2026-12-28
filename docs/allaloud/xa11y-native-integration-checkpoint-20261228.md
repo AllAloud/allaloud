@@ -74,6 +74,18 @@ Following independent review of `438de16e44216be47ca5c88a893dde47e45c6581` (CI r
 - **Native macOS Settings UI (`crates/okur-macos-ui`, cherry-picked `9e0076fa`)**:
   - Compiled natively on Apple Silicon (`target/debug/okur-macos-ui`, `Mach-O 64-bit executable arm64`, SHA-256 `7a9546cb0169774b1b545cf1ae4d1f7572988f3268c1bcf6e54c9a7756204a2e`), 9/9 tests pass, strict Clippy pass, host-mode stdin EOF and unsupported frame handling verified cleanly, `panic!` removed from test to satisfy `.agents/scripts/check-sources.ps1`, and added build/test/Clippy to `.github/workflows/xa11y-foundation.yml`.
 
+## Final safety remediation and packaging convergence (post-cc9209b4)
+
+- **Windows CI fix (`crates/okur-macos-ui/src/preview.rs`)**: Eliminated Windows `unused_mut` on `DirBuilder` via platform-conditional block without suppressing Clippy; verified strict Clippy on both Windows ARM64 (`okur-macos-ui` 8/8 tests) and macOS Apple Silicon (9/9 tests).
+- **Windows coherent focused-control authority (`hook/target_gate.rs`, `hook/windows.rs`, `scoped_reader.rs`, `preview.rs`)**: Replaced split atomics with a coherent `Mutex<VerifiedTarget>` snapshot (`authority`, `pid`, `creation_time_100ns`, `fg_hwnd`, `focus_hwnd`, `generation`) checked nonblockingly (`try_lock`) inside `WH_KEYBOARD_LL` against live `GetForegroundWindow()`, `GetGUIThreadInfo` (`hwndFocus`), PID/process incarnation, and `native_window_text_allowed`. Same-window ordinary-to-protected focus changes, foreground switches, incarnation mismatches, and stale generations fail open immediately. Re-qualified on Windows 11 ARM64 (`okur.exe` SHA-256 `8c21a44552baa0af836ae7ed31f5b5493db3d8dd8e80cc678d56accb489754cb`): WinForms ordinary (`reads: 24`, `read_p99_ms: 0`), `ES_PASSWORD` (`reads: 0`, `protected_refusals: 22`), real Notepad EN/HE/RU (`reads: 26`, `logical_utterances: 5`, `read_p99_ms: 1`, `SPI_UNCHANGED=true`).
+- **macOS focused-element authority & bounded lifecycle (`reader_native.m`, `reader_native.rs`, `session.rs`)**:
+  - Bound `TapAuthority` coherently to `(admitted, pid, launch_epoch_ms, element_hash, generation)` with live AX focused-element identity verification (`aa_macos_live_focus_identity`, 50 ms AX timeout) inside `on_key` and again before AND after `refresh` in `session.rs` (a refresh on element B never authorizes a queued command stamped for element A).
+  - Replaced all unbounded `pthread_join` calls on observer/tap failure and teardown paths with bounded `pthread_cond_timedwait` + atomic refcounting (`ctx_drop` invoked only when `refcount == 0`, preventing UAF even if a hung OS thread is detached) and truthful `stop_bounded() -> bool` retirement reporting.
+  - Re-qualified on Apple Silicon (`okur-macos` 33/33 tests): real TextEdit EN/HE/RU `--app-read` (`ax_p50_ms: 135`) and `--session` (`observer: true`, `ax_p50_ms: 165`, `exit_reason: stop-file`).
+- **Native qualification packaging (`dd64375e` cherry-picked as `b5fb821b`)**:
+  - Verified `tests/packaging` (5/5 Python unit tests) and wired packaging tests, macOS `AllAloud Settings Preview.app` ZIP staging, and Windows `qualification.py windows` staging into `.github/workflows/xa11y-foundation.yml`.
+  - Built and verified `AllAloud Settings Preview.app` on Apple Silicon (input `okur-macos-ui` SHA-256 `7a9546cb0169774b1b545cf1ae4d1f7572988f3268c1bcf6e54c9a7756204a2e`, verified ZIP SHA-256 `9018e744fe82452f196c2d0bd111518f9f6b06d73656a4fb604b6828ada0c128`, strict deep signature and manifest verified).
+
 ## Owner-authorized tests ready to run
 
 Keep VoiceOver / incumbent Windows reader available. No global auto-start or persistent settings are modified.

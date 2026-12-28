@@ -276,6 +276,42 @@ pid_t aa_macos_frontmost_pid(void) {
     }
 }
 
+// Fast bounded focused-element identity check for tap admission and pre-command
+// revalidation. Verifies Accessibility permission, no secure input, frontmost
+// app PID + launch incarnation, owned focused AX element, and non-protected
+// role/subrole. Fails closed (returns false) on any uncertainty or timeout.
+bool aa_macos_live_focus_identity(pid_t expected_pid, uint64_t expected_launch_ms, uint64_t *out_element_hash) {
+    if (out_element_hash) *out_element_hash = 0;
+    if (expected_pid <= 0 || expected_launch_ms == 0 || !out_element_hash) return false;
+    @autoreleasepool {
+        AXUIElementRef app_el = NULL;
+        AXUIElementRef focus_el = NULL;
+        CFTypeRef role = NULL;
+        @try {
+            if (!AXIsProcessTrusted()) return false;
+            if (IsSecureEventInputEnabled()) return false;
+            NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+            if (!front || front.terminated || front.processIdentifier != expected_pid) return false;
+            if (aa_macos_app_launch_epoch_ms(expected_pid) != expected_launch_ms) return false;
+            app_el = AXUIElementCreateApplication(expected_pid);
+            if (!app_el || AXUIElementSetMessagingTimeout(app_el, 0.05f) != kAXErrorSuccess) return false;
+            focus_el = (AXUIElementRef)aar_attr(app_el, kAXFocusedUIElementAttribute);
+            if (!aar_owner(focus_el, expected_pid)) return false;
+            role = aar_attr(focus_el, kAXRoleAttribute);
+            if (aar_element_is_protected(focus_el, role, NULL)) return false;
+            *out_element_hash = (uint64_t)CFHash(focus_el);
+            return *out_element_hash != 0;
+        } @catch (NSException *ex) {
+            (void)ex;
+            return false;
+        } @finally {
+            if (role) CFRelease(role);
+            if (focus_el) CFRelease(focus_el);
+            if (app_el) CFRelease(app_el);
+        }
+    }
+}
+
 static int aar_revalidate_witness(
     AXUIElementRef app_el,
     AXUIElementRef expected_win,
@@ -518,20 +554,37 @@ int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_fo
 // ---------------------------------------------------------------------------
 
 typedef void (*AAObserverCallback)(uint32_t event_kind, uint64_t timestamp_ms, void *ctx);
+typedef void (*AACtxDropCallback)(void *ctx);
 
 typedef struct {
     pid_t pid;
     AAObserverCallback cb;
+    AACtxDropCallback ctx_drop;
     void *ctx;
     pthread_t thread;
     pthread_mutex_t lock;
     pthread_cond_t ready_cond;
+    pthread_cond_t exited_cond;
     bool ready;
     bool started_ok;
     bool stopping;
+    bool exited;
     atomic_bool alive;
+    atomic_int refcount;
     CFRunLoopRef run_loop;
 } AAObserverHandle;
+
+static void aar_observer_release(AAObserverHandle *h) {
+    if (!h) return;
+    if (atomic_fetch_sub(&h->refcount, 1) == 1) {
+        if (h->run_loop) CFRelease(h->run_loop);
+        if (h->ctx_drop && h->ctx) h->ctx_drop(h->ctx);
+        pthread_cond_destroy(&h->exited_cond);
+        pthread_cond_destroy(&h->ready_cond);
+        pthread_mutex_destroy(&h->lock);
+        free(h);
+    }
+}
 
 static uint32_t aar_notif_kind(CFStringRef notif) {
     if (CFEqual(notif, kAXFocusedUIElementChangedNotification)) return 1;
@@ -546,11 +599,16 @@ static void aar_ax_callback(AXObserverRef observer, AXUIElementRef element, CFSt
     (void)observer;
     (void)element;
     AAObserverHandle *h = (AAObserverHandle *)refcon;
-    if (!h || !h->cb || !atomic_load(&h->alive)) return;
+    if (!h || !atomic_load(&h->alive)) return;
+    pthread_mutex_lock(&h->lock);
+    AAObserverCallback cb = h->stopping ? NULL : h->cb;
+    void *ctx = h->ctx;
+    pthread_mutex_unlock(&h->lock);
+    if (!cb) return;
     uint32_t kind = aar_notif_kind(notification);
     if (kind == 0) return;
     uint64_t ts = (uint64_t)(NSProcessInfo.processInfo.systemUptime * 1000.0);
-    h->cb(kind, ts, h->ctx);
+    cb(kind, ts, ctx);
 }
 
 static void *aar_observer_thread(void *arg) {
@@ -575,7 +633,6 @@ static void *aar_observer_thread(void *arg) {
             }
             app_el = AXUIElementCreateApplication(h->pid);
             if (!app_el) goto done;
-            // Require ALL five notifications to register; refuse partial readiness.
             for (size_t i = 0; i < n_notifs; ++i) {
                 AXError err = AXObserverAddNotification(observer, app_el, notifs[i], h);
                 if (err == kAXErrorSuccess || err == kAXErrorNotificationAlreadyRegistered) {
@@ -627,25 +684,31 @@ static void *aar_observer_thread(void *arg) {
             h->started_ok = false;
             pthread_cond_signal(&h->ready_cond);
         }
+        h->exited = true;
+        pthread_cond_signal(&h->exited_cond);
         pthread_mutex_unlock(&h->lock);
+        aar_observer_release(h);
     }
     return NULL;
 }
 
-void *aa_macos_observer_start(pid_t pid, AAObserverCallback cb, void *ctx) {
+void *aa_macos_observer_start(pid_t pid, AAObserverCallback cb, AACtxDropCallback ctx_drop, void *ctx) {
     if (pid <= 0 || !cb) return NULL;
     AAObserverHandle *h = (AAObserverHandle *)calloc(1, sizeof(AAObserverHandle));
     if (!h) return NULL;
     h->pid = pid;
     h->cb = cb;
+    h->ctx_drop = ctx_drop;
     h->ctx = ctx;
     atomic_init(&h->alive, false);
+    atomic_init(&h->refcount, 2); // 1 for caller, 1 for worker thread
     pthread_mutex_init(&h->lock, NULL);
     pthread_cond_init(&h->ready_cond, NULL);
+    pthread_cond_init(&h->exited_cond, NULL);
     if (pthread_create(&h->thread, NULL, aar_observer_thread, h) != 0) {
-        pthread_cond_destroy(&h->ready_cond);
-        pthread_mutex_destroy(&h->lock);
-        free(h);
+        atomic_store(&h->refcount, 1);
+        h->ctx_drop = NULL; // caller retains ownership on spawn failure
+        aar_observer_release(h);
         return NULL;
     }
     struct timespec ts = aar_deadline_from_now(2);
@@ -657,17 +720,27 @@ void *aa_macos_observer_start(pid_t pid, AAObserverCallback cb, void *ctx) {
     bool ok = h->ready && h->started_ok;
     if (!ok) {
         h->stopping = true;
+        h->cb = NULL;
+        atomic_store(&h->alive, false);
         if (h->run_loop) CFRunLoopStop(h->run_loop);
-    }
-    pthread_mutex_unlock(&h->lock);
-    if (!ok) {
-        pthread_join(h->thread, NULL);
-        if (h->run_loop) CFRelease(h->run_loop);
-        pthread_cond_destroy(&h->ready_cond);
-        pthread_mutex_destroy(&h->lock);
-        free(h);
+        struct timespec stop_ts = aar_deadline_from_now(1);
+        int exit_rc = 0;
+        while (!h->exited && exit_rc == 0) {
+            exit_rc = pthread_cond_timedwait(&h->exited_cond, &h->lock, &stop_ts);
+        }
+        bool did_exit = h->exited;
+        pthread_mutex_unlock(&h->lock);
+        if (did_exit) {
+            pthread_join(h->thread, NULL);
+        } else {
+            // Bounded failure path: never block forever in pthread_join.
+            // refcount keeps h + ctx alive until the stuck thread unwinds.
+            pthread_detach(h->thread);
+        }
+        aar_observer_release(h);
         return NULL;
     }
+    pthread_mutex_unlock(&h->lock);
     return h;
 }
 
@@ -676,22 +749,30 @@ bool aa_macos_observer_is_alive(void *handle) {
     return h && atomic_load(&h->alive);
 }
 
-void aa_macos_observer_stop(void *handle) {
+// Bounded retirement: waits at most 2s for worker exit. Returns true iff cleanly
+// joined; returns false on timeout without blocking forever or freeing ctx early.
+bool aa_macos_observer_stop(void *handle) {
     AAObserverHandle *h = (AAObserverHandle *)handle;
-    if (!h) return;
+    if (!h) return true;
     atomic_store(&h->alive, false);
     pthread_mutex_lock(&h->lock);
     h->stopping = true;
-    CFRunLoopRef rl = h->run_loop;
-    pthread_mutex_unlock(&h->lock);
-    if (rl) {
-        CFRunLoopStop(rl);
+    h->cb = NULL;
+    if (h->run_loop) CFRunLoopStop(h->run_loop);
+    struct timespec stop_ts = aar_deadline_from_now(2);
+    int wait_rc = 0;
+    while (!h->exited && wait_rc == 0) {
+        wait_rc = pthread_cond_timedwait(&h->exited_cond, &h->lock, &stop_ts);
     }
-    pthread_join(h->thread, NULL);
-    if (h->run_loop) CFRelease(h->run_loop);
-    pthread_cond_destroy(&h->ready_cond);
-    pthread_mutex_destroy(&h->lock);
-    free(h);
+    bool did_exit = h->exited;
+    pthread_mutex_unlock(&h->lock);
+    if (did_exit) {
+        pthread_join(h->thread, NULL);
+    } else {
+        pthread_detach(h->thread);
+    }
+    aar_observer_release(h);
+    return did_exit;
 }
 
 // ---------------------------------------------------------------------------
@@ -976,18 +1057,34 @@ typedef bool (*AATapKeyCallback)(uint16_t keycode, uint64_t flags, bool is_down,
 
 typedef struct {
     AATapKeyCallback cb;
+    AACtxDropCallback ctx_drop;
     void *ctx;
     atomic_bool enabled;
     atomic_bool alive;
+    atomic_int refcount;
     pthread_t thread;
     pthread_mutex_t lock;
     pthread_cond_t ready_cond;
+    pthread_cond_t exited_cond;
     bool ready;
     bool started_ok;
     bool stopping;
+    bool exited;
     CFMachPortRef tap;
     CFRunLoopRef run_loop;
 } AATapHandle;
+
+static void aar_tap_release(AATapHandle *h) {
+    if (!h) return;
+    if (atomic_fetch_sub(&h->refcount, 1) == 1) {
+        if (h->run_loop) CFRelease(h->run_loop);
+        if (h->ctx_drop && h->ctx) h->ctx_drop(h->ctx);
+        pthread_cond_destroy(&h->exited_cond);
+        pthread_cond_destroy(&h->ready_cond);
+        pthread_mutex_destroy(&h->lock);
+        free(h);
+    }
+}
 
 static CGEventRef aar_tap_callback(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *userInfo) {
     (void)proxy;
@@ -1011,7 +1108,11 @@ static CGEventRef aar_tap_callback(CGEventTapProxy proxy, CGEventType type, CGEv
     uint64_t flags = (uint64_t)CGEventGetFlags(event);
     bool is_down = (type == kCGEventKeyDown);
     bool is_repeat = CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) != 0;
-    if (h->cb && h->cb((uint16_t)keycode, flags, is_down, is_repeat, h->ctx)) {
+    pthread_mutex_lock(&h->lock);
+    AATapKeyCallback cb = h->stopping ? NULL : h->cb;
+    void *ctx = h->ctx;
+    pthread_mutex_unlock(&h->lock);
+    if (cb && cb((uint16_t)keycode, flags, is_down, is_repeat, ctx)) {
         return NULL;
     }
     return event;
@@ -1058,8 +1159,6 @@ static void *aar_tap_thread(void *arg) {
                 CFRunLoopRun();
             }
 
-            // Clear h->tap under lock BEFORE invalidating/releasing so
-            // aa_macos_tap_disable can never touch a released CFMachPortRef.
             atomic_store(&h->alive, false);
             atomic_store(&h->enabled, false);
             pthread_mutex_lock(&h->lock);
@@ -1093,25 +1192,31 @@ static void *aar_tap_thread(void *arg) {
             h->started_ok = false;
             pthread_cond_signal(&h->ready_cond);
         }
+        h->exited = true;
+        pthread_cond_signal(&h->exited_cond);
         pthread_mutex_unlock(&h->lock);
+        aar_tap_release(h);
     }
     return NULL;
 }
 
-void *aa_macos_tap_start(AATapKeyCallback cb, void *ctx) {
+void *aa_macos_tap_start(AATapKeyCallback cb, AACtxDropCallback ctx_drop, void *ctx) {
     if (!cb || !CGPreflightListenEventAccess()) return NULL;
     AATapHandle *h = (AATapHandle *)calloc(1, sizeof(AATapHandle));
     if (!h) return NULL;
     h->cb = cb;
+    h->ctx_drop = ctx_drop;
     h->ctx = ctx;
     atomic_init(&h->enabled, true);
     atomic_init(&h->alive, false);
+    atomic_init(&h->refcount, 2);
     pthread_mutex_init(&h->lock, NULL);
     pthread_cond_init(&h->ready_cond, NULL);
+    pthread_cond_init(&h->exited_cond, NULL);
     if (pthread_create(&h->thread, NULL, aar_tap_thread, h) != 0) {
-        pthread_cond_destroy(&h->ready_cond);
-        pthread_mutex_destroy(&h->lock);
-        free(h);
+        atomic_store(&h->refcount, 1);
+        h->ctx_drop = NULL;
+        aar_tap_release(h);
         return NULL;
     }
     struct timespec ts = aar_deadline_from_now(2);
@@ -1123,18 +1228,27 @@ void *aa_macos_tap_start(AATapKeyCallback cb, void *ctx) {
     bool ok = h->ready && h->started_ok;
     if (!ok) {
         h->stopping = true;
+        h->cb = NULL;
         atomic_store(&h->enabled, false);
+        atomic_store(&h->alive, false);
+        if (h->tap) CGEventTapEnable(h->tap, false);
         if (h->run_loop) CFRunLoopStop(h->run_loop);
-    }
-    pthread_mutex_unlock(&h->lock);
-    if (!ok) {
-        pthread_join(h->thread, NULL);
-        if (h->run_loop) CFRelease(h->run_loop);
-        pthread_cond_destroy(&h->ready_cond);
-        pthread_mutex_destroy(&h->lock);
-        free(h);
+        struct timespec stop_ts = aar_deadline_from_now(1);
+        int exit_rc = 0;
+        while (!h->exited && exit_rc == 0) {
+            exit_rc = pthread_cond_timedwait(&h->exited_cond, &h->lock, &stop_ts);
+        }
+        bool did_exit = h->exited;
+        pthread_mutex_unlock(&h->lock);
+        if (did_exit) {
+            pthread_join(h->thread, NULL);
+        } else {
+            pthread_detach(h->thread);
+        }
+        aar_tap_release(h);
         return NULL;
     }
+    pthread_mutex_unlock(&h->lock);
     return h;
 }
 
@@ -1154,22 +1268,32 @@ void aa_macos_tap_disable(void *handle) {
     pthread_mutex_unlock(&h->lock);
 }
 
-void aa_macos_tap_stop(void *handle) {
+// Bounded retirement: waits at most 2s for tap worker exit. Returns true iff
+// cleanly joined; returns false on timeout without blocking forever or UAF.
+bool aa_macos_tap_stop(void *handle) {
     AATapHandle *h = (AATapHandle *)handle;
-    if (!h) return;
+    if (!h) return true;
     atomic_store(&h->enabled, false);
     atomic_store(&h->alive, false);
     pthread_mutex_lock(&h->lock);
     h->stopping = true;
+    h->cb = NULL;
     if (h->tap) {
         CGEventTapEnable(h->tap, false);
     }
-    CFRunLoopRef rl = h->run_loop;
+    if (h->run_loop) CFRunLoopStop(h->run_loop);
+    struct timespec stop_ts = aar_deadline_from_now(2);
+    int wait_rc = 0;
+    while (!h->exited && wait_rc == 0) {
+        wait_rc = pthread_cond_timedwait(&h->exited_cond, &h->lock, &stop_ts);
+    }
+    bool did_exit = h->exited;
     pthread_mutex_unlock(&h->lock);
-    if (rl) CFRunLoopStop(rl);
-    pthread_join(h->thread, NULL);
-    if (h->run_loop) CFRelease(h->run_loop);
-    pthread_cond_destroy(&h->ready_cond);
-    pthread_mutex_destroy(&h->lock);
-    free(h);
+    if (did_exit) {
+        pthread_join(h->thread, NULL);
+    } else {
+        pthread_detach(h->thread);
+    }
+    aar_tap_release(h);
+    return did_exit;
 }

@@ -333,7 +333,12 @@ pub fn observe_scoped(
         return Err(ScopedError::Protected);
     }
 
-    let _ = target_gate::admit_target(expected.pid, fg.0 as isize, focus_hwnd.0 as isize);
+    let _ = target_gate::admit_target(
+        expected.pid,
+        expected.creation_time_100ns,
+        fg.0 as isize,
+        focus_hwnd.0 as isize,
+    );
     Ok(ScopedObservation {
         pid: expected.pid,
         hwnd_raw: fg.0 as isize,

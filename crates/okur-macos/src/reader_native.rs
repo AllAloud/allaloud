@@ -7,7 +7,7 @@ use crate::tap_policy::TapPolicy;
 use crate::text::{context_with_line, MAX_TEXT_UNITS};
 use okur_core::event::{FocusEvent, TextContext};
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use xa11y_core::{ElementData, Role, Toggled};
 
@@ -178,6 +178,7 @@ struct NativeReaderSnapshot {
 }
 
 type ObserverCallback = extern "C" fn(u32, u64, *mut c_void);
+type CtxDropCallback = extern "C" fn(*mut c_void);
 type SpeechEventCallback = extern "C" fn(u32, u64, u64, u64, *mut c_void);
 type VoiceEnumCallback = extern "C" fn(*const c_char, *const c_char, *const c_char, *mut c_void);
 type TapKeyCallback = extern "C" fn(u16, u64, bool, bool, *mut c_void) -> bool;
@@ -185,15 +186,25 @@ type TapKeyCallback = extern "C" fn(u16, u64, bool, bool, *mut c_void) -> bool;
 extern "C" {
     fn aa_macos_app_launch_epoch_ms(pid: i32) -> u64;
     fn aa_macos_frontmost_pid() -> i32;
+    fn aa_macos_live_focus_identity(
+        expected_pid: i32,
+        expected_launch_ms: u64,
+        out_element_hash: *mut u64,
+    ) -> bool;
     fn aa_macos_scoped_read(
         pid: i32,
         expected_launch_ms: u64,
         require_foreground: bool,
         out: *mut NativeReaderSnapshot,
     ) -> i32;
-    fn aa_macos_observer_start(pid: i32, cb: ObserverCallback, ctx: *mut c_void) -> *mut c_void;
+    fn aa_macos_observer_start(
+        pid: i32,
+        cb: ObserverCallback,
+        ctx_drop: CtxDropCallback,
+        ctx: *mut c_void,
+    ) -> *mut c_void;
     fn aa_macos_observer_is_alive(handle: *mut c_void) -> bool;
-    fn aa_macos_observer_stop(handle: *mut c_void);
+    fn aa_macos_observer_stop(handle: *mut c_void) -> bool;
     fn aa_macos_voice_exists(voice_utf8: *const u8, voice_len: usize) -> bool;
     fn aa_macos_speech_create(cb: SpeechEventCallback, ctx: *mut c_void) -> *mut c_void;
     fn aa_macos_speech_speak(
@@ -213,10 +224,14 @@ extern "C" {
     fn aa_macos_speech_is_speaking(handle: *mut c_void) -> bool;
     fn aa_macos_speech_destroy(handle: *mut c_void) -> bool;
     fn aa_macos_list_voices(cb: VoiceEnumCallback, ctx: *mut c_void);
-    fn aa_macos_tap_start(cb: TapKeyCallback, ctx: *mut c_void) -> *mut c_void;
+    fn aa_macos_tap_start(
+        cb: TapKeyCallback,
+        ctx_drop: CtxDropCallback,
+        ctx: *mut c_void,
+    ) -> *mut c_void;
     fn aa_macos_tap_is_alive(handle: *mut c_void) -> bool;
     fn aa_macos_tap_disable(handle: *mut c_void);
-    fn aa_macos_tap_stop(handle: *mut c_void);
+    fn aa_macos_tap_stop(handle: *mut c_void) -> bool;
 }
 
 fn decode_utf16_opt(buf: &[u16], len: usize) -> Option<String> {
@@ -241,6 +256,20 @@ pub fn frontmost_pid() -> Option<i32> {
     // SAFETY: pure read-only NSWorkspace frontmostApplication lookup.
     let pid = unsafe { aa_macos_frontmost_pid() };
     (pid > 0).then_some(pid)
+}
+
+/// Fast bounded live focused AX element identity check (50 ms AX timeout).
+/// Returns `Some(element_hash)` ONLY when Accessibility is trusted, secure input
+/// is inactive, `expected_pid` + `expected_launch_ms` is frontmost, and the
+/// focused AX element is owned and non-protected.
+pub fn live_focus_identity(expected_pid: i32, expected_launch_ms: u64) -> Option<u64> {
+    if expected_pid <= 0 || expected_launch_ms == 0 {
+        return None;
+    }
+    let mut hash: u64 = 0;
+    // SAFETY: out pointer is valid and exclusively borrowed for synchronous FFI call.
+    let ok = unsafe { aa_macos_live_focus_identity(expected_pid, expected_launch_ms, &mut hash) };
+    (ok && hash != 0).then_some(hash)
 }
 
 pub fn voice_exists(voice_id: &str) -> bool {
@@ -378,15 +407,15 @@ pub fn list_voices() -> Vec<VoiceDescriptor> {
 struct ObserverContext {
     tx: std::sync::mpsc::SyncSender<AxNotification>,
     seq: AtomicU64,
-    dropped: AtomicU64,
+    dropped: Arc<AtomicU64>,
 }
 
 pub struct ScopedAxObserver {
     handle: *mut c_void,
-    ctx: *mut ObserverContext,
+    dropped: Arc<AtomicU64>,
 }
 
-// SAFETY: handle is stopped and joined cleanly on Drop.
+// SAFETY: handle is refcounted in C and boundedly retired on stop_bounded / Drop.
 unsafe impl Send for ScopedAxObserver {}
 
 impl ScopedAxObserver {
@@ -401,7 +430,7 @@ impl ScopedAxObserver {
             if ctx.is_null() {
                 return;
             }
-            // SAFETY: ctx lives until after aa_macos_observer_stop joins the thread.
+            // SAFETY: ctx lives until refcount reaches 0 in C (after worker exit).
             let state = unsafe { &*(ctx as *const ObserverContext) };
             let kind = match kind {
                 1 => AxEventKind::FocusedUIElementChanged,
@@ -424,19 +453,24 @@ impl ScopedAxObserver {
                 state.dropped.fetch_add(1, Ordering::Relaxed);
             }
         }
+        extern "C" fn drop_ctx(ctx: *mut c_void) {
+            if !ctx.is_null() {
+                // SAFETY: called exactly once when C refcount drops to 0.
+                let _ = unsafe { Box::from_raw(ctx as *mut ObserverContext) };
+            }
+        }
+        let dropped = Arc::new(AtomicU64::new(0));
         let ctx = Box::into_raw(Box::new(ObserverContext {
             tx,
             seq: AtomicU64::new(0),
-            dropped: AtomicU64::new(0),
+            dropped: Arc::clone(&dropped),
         }));
-        // SAFETY: ctx remains valid until after aa_macos_observer_stop returns.
-        let handle = unsafe { aa_macos_observer_start(pid, on_event, ctx.cast()) };
+        // SAFETY: C takes ownership of ctx via drop_ctx unless pthread_create itself fails.
+        let handle = unsafe { aa_macos_observer_start(pid, on_event, drop_ctx, ctx.cast()) };
         if handle.is_null() {
-            // SAFETY: start failed; no thread references ctx.
-            let _ = unsafe { Box::from_raw(ctx) };
             return Err(ReaderError::Unavailable);
         }
-        Ok(Self { handle, ctx })
+        Ok(Self { handle, dropped })
     }
 
     pub fn is_alive(&self) -> bool {
@@ -444,22 +478,29 @@ impl ScopedAxObserver {
     }
 
     pub fn dropped_events(&self) -> u64 {
-        // SAFETY: ctx is alive for the lifetime of Self.
-        unsafe { (*self.ctx).dropped.load(Ordering::Relaxed) }
+        self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// Bounded retirement (at most 2 s). Returns `true` iff worker exited cleanly;
+    /// `false` indicates a hung worker (context remains safely refcounted in C).
+    pub fn stop_bounded(mut self) -> bool {
+        if self.handle.is_null() {
+            return true;
+        }
+        let handle = self.handle;
+        self.handle = std::ptr::null_mut();
+        // SAFETY: bounded wait + refcounted release in C.
+        unsafe { aa_macos_observer_stop(handle) }
     }
 }
 
 impl Drop for ScopedAxObserver {
     fn drop(&mut self) {
         if !self.handle.is_null() {
-            // SAFETY: stops and joins the observer thread before freeing ctx.
-            unsafe { aa_macos_observer_stop(self.handle) };
+            let handle = self.handle;
             self.handle = std::ptr::null_mut();
-        }
-        if !self.ctx.is_null() {
-            // SAFETY: observer thread has joined.
-            let _ = unsafe { Box::from_raw(self.ctx) };
-            self.ctx = std::ptr::null_mut();
+            // SAFETY: bounded wait + refcounted release in C.
+            let _ = unsafe { aa_macos_observer_stop(handle) };
         }
     }
 }
@@ -706,15 +747,21 @@ impl Drop for NativeSpeechDriver {
 }
 
 // ---------------------------------------------------------------------------
-// Scoped, generation-stamped opt-in fail-open CGEventTap wrapper
+// Coherent focused-element TapAuthority + bounded opt-in fail-open CGEventTap
 // ---------------------------------------------------------------------------
 
-/// Generation-stamped tap authority replacing a bare boolean flag.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TapSnapshot {
+    pub admitted: bool,
+    pub pid: i32,
+    pub launch_epoch_ms: u64,
+    pub element_hash: u64,
+    pub generation: u64,
+}
+
+/// Coherently published focused-element tap authority (no torn reads).
 pub struct TapAuthority {
-    pid: AtomicI32,
-    element_hash: AtomicU64,
-    generation: AtomicU64,
-    admitted: AtomicBool,
+    state: Mutex<TapSnapshot>,
 }
 
 impl Default for TapAuthority {
@@ -726,48 +773,110 @@ impl Default for TapAuthority {
 impl TapAuthority {
     pub fn new() -> Self {
         Self {
-            pid: AtomicI32::new(0),
-            element_hash: AtomicU64::new(0),
-            generation: AtomicU64::new(1),
-            admitted: AtomicBool::new(false),
+            state: Mutex::new(TapSnapshot {
+                admitted: false,
+                pid: 0,
+                launch_epoch_ms: 0,
+                element_hash: 0,
+                generation: 1,
+            }),
         }
     }
 
-    pub fn admit(&self, pid: i32, element_hash: u64) -> u64 {
-        if pid <= 0 {
+    pub fn snapshot(&self) -> TapSnapshot {
+        match self.state.lock() {
+            Ok(g) => *g,
+            Err(p) => *p.into_inner(),
+        }
+    }
+
+    pub fn admit(&self, pid: i32, launch_epoch_ms: u64, element_hash: u64) -> u64 {
+        if pid <= 0 || launch_epoch_ms == 0 || element_hash == 0 {
             return self.revoke();
         }
-        let prev_pid = self.pid.swap(pid, Ordering::AcqRel);
-        let prev_hash = self.element_hash.swap(element_hash, Ordering::AcqRel);
-        let was_admitted = self.admitted.swap(true, Ordering::AcqRel);
-        if !was_admitted || prev_pid != pid || prev_hash != element_hash {
-            self.generation.fetch_add(1, Ordering::AcqRel) + 1
+        let mut guard = match self.state.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        let changed = !guard.admitted
+            || guard.pid != pid
+            || guard.launch_epoch_ms != launch_epoch_ms
+            || guard.element_hash != element_hash;
+        let next_gen = if changed {
+            guard.generation.saturating_add(1)
         } else {
-            self.generation.load(Ordering::Acquire)
-        }
+            guard.generation
+        };
+        *guard = TapSnapshot {
+            admitted: true,
+            pid,
+            launch_epoch_ms,
+            element_hash,
+            generation: next_gen,
+        };
+        next_gen
     }
 
     pub fn revoke(&self) -> u64 {
-        self.admitted.store(false, Ordering::Release);
-        self.pid.store(0, Ordering::Release);
-        self.element_hash.store(0, Ordering::Release);
-        self.generation.fetch_add(1, Ordering::AcqRel) + 1
+        let mut guard = match self.state.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        let next_gen = guard.generation.saturating_add(1);
+        *guard = TapSnapshot {
+            admitted: false,
+            pid: 0,
+            launch_epoch_ms: 0,
+            element_hash: 0,
+            generation: next_gen,
+        };
+        next_gen
     }
 
     pub fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Acquire)
+        self.snapshot().generation
     }
 
-    pub fn is_admitted_for(&self, live_frontmost_pid: i32) -> Option<u64> {
-        if !self.admitted.load(Ordering::Acquire) {
-            return None;
-        }
-        let expected_pid = self.pid.load(Ordering::Acquire);
-        if expected_pid > 0 && expected_pid == live_frontmost_pid {
-            Some(self.generation.load(Ordering::Acquire))
+    /// Nonblocking focused-element verification for tap admission.
+    pub fn verify_live(
+        &self,
+        live_pid: i32,
+        live_launch_ms: u64,
+        live_element_hash: u64,
+    ) -> Option<u64> {
+        let guard = self.state.try_lock().ok()?;
+        if guard.admitted
+            && live_pid > 0
+            && live_launch_ms != 0
+            && live_element_hash != 0
+            && guard.pid == live_pid
+            && guard.launch_epoch_ms == live_launch_ms
+            && guard.element_hash == live_element_hash
+        {
+            Some(guard.generation)
         } else {
             None
         }
+    }
+
+    /// Strict pre-execution verification: requires exact generation AND exact
+    /// focused element identity. A refresh on a different element advances
+    /// generation and changes `element_hash`, rejecting old queued commands.
+    pub fn verify_exact(
+        &self,
+        expected_generation: u64,
+        expected_pid: i32,
+        expected_launch_ms: u64,
+        expected_element_hash: u64,
+    ) -> bool {
+        let Ok(guard) = self.state.try_lock() else {
+            return false;
+        };
+        guard.admitted
+            && guard.generation == expected_generation
+            && guard.pid == expected_pid
+            && guard.launch_epoch_ms == expected_launch_ms
+            && guard.element_hash == expected_element_hash
     }
 }
 
@@ -780,6 +889,7 @@ pub enum TapSignalKind {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TapSignal {
     pub generation: u64,
+    pub element_hash: u64,
     pub kind: TapSignalKind,
 }
 
@@ -791,10 +901,9 @@ struct TapContext {
 
 pub struct ScopedEventTap {
     handle: *mut c_void,
-    ctx: *mut TapContext,
 }
 
-// SAFETY: handle is stopped and joined cleanly on Drop.
+// SAFETY: handle is refcounted in C and boundedly retired on stop_bounded / Drop.
 unsafe impl Send for ScopedEventTap {}
 
 impl ScopedEventTap {
@@ -812,13 +921,35 @@ impl ScopedEventTap {
             if ctx.is_null() {
                 return false;
             }
-            // SAFETY: ctx lives until aa_macos_tap_stop joins the tap thread.
+            // SAFETY: ctx lives until C refcount drops to 0 after worker exit.
             let state = unsafe { &*(ctx as *const TapContext) };
             let Ok(mut policy) = state.policy.try_lock() else {
                 return false;
             };
-            let live_fg = frontmost_pid().unwrap_or(0);
-            let Some(gen) = state.authority.is_admitted_for(live_fg) else {
+            let snap = match state.authority.state.try_lock() {
+                Ok(g) => *g,
+                Err(_) => {
+                    policy.clear();
+                    return false;
+                }
+            };
+            if !snap.admitted
+                || snap.pid <= 0
+                || snap.launch_epoch_ms == 0
+                || snap.element_hash == 0
+            {
+                policy.clear();
+                return false;
+            }
+            // Verify live focused AX element identity (not merely application PID).
+            let Some(live_hash) = live_focus_identity(snap.pid, snap.launch_epoch_ms) else {
+                policy.clear();
+                return false;
+            };
+            let Some(gen) = state
+                .authority
+                .verify_live(snap.pid, snap.launch_epoch_ms, live_hash)
+            else {
                 policy.clear();
                 return false;
             };
@@ -828,6 +959,7 @@ impl ScopedEventTap {
                         .tx
                         .try_send(TapSignal {
                             generation: gen,
+                            element_hash: live_hash,
                             kind: TapSignalKind::Command(cmd),
                         })
                         .is_ok();
@@ -835,24 +967,30 @@ impl ScopedEventTap {
                 if crate::commands::passive_edit(keycode, flags).is_some() {
                     let _ = state.tx.try_send(TapSignal {
                         generation: gen,
+                        element_hash: live_hash,
                         kind: TapSignalKind::PassiveEdit(keycode, flags),
                     });
                 }
                 false
             })
         }
+        extern "C" fn drop_ctx(ctx: *mut c_void) {
+            if !ctx.is_null() {
+                // SAFETY: called exactly once when C refcount drops to 0.
+                let _ = unsafe { Box::from_raw(ctx as *mut TapContext) };
+            }
+        }
         let ctx = Box::into_raw(Box::new(TapContext {
             policy: Mutex::new(TapPolicy::default()),
             authority,
             tx,
         }));
-        // SAFETY: ctx remains valid until after aa_macos_tap_stop returns.
-        let handle = unsafe { aa_macos_tap_start(on_key, ctx.cast()) };
+        // SAFETY: C takes ownership of ctx via drop_ctx.
+        let handle = unsafe { aa_macos_tap_start(on_key, drop_ctx, ctx.cast()) };
         if handle.is_null() {
-            let _ = unsafe { Box::from_raw(ctx) };
             return Err(ReaderError::PermissionDenied);
         }
-        Ok(Self { handle, ctx })
+        Ok(Self { handle })
     }
 
     pub fn is_alive(&self) -> bool {
@@ -865,19 +1003,26 @@ impl ScopedEventTap {
             unsafe { aa_macos_tap_disable(self.handle) };
         }
     }
+
+    /// Bounded retirement (at most 2 s). Returns `true` iff tap worker exited cleanly.
+    pub fn stop_bounded(mut self) -> bool {
+        if self.handle.is_null() {
+            return true;
+        }
+        let handle = self.handle;
+        self.handle = std::ptr::null_mut();
+        // SAFETY: bounded wait + refcounted release in C.
+        unsafe { aa_macos_tap_stop(handle) }
+    }
 }
 
 impl Drop for ScopedEventTap {
     fn drop(&mut self) {
         if !self.handle.is_null() {
-            // SAFETY: disables tap and joins tap thread before freeing ctx.
-            unsafe { aa_macos_tap_stop(self.handle) };
+            let handle = self.handle;
             self.handle = std::ptr::null_mut();
-        }
-        if !self.ctx.is_null() {
-            // SAFETY: tap thread has joined.
-            let _ = unsafe { Box::from_raw(self.ctx) };
-            self.ctx = std::ptr::null_mut();
+            // SAFETY: bounded wait + refcounted release in C.
+            let _ = unsafe { aa_macos_tap_stop(handle) };
         }
     }
 }
@@ -908,17 +1053,50 @@ mod tests {
     }
 
     #[test]
-    fn tap_authority_enforces_foreground_pid_and_generation_fencing() {
+    fn tap_authority_enforces_focused_element_and_rejects_cross_element_refresh() {
         let auth = TapAuthority::new();
-        assert_eq!(auth.is_admitted_for(42), None);
-        let g1 = auth.admit(42, 100);
-        assert_eq!(auth.is_admitted_for(42), Some(g1));
-        assert_eq!(auth.is_admitted_for(99), None); // foreground switched
-        let g2 = auth.admit(42, 200); // different control in same window
+        assert_eq!(auth.verify_live(42, 9001, 100), None);
+        // Zero element hash or launch epoch cannot be admitted.
+        let _ = auth.admit(42, 9001, 0);
+        assert_eq!(auth.verify_live(42, 9001, 100), None);
+
+        // Admit element A (hash 100) in app pid 42.
+        let g1 = auth.admit(42, 9001, 100);
+        assert_eq!(auth.verify_live(42, 9001, 100), Some(g1));
+        assert!(auth.verify_exact(g1, 42, 9001, 100));
+        // Same app PID, different focused element B (hash 200) fails open!
+        assert_eq!(auth.verify_live(42, 9001, 200), None);
+        // Different app PID fails open!
+        assert_eq!(auth.verify_live(99, 9001, 100), None);
+        // Different launch incarnation fails open!
+        assert_eq!(auth.verify_live(42, 9002, 100), None);
+
+        // A subsequent successful refresh on element B (hash 200) advances generation
+        // and MUST NOT authorize a previously queued command stamped for (g1, hash 100).
+        let g2 = auth.admit(42, 9001, 200);
         assert!(g2 > g1);
+        assert!(!auth.verify_exact(g1, 42, 9001, 100));
+        assert!(!auth.verify_exact(g1, 42, 9001, 200));
+        assert!(auth.verify_exact(g2, 42, 9001, 200));
+
+        // Revocation invalidates element B too.
         let g3 = auth.revoke();
         assert!(g3 > g2);
-        assert_eq!(auth.is_admitted_for(42), None);
+        assert!(!auth.verify_exact(g2, 42, 9001, 200));
+        assert_eq!(auth.verify_live(42, 9001, 200), None);
+    }
+
+    #[test]
+    fn invalid_observer_pid_fails_boundedly_without_hanging() {
+        let (tx, _rx) = std::sync::mpsc::sync_channel(4);
+        assert_eq!(
+            ScopedAxObserver::start(0, tx.clone()).err(),
+            Some(ReaderError::WrongTarget)
+        );
+        assert_eq!(
+            ScopedAxObserver::start(999_999, tx).err(),
+            Some(ReaderError::Unavailable)
+        );
     }
 
     #[test]

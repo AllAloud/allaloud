@@ -29,6 +29,10 @@ jobs:
       - run: npm install --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/openspec" @fission-ai/openspec@1.13.0
       - run: '"$RUNNER_TEMP/openspec/node_modules/.bin/openspec" validate --all --strict'
       - run: python3 .agents/scripts/check-xa11y-registry.py
+      - name: Qualification packaging unit tests and script syntax
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/packaging -v
+          bash -n tests/packaging/build-macos-settings-preview.sh
       - name: Ensure reference corpus has not been rewritten
         run: |
           bash .agents/scripts/check-reference-separation.sh origin/main..HEAD
@@ -48,6 +52,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: python3 .agents/scripts/check-xa11y-registry.py
+      - name: Qualification packaging unit tests and script syntax
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/packaging -v
+          bash -n tests/packaging/build-macos-settings-preview.sh
       - run: cargo test --locked -p okur-core -p okur-runtime -p okur-model -p okur-windows-model -p okur-linux-model -p okur-corpus -p okur-ui-model
       - run: cargo clippy --locked -p okur-core -p okur-runtime -p okur-model -p okur-windows-model -p okur-linux-model -p okur-corpus -p okur-ui-model --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
       - name: macOS adapter policy and native SDK compile
@@ -92,6 +100,19 @@ jobs:
         with:
           name: qualification-only-macos-fixture-arm64-${{ github.sha }}
           path: ${{ runner.temp }}/AllAloud-macos-fixture-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+      - name: Stage qualification-only macOS Settings Preview app (build only)
+        if: matrix.os == 'macos-15'
+        run: |
+          set -euo pipefail
+          hash="$(shasum -a 256 target/debug/okur-macos-ui | cut -d ' ' -f 1)"
+          bash tests/packaging/build-macos-settings-preview.sh target/debug/okur-macos-ui "$hash" "$RUNNER_TEMP/AllAloud-settings-preview" "$RUNNER_TEMP/AllAloud-macos-settings-preview-arm64.zip"
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'macos-15'
+        with:
+          name: qualification-only-macos-settings-preview-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/AllAloud-macos-settings-preview-arm64.zip
           if-no-files-found: error
           retention-days: 7
   windows:
@@ -150,19 +171,10 @@ jobs:
       - name: Stage native preflight qualification inputs (not a release)
         shell: pwsh
         run: |
-          $stage = Join-Path $env:RUNNER_TEMP 'windows-preflight'
-          New-Item -ItemType Directory -Path $stage | Out-Null
-          Copy-Item -LiteralPath 'target/debug/okur.exe' -Destination $stage
-          Copy-Item -LiteralPath '.agents/scripts/verify-supervised-preview.ps1' -Destination $stage
-          Copy-Item -LiteralPath 'docs/allaloud/xa11y-windows-supervised-preflight-20261227.md' -Destination (Join-Path $stage 'QUALIFICATION.md')
-          Set-Content -LiteralPath (Join-Path $stage 'SOURCE_COMMIT') -Value $env:GITHUB_SHA
-          Set-Content -LiteralPath (Join-Path $stage 'READ-ME-FIRST.txt') -Value 'Qualification only. Do not start the ordinary reader or install this binary. Use the verified PowerShell preflight on an authorized interactive test desktop; see QUALIFICATION.md.'
-          $hashes = @('okur.exe', 'verify-supervised-preview.ps1', 'SOURCE_COMMIT', 'QUALIFICATION.md', 'READ-ME-FIRST.txt') | ForEach-Object {
-            $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $stage $_)).Hash.ToLowerInvariant()
-            "$sha  $_"
-          }
-          Set-Content -LiteralPath (Join-Path $stage 'SHA256SUMS') -Value $hashes
-          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath (Join-Path $env:RUNNER_TEMP 'AllAloud-windows-preflight.zip')
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath target/debug/okur.exe).Hash.ToLowerInvariant()
+          $architecture = if ($env:RUNNER_ARCH -eq 'ARM64') { 'arm64' } else { 'x64' }
+          python tests/packaging/qualification.py windows --binary target/debug/okur.exe --sha256 $hash --architecture $architecture --stage "$env:RUNNER_TEMP/windows-preflight" --archive "$env:RUNNER_TEMP/AllAloud-windows-preflight.zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
           name: qualification-only-windows-preflight-${{ matrix.os }}-${{ github.sha }}

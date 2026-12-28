@@ -558,11 +558,42 @@ unsafe fn handle_keyboard(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT
     event.is_repeat = is_repeat;
     event.caps_lock_on = Some(GetKeyState(i32::from(VK_CAPITAL.0)) & 1 != 0);
     // Protected/unknown or out-of-scope target fail-open: verify live foreground
-    // HWND against the currently admitted target identity right at the hook
-    // boundary before translating printable characters or invoking the callback.
-    let live_fg = windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as isize;
-    if super::target_gate::check_live_foreground(live_fg).is_none() {
-        return CallNextHookEx(None, ncode, wparam, lparam);
+    // HWND, focused child HWND, PID/incarnation, and protection status directly
+    // at the hook boundary before translating characters or invoking the callback.
+    if super::target_gate::is_scoped() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
+        };
+        let live_fg = GetForegroundWindow();
+        if live_fg.0.is_null() {
+            return CallNextHookEx(None, ncode, wparam, lparam);
+        }
+        let mut fg_pid: u32 = 0;
+        let fg_tid = GetWindowThreadProcessId(live_fg, Some(&mut fg_pid));
+        let mut gui = GUITHREADINFO {
+            cbSize: u32::try_from(std::mem::size_of::<GUITHREADINFO>()).unwrap_or(0),
+            ..GUITHREADINFO::default()
+        };
+        if fg_tid == 0 || GetGUIThreadInfo(fg_tid, &mut gui).is_err() || gui.hwndFocus.0.is_null() {
+            return CallNextHookEx(None, ncode, wparam, lparam);
+        }
+        let live_focus = gui.hwndFocus;
+        let mut focus_pid: u32 = 0;
+        let _ = GetWindowThreadProcessId(live_focus, Some(&mut focus_pid));
+        let live_incarnation = crate::scoped_reader::process_incarnation(focus_pid)
+            .map_or(0, |inc| inc.creation_time_100ns);
+        let live_allowed = crate::uia_bridge::native_window_text_allowed(live_focus);
+        if super::target_gate::verify_live_target(
+            live_fg.0 as isize,
+            live_focus.0 as isize,
+            focus_pid,
+            live_incarnation,
+            live_allowed,
+        )
+        .is_none()
+        {
+            return CallNextHookEx(None, ncode, wparam, lparam);
+        }
     }
 
     // Ctrl with Alt is AltGr (right Alt, which Windows reports with a left Ctrl): it types a

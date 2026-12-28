@@ -407,12 +407,10 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
             }
         }
 
-        // Execute admitted interactive keyboard commands only if target authority
-        // and generation still match.
+        // Execute admitted interactive keyboard commands only if coherent target
+        // authority and generation still match.
         while let Ok((cmd_gen, key)) = cmd_rx.try_recv() {
-            if target_gate::current() == TargetAuthority::Admitted
-                && cmd_gen == target_gate::generation()
-            {
+            if target_gate::verify_generation(cmd_gen) {
                 engine.handle_key_event(&key);
                 interactive_commands = interactive_commands.saturating_add(1);
             } else {

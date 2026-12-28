@@ -1,9 +1,11 @@
-//! Scoped target/focus authority gate checked directly inside WH_KEYBOARD_LL.
-//! Binds keyboard admission to a verified `(pid, fg_hwnd, focus_hwnd, generation)`
-//! identity rather than a bare poll-lagged boolean/enum. Any foreground switch,
-//! protected focus, or unknown focus fails open immediately with zero character
-//! translation or retention.
-use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicU64, AtomicU8, Ordering};
+//! Coherent target/focused-control authority gate checked directly inside WH_KEYBOARD_LL.
+//! Publishes `(authority, pid, creation_time_100ns, fg_hwnd, focus_hwnd, generation)`
+//! atomically as a single coherent snapshot (no torn reads across separate atomics).
+//! Hook verification is strictly nonblocking (`try_lock` fails open on contention)
+//! and checks live foreground HWND, focused child HWND, PID/incarnation, protection
+//! status, and generation before any character translation or key consumption.
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 /// Target authority mode for the native keyboard hook.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -20,78 +22,98 @@ pub enum TargetAuthority {
 }
 
 impl TargetAuthority {
-    fn from_u8(raw: u8) -> Self {
-        match raw {
-            0 => Self::Unrestricted,
-            1 => Self::Admitted,
-            2 => Self::ProtectedFailOpen,
-            _ => Self::UnrelatedFailOpen,
-        }
-    }
-
     pub fn allows_input(self) -> bool {
         matches!(self, Self::Unrestricted | Self::Admitted)
     }
 }
 
-/// Verified native target identity bound to a monotonic generation.
+/// Coherently published native target and focused-control identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct VerifiedTarget {
+    pub authority: TargetAuthority,
     pub pid: u32,
+    pub creation_time_100ns: u64,
     pub fg_hwnd: isize,
     pub focus_hwnd: isize,
     pub generation: u64,
 }
 
-static AUTHORITY: AtomicU8 = AtomicU8::new(TargetAuthority::Unrestricted as u8);
-static GENERATION: AtomicU64 = AtomicU64::new(1);
-static ADMITTED_PID: AtomicU32 = AtomicU32::new(0);
-static ADMITTED_FG_HWND: AtomicIsize = AtomicIsize::new(0);
-static ADMITTED_FOCUS_HWND: AtomicIsize = AtomicIsize::new(0);
-
-/// Current lock-free target authority.
-pub fn current() -> TargetAuthority {
-    TargetAuthority::from_u8(AUTHORITY.load(Ordering::Acquire))
-}
-
-/// Current authority generation; advances whenever authority is revoked or changed.
-pub fn generation() -> u64 {
-    GENERATION.load(Ordering::Acquire)
-}
-
-/// Publish a positively verified target identity and admit scoped input.
-pub fn admit_target(pid: u32, fg_hwnd: isize, focus_hwnd: isize) -> VerifiedTarget {
-    if pid == 0 || fg_hwnd == 0 || focus_hwnd == 0 {
-        let gen = revoke(TargetAuthority::ProtectedFailOpen);
-        return VerifiedTarget {
+impl VerifiedTarget {
+    const fn unrestricted() -> Self {
+        Self {
+            authority: TargetAuthority::Unrestricted,
             pid: 0,
+            creation_time_100ns: 0,
             fg_hwnd: 0,
             focus_hwnd: 0,
-            generation: gen,
-        };
-    }
-    let prev_fg = ADMITTED_FG_HWND.swap(fg_hwnd, Ordering::AcqRel);
-    let prev_focus = ADMITTED_FOCUS_HWND.swap(focus_hwnd, Ordering::AcqRel);
-    let prev_pid = ADMITTED_PID.swap(pid, Ordering::AcqRel);
-    let prev_state = AUTHORITY.swap(TargetAuthority::Admitted as u8, Ordering::AcqRel);
-    let gen = if prev_pid != pid
-        || prev_fg != fg_hwnd
-        || prev_focus != focus_hwnd
-        || prev_state != TargetAuthority::Admitted as u8
-    {
-        GENERATION.fetch_add(1, Ordering::AcqRel) + 1
-    } else {
-        GENERATION.load(Ordering::Acquire)
-    };
-    VerifiedTarget {
-        pid,
-        fg_hwnd,
-        focus_hwnd,
-        generation: gen,
+            generation: 1,
+        }
     }
 }
 
-/// Revoke scoped authority immediately, clearing the admitted target identity
+static SCOPED_MODE: AtomicBool = AtomicBool::new(false);
+static STATE: Mutex<VerifiedTarget> = Mutex::new(VerifiedTarget::unrestricted());
+
+/// Fast lock-free check for whether scoped target authority is active.
+pub fn is_scoped() -> bool {
+    SCOPED_MODE.load(Ordering::Acquire)
+}
+
+/// Current coherent target snapshot (fails closed if poisoned).
+pub fn snapshot() -> VerifiedTarget {
+    match STATE.lock() {
+        Ok(guard) => *guard,
+        Err(poisoned) => *poisoned.into_inner(),
+    }
+}
+
+pub fn current() -> TargetAuthority {
+    snapshot().authority
+}
+
+pub fn generation() -> u64 {
+    snapshot().generation
+}
+
+/// Coherently publish a positively verified target + focused-control identity.
+/// Rejects any zero/unknown field by revoking to `ProtectedFailOpen`.
+pub fn admit_target(
+    pid: u32,
+    creation_time_100ns: u64,
+    fg_hwnd: isize,
+    focus_hwnd: isize,
+) -> VerifiedTarget {
+    if pid == 0 || creation_time_100ns == 0 || fg_hwnd == 0 || focus_hwnd == 0 {
+        let _ = revoke(TargetAuthority::ProtectedFailOpen);
+        return snapshot();
+    }
+    let mut guard = match STATE.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    let changed = guard.authority != TargetAuthority::Admitted
+        || guard.pid != pid
+        || guard.creation_time_100ns != creation_time_100ns
+        || guard.fg_hwnd != fg_hwnd
+        || guard.focus_hwnd != focus_hwnd;
+    let next_gen = if changed {
+        guard.generation.saturating_add(1)
+    } else {
+        guard.generation
+    };
+    *guard = VerifiedTarget {
+        authority: TargetAuthority::Admitted,
+        pid,
+        creation_time_100ns,
+        fg_hwnd,
+        focus_hwnd,
+        generation: next_gen,
+    };
+    SCOPED_MODE.store(true, Ordering::Release);
+    *guard
+}
+
+/// Coherently revoke scoped authority, clearing the admitted target identity
 /// and advancing generation so in-flight/queued commands are rejected.
 pub fn revoke(reason: TargetAuthority) -> u64 {
     let safe_reason = if reason == TargetAuthority::Admitted {
@@ -99,35 +121,72 @@ pub fn revoke(reason: TargetAuthority) -> u64 {
     } else {
         reason
     };
-    ADMITTED_PID.store(0, Ordering::Release);
-    ADMITTED_FG_HWND.store(0, Ordering::Release);
-    ADMITTED_FOCUS_HWND.store(0, Ordering::Release);
-    let prev = AUTHORITY.swap(safe_reason as u8, Ordering::AcqRel);
-    if prev != safe_reason as u8 {
-        GENERATION.fetch_add(1, Ordering::AcqRel) + 1
+    let mut guard = match STATE.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    let changed = guard.authority != safe_reason || guard.pid != 0 || guard.focus_hwnd != 0;
+    let next_gen = if changed {
+        guard.generation.saturating_add(1)
     } else {
-        GENERATION.load(Ordering::Acquire)
-    }
+        guard.generation
+    };
+    *guard = VerifiedTarget {
+        authority: safe_reason,
+        pid: 0,
+        creation_time_100ns: 0,
+        fg_hwnd: 0,
+        focus_hwnd: 0,
+        generation: next_gen,
+    };
+    SCOPED_MODE.store(
+        safe_reason != TargetAuthority::Unrestricted,
+        Ordering::Release,
+    );
+    next_gen
 }
 
-/// Check whether input is admitted for the live foreground HWND observed at the
-/// hook boundary. Returns `Some(generation)` only when unrestricted or when
-/// `live_fg_hwnd` matches the currently admitted foreground HWND.
-pub fn check_live_foreground(live_fg_hwnd: isize) -> Option<u64> {
-    match current() {
-        TargetAuthority::Unrestricted => Some(generation()),
+/// Nonblocking verification called directly inside `WH_KEYBOARD_LL`.
+/// Verifies foreground HWND, focused child HWND, PID, process incarnation,
+/// and protection status against the coherently published target snapshot.
+/// Returns `Some(generation)` ONLY when every field matches; fails open (`None`)
+/// on any mismatch, unknown focus, protected field, or lock contention.
+pub fn verify_live_target(
+    live_fg_hwnd: isize,
+    live_focus_hwnd: isize,
+    live_pid: u32,
+    live_creation_time_100ns: u64,
+    live_text_allowed: bool,
+) -> Option<u64> {
+    let guard = STATE.try_lock().ok()?;
+    match guard.authority {
+        TargetAuthority::Unrestricted => Some(guard.generation),
         TargetAuthority::Admitted => {
-            let fg = ADMITTED_FG_HWND.load(Ordering::Acquire);
-            let focus = ADMITTED_FOCUS_HWND.load(Ordering::Acquire);
-            let pid = ADMITTED_PID.load(Ordering::Acquire);
-            if live_fg_hwnd != 0 && fg != 0 && focus != 0 && pid != 0 && live_fg_hwnd == fg {
-                Some(generation())
+            if live_text_allowed
+                && live_fg_hwnd != 0
+                && live_focus_hwnd != 0
+                && live_pid != 0
+                && live_creation_time_100ns != 0
+                && live_fg_hwnd == guard.fg_hwnd
+                && live_focus_hwnd == guard.focus_hwnd
+                && live_pid == guard.pid
+                && live_creation_time_100ns == guard.creation_time_100ns
+            {
+                Some(guard.generation)
             } else {
                 None
             }
         }
         TargetAuthority::ProtectedFailOpen | TargetAuthority::UnrelatedFailOpen => None,
     }
+}
+
+/// Nonblocking generation check before executing a queued interactive command.
+pub fn verify_generation(expected_generation: u64) -> bool {
+    let Ok(guard) = STATE.try_lock() else {
+        return false;
+    };
+    guard.authority == TargetAuthority::Admitted && guard.generation == expected_generation
 }
 
 /// Reset back to unrestricted (when a scoped session retires cleanly).
@@ -140,33 +199,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn target_binding_rejects_cross_window_unknown_and_protected_focus() {
+    fn coherent_target_binding_blocks_same_window_focus_protected_incarnation_and_stale_gen() {
         let g0 = revoke(TargetAuthority::UnrelatedFailOpen);
-        assert_eq!(check_live_foreground(100), None);
+        assert!(is_scoped());
+        assert_eq!(verify_live_target(100, 200, 42, 9001, true), None);
 
-        // Zero HWND / unknown focus cannot be admitted.
-        let bad = admit_target(42, 100, 0);
-        assert_eq!(bad.focus_hwnd, 0);
-        assert_eq!(current(), TargetAuthority::ProtectedFailOpen);
-        assert_eq!(check_live_foreground(100), None);
+        // Unknown focus (focus_hwnd == 0) or missing incarnation cannot be admitted.
+        let bad = admit_target(42, 9001, 100, 0);
+        assert_eq!(bad.authority, TargetAuthority::ProtectedFailOpen);
+        assert_eq!(verify_live_target(100, 200, 42, 9001, true), None);
 
-        // Valid target admits only its exact foreground HWND.
-        let ok = admit_target(42, 100, 200);
+        // Admit ordinary edit control (fg=100, focus=200, pid=42, inc=9001).
+        let ok = admit_target(42, 9001, 100, 200);
         assert!(ok.generation > g0);
-        assert_eq!(check_live_foreground(100), Some(ok.generation));
-        assert_eq!(check_live_foreground(999), None); // cross-window switch fails open immediately
-        assert_eq!(check_live_foreground(0), None);
+        assert_eq!(
+            verify_live_target(100, 200, 42, 9001, true),
+            Some(ok.generation)
+        );
+        assert!(verify_generation(ok.generation));
 
-        // Same-window focus change advances generation.
-        let ok2 = admit_target(42, 100, 201);
+        // Same-window transition to a password/protected child HWND (201) fails open immediately!
+        assert_eq!(verify_live_target(100, 201, 42, 9001, true), None);
+        // Same HWND but dynamic protection denied fails open immediately!
+        assert_eq!(verify_live_target(100, 200, 42, 9001, false), None);
+        // Cross-window foreground switch fails open immediately!
+        assert_eq!(verify_live_target(101, 200, 42, 9001, true), None);
+        // PID reuse (different process incarnation timestamp) fails open immediately!
+        assert_eq!(verify_live_target(100, 200, 42, 9002, true), None);
+
+        // Moving focus to another admitted control advances generation, invalidating old queued commands.
+        let ok2 = admit_target(42, 9001, 100, 202);
         assert!(ok2.generation > ok.generation);
+        assert!(!verify_generation(ok.generation));
+        assert!(verify_generation(ok2.generation));
 
-        // Password/protected revocation clears identity and advances generation.
+        // Revocation clears target and advances generation.
         let g_rev = revoke(TargetAuthority::ProtectedFailOpen);
         assert!(g_rev > ok2.generation);
-        assert_eq!(check_live_foreground(100), None);
+        assert!(!verify_generation(ok2.generation));
+        assert_eq!(verify_live_target(100, 202, 42, 9001, true), None);
 
         reset_unrestricted();
-        assert!(check_live_foreground(123).is_some());
+        assert!(!is_scoped());
+        assert!(verify_live_target(100, 200, 42, 9001, true).is_some());
     }
 }

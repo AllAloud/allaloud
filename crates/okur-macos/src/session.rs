@@ -96,9 +96,9 @@ mod native_session {
     use super::*;
     use crate::commands::{passive_edit, Command};
     use crate::reader_native::{
-        app_launch_epoch_ms, frontmost_pid, scoped_read, AppSnapshot, AxNotification,
-        NativeSpeechDriver, ReaderError, ScopedAxObserver, ScopedEventTap, TapAuthority, TapSignal,
-        TapSignalKind,
+        app_launch_epoch_ms, frontmost_pid, live_focus_identity, scoped_read, AppSnapshot,
+        AxNotification, NativeSpeechDriver, ReaderError, ScopedAxObserver, ScopedEventTap,
+        TapAuthority, TapSignal, TapSignalKind,
     };
     use okur_core::event::{AccessibilityEvent, FocusEvent};
     use okur_core::speech::SpeechOutput;
@@ -379,7 +379,7 @@ mod native_session {
                         rcpt.protected_refusals = rcpt.protected_refusals.saturating_add(1);
                         return false;
                     }
-                    let _ = auth.admit(snap.pid, snap.element_hash);
+                    let _ = auth.admit(snap.pid, snap.launch_epoch_ms, snap.element_hash);
                     let same_control = last.as_ref().is_some_and(|prev| {
                         prev.element_hash == snap.element_hash
                             && prev.role == snap.role
@@ -457,7 +457,7 @@ mod native_session {
             }
             if config.require_foreground
                 && frontmost_pid() != Some(config.target_pid)
-                && authority.is_admitted_for(config.target_pid).is_some()
+                && authority.snapshot().admitted
             {
                 revoke_session_state(
                     &authority,
@@ -487,9 +487,26 @@ mod native_session {
 
             let mut exit_requested = false;
             while let Ok(sig) = tap_rx.try_recv() {
-                // Re-verify live foreground AND matching authority generation before execution.
-                let live_fg = frontmost_pid().unwrap_or(0);
-                if authority.is_admitted_for(live_fg) != Some(sig.generation) {
+                // Re-verify live focused AX element identity AND exact generation before execution.
+                let Some(live_hash) = live_focus_identity(config.target_pid, launch_ms) else {
+                    revoke_session_state(
+                        &authority,
+                        &mut engine,
+                        &driver,
+                        &mut last_snapshot,
+                        &tap_rx,
+                        &mut receipt,
+                    );
+                    receipt.stale_signals_dropped = receipt.stale_signals_dropped.saturating_add(1);
+                    break;
+                };
+                if !authority.verify_exact(
+                    sig.generation,
+                    config.target_pid,
+                    launch_ms,
+                    sig.element_hash,
+                ) || live_hash != sig.element_hash
+                {
                     receipt.stale_signals_dropped = receipt.stale_signals_dropped.saturating_add(1);
                     continue;
                 }
@@ -500,20 +517,32 @@ mod native_session {
                         break;
                     }
                     TapSignalKind::Command(cmd) => {
-                        if cmd.needs_text()
-                            && !refresh(
+                        if cmd.needs_text() {
+                            if !refresh(
                                 &mut engine,
                                 &mut receipt,
                                 &mut ax_samples,
                                 &mut generation,
                                 &mut last_snapshot,
                                 &authority,
-                            )
-                        {
-                            // Refresh failed: never execute command against stale engine state.
-                            receipt.stale_signals_dropped =
-                                receipt.stale_signals_dropped.saturating_add(1);
-                            continue;
+                            ) {
+                                receipt.stale_signals_dropped =
+                                    receipt.stale_signals_dropped.saturating_add(1);
+                                continue;
+                            }
+                            // CRITICAL: a successful refresh on a DIFFERENT element advances
+                            // generation / changes element_hash and MUST NOT authorize this
+                            // previously queued command.
+                            if !authority.verify_exact(
+                                sig.generation,
+                                config.target_pid,
+                                launch_ms,
+                                sig.element_hash,
+                            ) {
+                                receipt.stale_signals_dropped =
+                                    receipt.stale_signals_dropped.saturating_add(1);
+                                continue;
+                            }
                         }
                         if let Some(mut key) = cmd.engine_key() {
                             command_clock = command_clock.saturating_add(100);
@@ -544,14 +573,16 @@ mod native_session {
             std::thread::sleep(Duration::from_millis(15));
         }
 
-        // Strict independent teardown: revoke authority -> disable/stop tap -> stop observer -> retire speech.
+        // Strict bounded teardown: revoke -> disable/stop tap -> stop observer -> retire speech.
         let _ = authority.revoke();
-        if let Some(t) = tap {
+        let tap_retired_ok = if let Some(t) = tap {
             t.emergency_disable();
-            drop(t);
-        }
+            t.stop_bounded()
+        } else {
+            true
+        };
         receipt.ax_events_dropped = observer.dropped_events();
-        drop(observer);
+        let observer_retired_ok = observer.stop_bounded();
 
         if let Ok(n) = utterance_count.lock() {
             receipt.logical_utterances = *n;
@@ -572,7 +603,11 @@ mod native_session {
                 receipt.speech_idle_on_exit = true;
             }
         }
-        if receipt.speech_errors > 0 || !receipt.speech_idle_on_exit {
+        if !tap_retired_ok
+            || !observer_retired_ok
+            || receipt.speech_errors > 0
+            || !receipt.speech_idle_on_exit
+        {
             receipt.status = "retirement-failed";
         }
         Ok(receipt)
