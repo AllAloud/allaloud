@@ -118,9 +118,14 @@
   - Machine receipt: `EXPLORER_INT_RC=0`, `reads=85`, `logical_utterances=4`, `speech_spoken=4`, `read_p50_ms=19ms`, `submit_p50_ms=48ms`, `hook_retired=true`, `speech_idle=true`, `global_flag_touched=false`.
   - First-person listening (Alexey): confirmed hearing Windows Explorer speak live (`"now it reads, I hear the sound"`).
 
-- **Windows 11 ARM64 OneCore Hebrew (`Microsoft Asaf`, `he-IL`, `okur.exe` SHA-256 `ccbc122cfb781b07c9432a21c85975a01a490d2e26aa2917b4308c6adc89fa10`)**:
+- **Windows 11 ARM64 OneCore EN / HE / RU (`Microsoft Zira` `en-US`, `Microsoft Asaf` `he-IL`, `Microsoft Irina` `ru-RU`; `okur.exe` SHA-256 `ccbc122cfb781b07c9432a21c85975a01a490d2e26aa2917b4308c6adc89fa10`)**:
   - Wired `OneCoreEngine` alongside `Sapi5Engine` inside `VerifiedSapi5` (`crates/okur-windows/src/tts/verified.rs`) with strict exact ID/name matching, zero silent fallback, and generation-safe `switch_voice`. Added regression test `onecore_voice_selection_and_strict_switch_refuses_unknown` (3/3 `verified` tests PASS, ratchets + strict Clippy PASS).
-  - Live Notepad Hebrew test: `INVALID_VOICE_RC=1` (`speech-startup`); `ASAF_HE_RC=0`, `reads=201`, `logical_utterances=3`, `speech_spoken=3`, `speech_errors=0`, `speech_idle=true`, `submit_p50_ms=0ms`, `global_flag_touched=false`. (Russian `ru-RU` voice is not yet registered in the Parallels VM's `Speech_OneCore` or `Speech` hives.)
+  - Live Notepad EN/HE/RU receipts (`0` errors, `speech_idle=true`, `global_flag_touched=false`):
+    - `INVALID_VOICE_RC=1` (`speech-startup`)
+    - **EN (`Microsoft Zira`)**: `EN_RC=0`, `reads=325`, `logical_utterances=5`, `speech_spoken=5`, `read_p50_ms=0ms`, `submit_p50_ms=0ms`
+    - **HE (`Microsoft Asaf`)**: `HE_RC=0`, `reads=336`, `logical_utterances=5`, `speech_spoken=5`, `read_p50_ms=0ms`, `submit_p50_ms=0ms`
+    - **RU (`Microsoft Irina`)**: `RU_RC=0`, `reads=334`, `logical_utterances=5`, `speech_spoken=5`, `read_p50_ms=0ms`, `submit_p50_ms=0ms`
+  - First-person listening (Alexey): confirmed hearing all three voices — English, Hebrew, and Russian — on Windows 11 ARM64 Notepad (noting English spoke 2 lines/clauses while Hebrew and Russian spoke the first line under the fixed line-1 probe).
 
 ## Honest Platform Dispositions
 
