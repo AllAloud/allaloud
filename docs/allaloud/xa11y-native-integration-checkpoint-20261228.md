@@ -85,6 +85,9 @@ Following independent review of `438de16e44216be47ca5c88a893dde47e45c6581` (CI r
 - **Native qualification packaging (`dd64375e` cherry-picked as `b5fb821b`)**:
   - Verified `tests/packaging` (5/5 Python unit tests) and wired packaging tests, macOS `AllAloud Settings Preview.app` ZIP staging, and Windows `qualification.py windows` staging into `.github/workflows/xa11y-foundation.yml`.
   - Built and verified `AllAloud Settings Preview.app` on Apple Silicon (input `okur-macos-ui` SHA-256 `7a9546cb0169774b1b545cf1ae4d1f7572988f3268c1bcf6e54c9a7756204a2e`, verified ZIP SHA-256 `9018e744fe82452f196c2d0bd111518f9f6b06d73656a4fb604b6828ada0c128`, strict deep signature and manifest verified).
+- **Hook generation-carry race & supervisor forced-recovery follow-up**:
+  - Carried the exact generation verified by `verify_live_target` on the `WH_KEYBOARD_LL` thread via a lock-free thread-local (`target_gate::set_hook_thread_generation` / `hook_thread_generation`), removing all blocking mutex calls from the hook callback; added `scoped_reader::revalidate_live_command_target` before executing any queued command in `preview.rs`.
+  - Verified real macOS independent supervisor forced-recovery against a live `TextEdit` session (`target_pid=38931`, owned child `child_pid=38942`, `alive_before=True`, `alive_after=False`, `exit_code=-9`, `lingering_macos_lab=0`).
 
 ## Owner-authorized tests ready to run
 
@@ -96,9 +99,9 @@ Keep VoiceOver / incumbent Windows reader available. No global auto-start or per
      - `sleep 5; target/debug/macos-lab --fixture-text <PID> 6`
      - `sleep 5; target/debug/macos-lab --fixture-speak <PID>`
      - Focus the secure field, then `sleep 5; target/debug/macos-lab --fixture-protected <PID>`
-  3. Real TextEdit audible + opt-in tap check:
+  3. Real TextEdit audible + opt-in tap check (with required supervisor closed-pipe handshake):
      - `target/debug/macos-lab --app-read <TEXTEDIT_PID> --speak`
-     - `target/debug/macos-lab --session --pid <TEXTEDIT_PID> --duration-ms 15000 --speak --allow-tap --stop-file /tmp/aa-stop` (test `Ctrl+Shift+Cmd+Tab/T/L/K/Space/Esc` and `touch /tmp/aa-stop`).
+     - `LEASE=0123456789abcdef0123456789abcdef; printf 'AllAloud-macos-session-v1 %s\n' "$LEASE" | target/debug/macos-lab --session --pid <TEXTEDIT_PID> --await-supervisor --lease-id "$LEASE" --duration-ms 15000 --speak --allow-tap --stop-file /tmp/aa-stop` (test `Ctrl+Shift+Cmd+Tab/T/L/K/Space/Esc` and `touch /tmp/aa-stop` or independent supervisor termination).
 - **Windows 11 ARM64 audible & interactive checks**:
   1. Run `okur.exe supervised-session --await-supervisor --lease-id <32-hex> --target-pid <NOTEPAD_PID> --hold-ms 15000 --speak --voice "Microsoft Zira Desktop - English (United States)"` (with closed-pipe frame `AllAloud-supervised-session-v1 <lease_id>\n`) and verify audible speech, interruption, and `okur.exe stop-preview --lease-id <32-hex>` retirement.
   2. Repeat with `--allow-hook` to verify fail-open typing in Notepad and password fields.

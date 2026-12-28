@@ -292,10 +292,10 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
             if !is_okur_chord && !is_silence {
                 return KeyAction::PassThrough;
             }
-            if target_gate::current() != TargetAuthority::Admitted {
+            // Carry the exact generation verified at the hook boundary (zero locks).
+            let Some(gen) = target_gate::hook_thread_generation() else {
                 return KeyAction::PassThrough;
-            }
-            let gen = target_gate::generation();
+            };
             if tx.try_send((gen, ev)).is_ok() && is_okur_chord {
                 KeyAction::Consume
             } else {
@@ -407,10 +407,15 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
             }
         }
 
-        // Execute admitted interactive keyboard commands only if coherent target
-        // authority and generation still match.
+        // Execute admitted interactive keyboard commands ONLY after revalidating
+        // live focused control, incarnation, protection, and exact original generation.
         while let Ok((cmd_gen, key)) = cmd_rx.try_recv() {
-            if target_gate::verify_generation(cmd_gen) {
+            if okur_windows::scoped_reader::revalidate_live_command_target(
+                incarnation,
+                args.require_foreground,
+                cmd_gen,
+            ) && target_gate::verify_generation(cmd_gen)
+            {
                 engine.handle_key_event(&key);
                 interactive_commands = interactive_commands.saturating_add(1);
             } else {

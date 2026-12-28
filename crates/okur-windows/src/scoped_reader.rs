@@ -236,6 +236,59 @@ fn focused_hwnd_for_thread(tid: u32) -> Option<HWND> {
     Some(gui.hwndFocus)
 }
 
+/// Fast non-content live focus revalidation before executing a queued command.
+/// Confirms that the current foreground HWND, focused child HWND, process
+/// incarnation, and non-protected status still match `expected` and the
+/// coherently admitted `expected_generation`.
+pub fn revalidate_live_command_target(
+    expected: ProcessIncarnation,
+    require_foreground: bool,
+    expected_generation: u64,
+) -> bool {
+    if process_incarnation(expected.pid) != Some(expected) {
+        let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
+        return false;
+    }
+    // SAFETY: read-only foreground window query.
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.0.is_null() {
+        let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
+        return false;
+    }
+    let mut fg_pid: u32 = 0;
+    // SAFETY: valid out-pointer for PID.
+    let fg_tid = unsafe { GetWindowThreadProcessId(fg, Some(&mut fg_pid)) };
+    if require_foreground && fg_pid != expected.pid {
+        let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
+        return false;
+    }
+    let Some(focus_hwnd) = focused_hwnd_for_thread(fg_tid) else {
+        let _ = target_gate::revoke(TargetAuthority::ProtectedFailOpen);
+        return false;
+    };
+    let mut focus_pid: u32 = 0;
+    // SAFETY: verify focus HWND belongs to the exact target PID.
+    unsafe {
+        let _ = GetWindowThreadProcessId(focus_hwnd, Some(&mut focus_pid));
+    }
+    if focus_pid != expected.pid {
+        let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
+        return false;
+    }
+    let allowed = native_window_text_allowed(focus_hwnd);
+    if !allowed {
+        let _ = target_gate::revoke(TargetAuthority::ProtectedFailOpen);
+        return false;
+    }
+    target_gate::verify_live_target(
+        fg.0 as isize,
+        focus_hwnd.0 as isize,
+        expected.pid,
+        expected.creation_time_100ns,
+        allowed,
+    ) == Some(expected_generation)
+}
+
 /// Perform one strictly scoped observation of `expected` process incarnation.
 /// Revalidates exact foreground HWND, focused HWND, process incarnation, and
 /// non-protected status before AND after content acquisition.

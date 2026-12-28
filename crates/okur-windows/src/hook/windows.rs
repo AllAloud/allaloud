@@ -560,6 +560,7 @@ unsafe fn handle_keyboard(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT
     // Protected/unknown or out-of-scope target fail-open: verify live foreground
     // HWND, focused child HWND, PID/incarnation, and protection status directly
     // at the hook boundary before translating characters or invoking the callback.
+    let mut verified_hook_gen: u64 = 0;
     if super::target_gate::is_scoped() {
         use windows::Win32::UI::WindowsAndMessaging::{
             GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
@@ -583,17 +584,16 @@ unsafe fn handle_keyboard(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT
         let live_incarnation = crate::scoped_reader::process_incarnation(focus_pid)
             .map_or(0, |inc| inc.creation_time_100ns);
         let live_allowed = crate::uia_bridge::native_window_text_allowed(live_focus);
-        if super::target_gate::verify_live_target(
+        let Some(gen) = super::target_gate::verify_live_target(
             live_fg.0 as isize,
             live_focus.0 as isize,
             focus_pid,
             live_incarnation,
             live_allowed,
-        )
-        .is_none()
-        {
+        ) else {
             return CallNextHookEx(None, ncode, wparam, lparam);
-        }
+        };
+        verified_hook_gen = gen;
     }
 
     // Ctrl with Alt is AltGr (right Alt, which Windows reports with a left Ctrl): it types a
@@ -607,11 +607,13 @@ unsafe fn handle_keyboard(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT
 
     let mut action = KeyAction::PassThrough;
     let started = std::time::Instant::now();
+    super::target_gate::set_hook_thread_generation(verified_hook_gen);
     if let Ok(mut cb_guard) = ACTIVE_CALLBACK.try_lock() {
         if let Some(ref mut cb) = *cb_guard {
             action = cb(event);
         }
     }
+    super::target_gate::set_hook_thread_generation(0);
     let took = started.elapsed();
     if INTERCEPTION.enabled() && needs_reinstall(took) {
         tracing::warn!(

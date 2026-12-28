@@ -4,8 +4,27 @@
 //! Hook verification is strictly nonblocking (`try_lock` fails open on contention)
 //! and checks live foreground HWND, focused child HWND, PID/incarnation, protection
 //! status, and generation before any character translation or key consumption.
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+
+thread_local! {
+    /// Exact generation verified by `verify_live_target` on the WH_KEYBOARD_LL
+    /// thread for the currently executing hook callback. Zero locks, zero TOCTOU.
+    static HOOK_VERIFIED_GEN: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Bind the verified generation for the duration of one hook callback on this thread.
+pub fn set_hook_thread_generation(gen: u64) {
+    HOOK_VERIFIED_GEN.with(|cell| cell.set(gen));
+}
+
+/// Read the exact generation verified by the hook boundary on this thread without
+/// acquiring any mutex. Returns `None` if no verified generation is active.
+pub fn hook_thread_generation() -> Option<u64> {
+    let gen = HOOK_VERIFIED_GEN.with(Cell::get);
+    (gen != 0).then_some(gen)
+}
 
 /// Target authority mode for the native keyboard hook.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -242,5 +261,29 @@ mod tests {
         reset_unrestricted();
         assert!(!is_scoped());
         assert!(verify_live_target(100, 200, 42, 9001, true).is_some());
+    }
+
+    #[test]
+    fn hook_thread_generation_carries_original_verified_generation_without_locking() {
+        assert_eq!(hook_thread_generation(), None);
+        let ok = admit_target(42, 9001, 100, 200);
+        let Some(verified_gen) = verify_live_target(100, 200, 42, 9001, true) else {
+            assert!(verify_live_target(100, 200, 42, 9001, true).is_some());
+            return;
+        };
+        set_hook_thread_generation(verified_gen);
+        assert_eq!(hook_thread_generation(), Some(ok.generation));
+
+        // Even if focus moves concurrently and advances STATE's generation, the
+        // hook callback carries the ORIGINAL verified generation (which is then
+        // rejected at execution time by verify_generation!).
+        let next = admit_target(42, 9001, 100, 201);
+        assert!(next.generation > verified_gen);
+        assert_eq!(hook_thread_generation(), Some(verified_gen));
+        assert!(!verify_generation(verified_gen));
+
+        set_hook_thread_generation(0);
+        assert_eq!(hook_thread_generation(), None);
+        reset_unrestricted();
     }
 }
