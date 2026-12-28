@@ -522,8 +522,19 @@ mod native_session {
                     rcpt.permission_denials = rcpt.permission_denials.saturating_add(1);
                     false
                 }
-                Err(ReaderError::WrongTarget | ReaderError::Stale) => {
+                Err(ReaderError::WrongTarget) => {
                     revoke_session_state(auth, eng, &driver, last, doc_hash, &tap_rx, rcpt);
+                    rcpt.stale_rejections = rcpt.stale_rejections.saturating_add(1);
+                    false
+                }
+                Err(ReaderError::Stale) => {
+                    // If the target app is no longer frontmost, revoke immediately.
+                    // Otherwise (transient selection/text change mid-read), drop this
+                    // stale snapshot without wiping `last` so the window title is not
+                    // spuriously re-announced while navigating.
+                    if config.require_foreground && !is_pid_frontmost(config.target_pid) {
+                        revoke_session_state(auth, eng, &driver, last, doc_hash, &tap_rx, rcpt);
+                    }
                     rcpt.stale_rejections = rcpt.stale_rejections.saturating_add(1);
                     false
                 }
@@ -545,7 +556,9 @@ mod native_session {
             &authority,
         );
 
-        let mut command_clock: u64 = 1000;
+        let session_start = Instant::now();
+        let now_ms =
+            || -> u64 { 1000u64.saturating_add(session_start.elapsed().as_millis() as u64) };
         let mut last_poll = Instant::now();
         while Instant::now() < deadline {
             if let Some(ref stop_path) = config.stop_file {
@@ -667,17 +680,15 @@ mod native_session {
                             }
                         }
                         if let Some(mut key) = cmd.engine_key() {
-                            command_clock = command_clock.saturating_add(100);
-                            key.time_ms = command_clock;
+                            key.time_ms = now_ms();
                             engine.handle_key_event(&key);
                             receipt.interactive_commands =
                                 receipt.interactive_commands.saturating_add(1);
                         }
                     }
                     TapSignalKind::Browse(bcmd) => {
-                        command_clock = command_clock.saturating_add(100);
                         let mut key = bcmd.engine_key();
-                        key.time_ms = command_clock;
+                        key.time_ms = now_ms();
                         if bcmd == BrowseCommand::Activate {
                             let target_elem = engine.cursor.current_node().and_then(|node| {
                                 (node.role.is_interactive_control()
@@ -726,8 +737,7 @@ mod native_session {
                     }
                     TapSignalKind::PassiveEdit(code, flags) => {
                         if let Some(mut key) = passive_edit(code, flags) {
-                            command_clock = command_clock.saturating_add(50);
-                            key.time_ms = command_clock;
+                            key.time_ms = now_ms();
                             engine.handle_key_event(&key);
                         }
                     }
@@ -1067,5 +1077,39 @@ mod tests {
         // Any speech error or non-idle exit MUST FAIL.
         assert!(!speech_delivery_qualified(5, 5, 5, 0, 1, 0, true));
         assert!(!speech_delivery_qualified(5, 5, 5, 0, 0, 0, false));
+    }
+
+    #[test]
+    fn real_elapsed_timestamps_prevent_accidental_double_press_spelling() {
+        let speech = CaptureSpeech::default();
+        let root = AomNode::new(0, Role::Document);
+        let mut engine = ScreenReaderEngine::new(
+            VirtualCursor::new(VirtualBuffer::from_aom(&root)),
+            Box::new(speech.clone()),
+        );
+        engine.app_mode = okur_core::engine::AppMode::NativeControl;
+        let doc = "First line.\nSecond line.\nThird line.\n";
+        let mut focus = FocusEvent::new(Role::Edit).with_name("Notes");
+        focus.multi_line = true;
+        focus.text = context(doc.to_owned(), 0, 0);
+        engine.handle_accessibility_event(&AccessibilityEvent::Focus(focus));
+        speech.take();
+
+        // Consecutive Say Line commands > 350ms apart MUST read the line, never spell it.
+        if let Some(mut k1) = Command::Line.engine_key() {
+            k1.time_ms = 1000;
+            engine.handle_key_event(&k1);
+            let s1 = speech.take();
+            assert!(s1.contains("First line"), "got: {s1}");
+        }
+        if let Some(mut k2) = Command::Line.engine_key() {
+            k2.time_ms = 2500;
+            engine.handle_key_event(&k2);
+            let s2 = speech.take();
+            assert!(
+                s2.contains("First line"),
+                "expected whole line (not spelled), got: {s2}"
+            );
+        }
     }
 }

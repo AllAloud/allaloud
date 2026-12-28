@@ -132,6 +132,12 @@
   - *Fix*: Added `is_richedit_class` CRLF→LF normalization before mapping `EM_GETSEL` UTF-16 offsets to scalar indices, plus regression test `richedit_crlf_em_getsel_offsets_land_on_exact_lines_en_he_ru` (`scoped_reader` 5/5 PASS, strict Clippy PASS).
   - *Re-test receipts*: EN (`Microsoft Zira`), HE (`Microsoft Asaf`), RU (`Microsoft Irina`) each `rc=0`, `interactive_commands=3`, `logical_utterances=4`, `speech_spoken=4`, `speech_errors=0`, `read_p50_ms=0ms`, `submit_p50_ms=0ms`, `hook_retired=true`, `speech_idle=true`.
   - *First-person listening (Alexey)*: confirmed `"Wow, now it was perfect!"` — accurate Line 1 → Line 2 → Line 3 reading in English, Hebrew, and Russian.
+- **macOS TextEdit 3-line EN / HE / RU interactive keyboard navigation & double-press spelling fix (`crates/okur-macos/src/session.rs`)**:
+  - *Symptom*: First run spelled lines letter by letter in Hebrew/Russian and repeated the window title in English.
+  - *Root causes*: (1) `run_session` used a synthetic `command_clock += 100` (< `DOUBLE_PRESS_MS = 350`), causing consecutive `Say Line` presses seconds apart to trigger double-press spelling; (2) transient `ReaderError::Stale` during caret movement wiped `last_snapshot = None`, triggering spurious title re-announcements.
+  - *Fix*: Switched `key.time_ms` to real monotonic wall-clock `session_start.elapsed()`, kept full revocation on `WrongTarget`/`Protected`/`PermissionDenied` while dropping only transient same-foreground `Stale` snapshots, and added regression test `real_elapsed_timestamps_prevent_accidental_double_press_spelling` (`okur-macos` 40/40 PASS, strict Clippy PASS).
+  - *Re-test receipts*: EN (Samantha), HE (Carmit), RU (Milena) each `rc=0`, `interactive_commands=3`, `ax_p50_ms=3ms`, `onset_p50_ms=0ms`, `speech_errors=0`, `speech_idle=true`.
+  - *First-person listening (Alexey)*: confirmed much better across all three languages with all three lines pronounced accurately in English, Hebrew, and Russian (no accidental spelling; second line spoke on both `DownArrow` passive navigation and the explicit `Say Line` command as expected).
 
 ## Honest Platform Dispositions
 
