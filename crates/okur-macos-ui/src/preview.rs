@@ -527,4 +527,20 @@ mod tests {
         assert!(root.save(&Settings::default()).is_err());
         Ok(())
     }
+
+    #[test]
+    fn corrupt_settings_file_loads_defaults_and_save_refuses_to_clobber() -> io::Result<()> {
+        let path = test_path("corrupt-profile")?;
+        let root = IsolatedProfile::create(&path)?;
+        let _cleanup = Cleanup(path.clone());
+        fs::write(path.join("settings.toml"), "[voice\nrate = ???")?;
+        let loaded = SettingsFolder::at(&path).load().resolve(None, None);
+        assert_eq!(loaded, Settings::default());
+        let mut modified = Settings::default();
+        modified.voice.rate = -4;
+        assert!(root.save(&modified).is_err());
+        let preserved = fs::read_to_string(path.join("settings.toml"))?;
+        assert_eq!(preserved, "[voice\nrate = ???");
+        Ok(())
+    }
 }

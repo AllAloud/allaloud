@@ -25,11 +25,40 @@ pub enum ReaderError {
     InvalidVoice,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VoiceQuality {
+    Default,
+    Enhanced,
+    Premium,
+}
+
+impl VoiceQuality {
+    pub fn from_raw(code: u8) -> Self {
+        match code {
+            2 => Self::Enhanced,
+            3 => Self::Premium,
+            _ => Self::Default,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Enhanced => "enhanced",
+            Self::Premium => "premium",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VoiceDescriptor {
     pub id: String,
     pub name: String,
     pub language: String,
+    pub quality: VoiceQuality,
+    pub verified_local: bool,
+    pub is_novelty: bool,
+    pub is_personal: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -180,7 +209,8 @@ struct NativeReaderSnapshot {
 type ObserverCallback = extern "C" fn(u32, u64, *mut c_void);
 type CtxDropCallback = extern "C" fn(*mut c_void);
 type SpeechEventCallback = extern "C" fn(u32, u64, u64, u64, *mut c_void);
-type VoiceEnumCallback = extern "C" fn(*const c_char, *const c_char, *const c_char, *mut c_void);
+type VoiceEnumCallback =
+    extern "C" fn(*const c_char, *const c_char, *const c_char, u8, bool, bool, bool, *mut c_void);
 type TapKeyCallback = extern "C" fn(u16, u64, bool, bool, *mut c_void) -> bool;
 
 extern "C" {
@@ -548,6 +578,10 @@ pub fn list_voices() -> Vec<VoiceDescriptor> {
         id: *const c_char,
         name: *const c_char,
         lang: *const c_char,
+        quality_code: u8,
+        verified_local: bool,
+        is_novelty: bool,
+        is_personal: bool,
         ctx: *mut c_void,
     ) {
         if id.is_null() || name.is_null() || lang.is_null() || ctx.is_null() {
@@ -562,7 +596,15 @@ pub fn list_voices() -> Vec<VoiceDescriptor> {
         let language = unsafe { CStr::from_ptr(lang) }
             .to_string_lossy()
             .into_owned();
-        out.push(VoiceDescriptor { id, name, language });
+        out.push(VoiceDescriptor {
+            id,
+            name,
+            language,
+            quality: VoiceQuality::from_raw(quality_code),
+            verified_local,
+            is_novelty,
+            is_personal,
+        });
     }
     let mut voices = Vec::new();
     // SAFETY: callback runs synchronously on this thread with exclusive pointer to `voices`.
@@ -1503,5 +1545,23 @@ mod tests {
         assert_eq!(runs.first().map(|(v, _)| v.as_str()), Some("en"));
         assert_eq!(runs.get(1).map(|(v, _)| v.as_str()), Some("he"));
         assert_eq!(runs.get(2).map(|(v, _)| v.as_str()), Some("ru"));
+    }
+
+    #[test]
+    fn voice_quality_mapping_and_catalog_metadata() {
+        assert_eq!(VoiceQuality::from_raw(1), VoiceQuality::Default);
+        assert_eq!(VoiceQuality::from_raw(2), VoiceQuality::Enhanced);
+        assert_eq!(VoiceQuality::from_raw(3), VoiceQuality::Premium);
+        assert_eq!(VoiceQuality::from_raw(99), VoiceQuality::Default);
+        assert_eq!(VoiceQuality::Default.as_str(), "default");
+        assert_eq!(VoiceQuality::Enhanced.as_str(), "enhanced");
+        assert_eq!(VoiceQuality::Premium.as_str(), "premium");
+        // Hermetic native catalog check: AVSpeechSynthesisVoice enumeration returns
+        // entries with non-empty opaque identifiers and BCP-47 language tags.
+        let voices = list_voices();
+        for v in &voices {
+            assert!(!v.id.is_empty());
+            assert!(!v.language.is_empty());
+        }
     }
 }

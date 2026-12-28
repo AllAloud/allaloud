@@ -1156,7 +1156,16 @@ bool aa_macos_speech_destroy(void *handle) {
     return idle;
 }
 
-typedef void (*AAVoiceEnumCallback)(const char *id_utf8, const char *name_utf8, const char *lang_utf8, void *ctx);
+typedef void (*AAVoiceEnumCallback)(
+    const char *id_utf8,
+    const char *name_utf8,
+    const char *lang_utf8,
+    uint8_t quality_code,
+    bool verified_local,
+    bool is_novelty,
+    bool is_personal,
+    void *ctx
+);
 
 void aa_macos_list_voices(AAVoiceEnumCallback cb, void *ctx) {
     if (!cb) return;
@@ -1167,9 +1176,25 @@ void aa_macos_list_voices(AAVoiceEnumCallback cb, void *ctx) {
                 const char *vid = v.identifier.UTF8String;
                 const char *vname = v.name.UTF8String;
                 const char *vlang = v.language.UTF8String;
-                if (vid && vname && vlang) {
-                    cb(vid, vname, vlang, ctx);
+                if (!vid || !vname || !vlang) continue;
+                uint8_t quality_code = 1;
+                if (v.quality == AVSpeechSynthesisVoiceQualityEnhanced) {
+                    quality_code = 2;
+                } else if (@available(macOS 13.0, *)) {
+                    if (v.quality == AVSpeechSynthesisVoiceQualityPremium) {
+                        quality_code = 3;
+                    }
                 }
+                AVSpeechSynthesisVoice *roundtrip = [AVSpeechSynthesisVoice voiceWithIdentifier:v.identifier];
+                bool verified_local = (roundtrip != nil && [roundtrip.identifier isEqualToString:v.identifier]);
+                bool is_novelty = false;
+                bool is_personal = false;
+                if (@available(macOS 14.0, *)) {
+                    AVSpeechSynthesisVoiceTraits traits = v.voiceTraits;
+                    is_novelty = (traits & AVSpeechSynthesisVoiceTraitIsNoveltyVoice) != 0;
+                    is_personal = (traits & AVSpeechSynthesisVoiceTraitIsPersonalVoice) != 0;
+                }
+                cb(vid, vname, vlang, quality_code, verified_local, is_novelty, is_personal, ctx);
             }
         } @catch (NSException *ex) {
             (void)ex;

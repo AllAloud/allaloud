@@ -123,7 +123,12 @@ fn run() -> i32 {
                 }
             }
         }
-        Some("--list-voices") if args.next().is_none() => {
+        Some("--list-voices") => {
+            let catalog_json = match args.next().as_deref() {
+                None => false,
+                Some("--catalog-json") if args.next().is_none() => true,
+                _ => return 2,
+            };
             let voices = okur_macos::reader_native::list_voices();
             let en = voices
                 .iter()
@@ -137,10 +142,28 @@ fn run() -> i32 {
                 .iter()
                 .filter(|v| v.language.starts_with("ru"))
                 .count();
+            let verified_local = voices.iter().filter(|v| v.verified_local).count();
             println!(
-                "{{\"event\":\"voices\",\"total\":{},\"en\":{en},\"he\":{he},\"ru\":{ru}}}",
+                "{{\"event\":\"voices\",\"total\":{},\"verified_local\":{verified_local},\"en\":{en},\"he\":{he},\"ru\":{ru}}}",
                 voices.len()
             );
+            if catalog_json {
+                for v in voices.iter().filter(|v| {
+                    v.language.starts_with("en")
+                        || v.language.starts_with("he")
+                        || v.language.starts_with("ru")
+                }) {
+                    println!(
+                        "{{\"event\":\"voice_catalog_entry\",\"id\":\"{}\",\"language\":\"{}\",\"quality\":\"{}\",\"verified_local\":{},\"is_novelty\":{},\"is_personal\":{}}}",
+                        v.id.replace('"', "\\\""),
+                        v.language.replace('"', "\\\""),
+                        v.quality.as_str(),
+                        v.verified_local,
+                        v.is_novelty,
+                        v.is_personal
+                    );
+                }
+            }
             0
         }
         Some("--app-read") => {
