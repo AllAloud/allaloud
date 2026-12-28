@@ -662,7 +662,7 @@ mod native_session {
                     }
                     TapSignalKind::Command(cmd) => {
                         if cmd.needs_text() {
-                            if !refresh(
+                            let mut refreshed = refresh(
                                 &mut engine,
                                 &mut receipt,
                                 &mut ax_samples,
@@ -671,7 +671,33 @@ mod native_session {
                                 &mut last_snapshot,
                                 &mut web_doc_hash,
                                 &authority,
-                            ) {
+                            );
+                            // Single bounded retry (20 ms) ONLY for transient same-target
+                            // stale reads (authority still intact and frontmost), never on
+                            // protected, permission-denied, or wrong-target revocations.
+                            if !refreshed
+                                && authority.verify_exact(
+                                    sig.generation,
+                                    config.target_pid,
+                                    launch_ms,
+                                    sig.element_hash,
+                                )
+                                && (!config.require_foreground
+                                    || is_pid_frontmost(config.target_pid))
+                            {
+                                pump_runloop_ms(20);
+                                refreshed = refresh(
+                                    &mut engine,
+                                    &mut receipt,
+                                    &mut ax_samples,
+                                    &mut web_samples,
+                                    &mut generation,
+                                    &mut last_snapshot,
+                                    &mut web_doc_hash,
+                                    &authority,
+                                );
+                            }
+                            if !refreshed {
                                 receipt.stale_signals_dropped =
                                     receipt.stale_signals_dropped.saturating_add(1);
                                 continue;

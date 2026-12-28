@@ -237,7 +237,12 @@ impl TtsEngine for Sapi5Engine {
     }
 
     fn get_rate(&self) -> i32 {
-        self.rate
+        // Live COM readback of the active SAPI 5 rate, falling back to the
+        // last applied rate only if the COM query itself fails.
+        let mut rate = self.rate;
+        // SAFETY: read-only COM getter writing into a valid local i32.
+        let _ = unsafe { self.voice.GetRate(&mut rate) };
+        rate
     }
 
     fn set_volume(&mut self, volume: u16) -> Result<(), TtsError> {
@@ -276,11 +281,7 @@ impl TtsEngine for Sapi5Engine {
     fn get_voices(&self) -> Vec<VoiceInfo> {
         voice_tokens()
             .into_iter()
-            .map(|(id, name, _)| VoiceInfo {
-                id,
-                name,
-                language: None,
-            })
+            .map(|(id, name, language, _)| VoiceInfo { id, name, language })
             .collect()
     }
 
@@ -288,8 +289,8 @@ impl TtsEngine for Sapi5Engine {
     fn set_voice(&mut self, voice_id: &str) -> Result<(), TtsError> {
         let found = voice_tokens()
             .into_iter()
-            .find(|(id, name, _)| id == voice_id || name == voice_id);
-        let Some((_, _, token)) = found else {
+            .find(|(id, name, _, _)| id == voice_id || name == voice_id);
+        let Some((_, _, _, token)) = found else {
             return Err(TtsError::VoiceNotFound(voice_id.to_string()));
         };
         // SAFETY: a voice token SAPI enumerated, handed to the voice that uses it.
@@ -307,12 +308,51 @@ impl TtsEngine for Sapi5Engine {
     }
 }
 
-/// SAPI's voice tokens: id, description and the token, in SAPI's order.
+/// Map SAPI 5's `Attributes\Language` hex LCID list (e.g. `"409"`, `"409;9"`,
+/// `"40D"`, `"419"`) to a conservative BCP-47 tag. Returns `None` for unknown
+/// or malformed LCIDs rather than guessing.
+pub(crate) fn lcid_attribute_to_bcp47(attr: &str) -> Option<String> {
+    let first = attr.split(';').next()?.trim();
+    if first.is_empty() {
+        return None;
+    }
+    let lcid = u32::from_str_radix(first, 16).ok()?;
+    let tag = match lcid {
+        0x0409 => "en-US",
+        0x0809 => "en-GB",
+        0x0C09 => "en-AU",
+        0x1009 => "en-CA",
+        0x040D => "he-IL",
+        0x0419 => "ru-RU",
+        0x0422 => "uk-UA",
+        0x0407 => "de-DE",
+        0x040C => "fr-FR",
+        0x0C0A | 0x040A => "es-ES",
+        0x080A => "es-MX",
+        0x0410 => "it-IT",
+        0x0416 => "pt-BR",
+        0x0816 => "pt-PT",
+        0x0411 => "ja-JP",
+        0x0804 => "zh-CN",
+        0x0404 => "zh-TW",
+        0x0412 => "ko-KR",
+        0x0401 => "ar-SA",
+        0x0415 => "pl-PL",
+        0x0413 => "nl-NL",
+        _ => return None,
+    };
+    Some(tag.to_owned())
+}
+
+/// SAPI's voice tokens: id, description, optional BCP-47 language from
+/// `Attributes\Language`, and the token, in SAPI's order.
 fn voice_tokens() -> Vec<(
     String,
     String,
+    Option<String>,
     windows::Win32::Media::Speech::ISpObjectToken,
 )> {
+    use windows::core::w;
     use windows::Win32::Media::Speech::{
         ISpObjectToken, ISpObjectTokenCategory, SpObjectTokenCategory, SPCAT_VOICES,
     };
@@ -348,7 +388,13 @@ fn voice_tokens() -> Vec<(
                 .GetStringValue(PCWSTR::null())
                 .map(owned)
                 .unwrap_or_default();
-            voices.push((id, name, token));
+            let language = token
+                .OpenKey(w!("Attributes"))
+                .ok()
+                .and_then(|attrs| attrs.GetStringValue(w!("Language")).ok())
+                .map(owned)
+                .and_then(|raw| lcid_attribute_to_bcp47(&raw));
+            voices.push((id, name, language, token));
         }
     }
     voices
@@ -383,4 +429,36 @@ fn pitched_xml(text: &str, pitch: i32) -> String {
         "<pitch middle=\"{}\">{escaped}</pitch>",
         pitch.clamp(-10, 10)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sapi5_lcid_attribute_maps_known_languages_and_rejects_unknown() {
+        assert_eq!(lcid_attribute_to_bcp47("409").as_deref(), Some("en-US"));
+        assert_eq!(lcid_attribute_to_bcp47("409;9").as_deref(), Some("en-US"));
+        assert_eq!(lcid_attribute_to_bcp47("40D").as_deref(), Some("he-IL"));
+        assert_eq!(lcid_attribute_to_bcp47("40d").as_deref(), Some("he-IL"));
+        assert_eq!(lcid_attribute_to_bcp47("419").as_deref(), Some("ru-RU"));
+        assert_eq!(lcid_attribute_to_bcp47(""), None);
+        assert_eq!(lcid_attribute_to_bcp47("zzzz"), None);
+        assert_eq!(lcid_attribute_to_bcp47("FFFF"), None);
+    }
+
+    #[test]
+    fn sapi5_com_rate_readback_and_voice_languages_are_populated() {
+        let Ok(mut engine) = Sapi5Engine::new() else {
+            return;
+        };
+        if engine.set_rate(2).is_ok() {
+            assert_eq!(engine.get_rate(), 2);
+        }
+        let voices = engine.get_voices();
+        assert!(
+            voices.iter().any(|v| v.language.is_some()),
+            "expected at least one SAPI 5 voice with resolved BCP-47 language tag"
+        );
+    }
 }

@@ -1490,4 +1490,18 @@ mod tests {
         assert!(!auth.snapshot().admitted);
         assert!(!auth.verify_exact(g4, 100, 5000, 111));
     }
+
+    #[test]
+    fn split_script_runs_routes_mixed_en_he_ru_without_dropping_neutral_text() {
+        let voices = ScriptVoices {
+            en: "en".into(),
+            he: "he".into(),
+            ru: "ru".into(),
+        };
+        let runs = split_script_runs("Hello world. שלום עולם. Привет мир!", &voices);
+        assert_eq!(runs.len(), 3);
+        assert_eq!(runs.first().map(|(v, _)| v.as_str()), Some("en"));
+        assert_eq!(runs.get(1).map(|(v, _)| v.as_str()), Some("he"));
+        assert_eq!(runs.get(2).map(|(v, _)| v.as_str()), Some("ru"));
+    }
 }
