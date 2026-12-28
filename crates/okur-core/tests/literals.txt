@@ -607,6 +607,18 @@ okur-ui/src/wizard.rs: "next"
 okur-ui/src/wizard.rs: "finish"
 okur-ui/src/win32.rs: "{folder}\shell32.dll"
 
+# BCP 47 language/script identifiers and opaque native provider keys, never spoken or shown.
+okur-core/src/settings/multilingual.rs: "en"
+okur-core/src/settings/multilingual.rs: "Latn"
+okur-core/src/settings/multilingual.rs: "he"
+okur-core/src/settings/multilingual.rs: "iw"
+okur-core/src/settings/multilingual.rs: "Hebr"
+okur-core/src/settings/multilingual.rs: "ru"
+okur-core/src/settings/multilingual.rs: "Cyrl"
+okur-core/src/settings/multilingual.rs: "macos-avspeech"
+okur-core/src/settings/multilingual.rs: "windows-sapi5"
+okur-core/src/settings/multilingual.rs: "windows-onecore"
+
 [locale-data]
 # The English locale clock.rs falls back to when the system gives none (tests): month and day
 # names, patterns and day periods come from the platform's locale, not from the catalog.

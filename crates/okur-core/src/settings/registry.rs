@@ -267,6 +267,8 @@ pub static SETTINGS: &[SettingSpec] = &[
     spec("voice.contexts", Group::Speech, None, Kind::Structured),
     // The voice profile chosen (Select a Voice Profile), for all applications or one.
     spec("voice.profile", Group::Speech, None, Kind::Structured),
+    // Persisted with the voice profile; native UI activation is a later gate.
+    spec("voice.multilingual", Group::Speech, None, Kind::Structured),
     // The voice profiles saved by name, kept once for all applications.
     SettingSpec {
         scopes: Scopes::AllApplications,

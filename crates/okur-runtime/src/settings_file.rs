@@ -793,6 +793,84 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn multilingual_voice_settings_survive_restart_and_explicit_off_override() {
+        use okur_core::settings::multilingual::{
+            Language, LanguageVoices, Mode, MultilingualSettings, Provider, VoiceChoice,
+        };
+        let root = folder("multilingual");
+        let files = SettingsFolder::at(&root);
+        assert!(std::fs::create_dir_all(&root).is_ok());
+        assert!(std::fs::write(root.join("settings.toml"), "[voice]\nrate = 3\n").is_ok());
+        let mut layers = files.load();
+        let before = layers.resolve(None, None);
+        assert!(before.voice.multilingual.is_none());
+        assert_eq!(before.voice.rate, 3);
+        let config = MultilingualSettings {
+            mode: Mode::Auto,
+            default_language: Language::English,
+            fallback_language: Some(Language::English),
+            voices: LanguageVoices {
+                english: Some(VoiceChoice {
+                    provider: Provider::MacAvSpeech,
+                    id: "opaque-en".into(),
+                    rate: 1,
+                }),
+                hebrew: Some(VoiceChoice {
+                    provider: Provider::MacAvSpeech,
+                    id: "opaque-he".into(),
+                    rate: -2,
+                }),
+                russian: None,
+            },
+        };
+        let mut after = before.clone();
+        after.voice.multilingual = Some(config.clone());
+        after
+            .voice_profiles
+            .insert("Mixed".into(), after.voice.clone());
+        layers.change(&Scope::Global, &before, &after, None);
+        let before = layers.resolve(Some("textedit"), None);
+        let mut after = before.clone();
+        after.voice.multilingual = Some(MultilingualSettings {
+            mode: Mode::Off,
+            ..config.clone()
+        });
+        layers.change(
+            &Scope::Application("textedit".into()),
+            &before,
+            &after,
+            None,
+        );
+        files.save(&layers);
+
+        // New storage instance: no cached settings, catalogs or runtime flags.
+        let reloaded = SettingsFolder::at(&root).load();
+        let global = reloaded.resolve(None, None);
+        assert_eq!(global.voice.multilingual, Some(config.clone()));
+        assert_eq!(global.voice.rate, 3);
+        assert_eq!(
+            global
+                .voice_profiles
+                .get("Mixed")
+                .and_then(|v| v.multilingual.as_ref()),
+            Some(&config)
+        );
+        let app = reloaded.resolve(Some("textedit"), None);
+        assert_eq!(
+            app.voice.multilingual,
+            Some(MultilingualSettings {
+                mode: Mode::Off,
+                ..config.clone()
+            })
+        );
+        assert_eq!(
+            global.voice.with_voice_of(&app.voice).multilingual,
+            app.voice.multilingual
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A save writes only the files whose values changed: one application's file is not
     /// written again for a change to all applications', and an emptied one is still emptied.
     /// Every file was read and rewritten at each Apply (performance review 2026-10-25,

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::input::{Key, KeyEvent};
 
+pub mod multilingual;
 pub mod registry;
 
 /// JAWS's keyboard layouts (Basic Settings: Keyboard Layout).
@@ -910,6 +911,8 @@ pub struct VoiceSettings {
     /// The voice profile this voice was chosen from, by name (Select a Voice Profile); none,
     /// the synthesizer's own.
     pub profile: Option<String>,
+    /// Optional automatic multilingual routing configuration. Absent means Off.
+    pub multilingual: Option<multilingual::MultilingualSettings>,
 }
 
 impl Default for VoiceSettings {
@@ -926,6 +929,7 @@ impl Default for VoiceSettings {
             text: TextProcessing::default(),
             contexts: VoiceContexts::default(),
             profile: None,
+            multilingual: None,
         }
     }
 }
@@ -943,6 +947,7 @@ impl VoiceSettings {
             pitch: other.pitch,
             contexts: other.contexts.clone(),
             profile: other.profile.clone(),
+            multilingual: other.multilingual.clone(),
             ..self.clone()
         }
     }

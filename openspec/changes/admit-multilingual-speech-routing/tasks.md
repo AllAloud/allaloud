@@ -14,3 +14,6 @@
 - [ ] 3.1 Run full existing native CI, regression/performance qualification, independent review and owner sign-off before activation.
 
 Local portable admission receipt: [2026-12-28](../../../docs/allaloud/multilingual-workspace-admission-20261228.md). Hosted and native tasks remain open.
+Partial 2.1: typed VoiceSettings profile persistence, strict catalog resolver
+and disposable restart/Off override pass locally. Still require actual native
+installed/local catalog evidence and native settings UI qualification.

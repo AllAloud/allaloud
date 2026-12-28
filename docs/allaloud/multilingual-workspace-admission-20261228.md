@@ -11,3 +11,31 @@
 - Runtime fence has two tests using actual SessionGate generation changes (focus/document/output, source/profile/manager mismatch, retirement and retained child backing). Strict source checking for new crate/integration: no unwrap/expect/panic macros. Targeted tests and strict Clippy on Rust 1.97.1 pass; 1.99.0 full runtime tests 48/48 and strict Clippy for all targets/features passed.
 - Strict OpenSpec: 21/21; new change admit-multilingual-speech-routing. CI workflow extends portable and Windows hosted jobs with opt-in tests and standalone oracle. No user settings, hooks, platform drivers or release touched.
 - Remaining: native catalog/profile persistence, native provider selection/readback and actual bounded ledger, presentation/mark delivery and actual audio/stop verification. Existing speech defaults remain unchanged. No runtime activation or daily-use beta claim.
+
+## Persisted voice profiles and native catalog admission (local qualification)
+- Added a typed, optional multilingual member to the original VoiceSettings
+  (including existing named voice profiles and layered TOML persistence).
+  Legacy absent settings mean Off; explicit Off retains the selected language
+  voices and overrides inherited Auto. No new settings database or preferences
+  file, no UI or speech activation.
+- Exact provider + opaque native voice ID and -10..10 logical rate are stored;
+  availability is deliberately NOT persisted as a user assertion. The
+  optional runtime resolver accepts only an unambiguous matching installed
+  local voice in the current provider, with a matching conservative
+  language/script tag. Unknown, remote, download-required, wrong locale,
+  invalid, missing and other-provider choices have distinct status. Explicitly
+  configured fallback is the only fallback. Off skips catalog inspection.
+- Native observation: existing Windows SAPI5 get_voices currently returns no
+  language metadata and get_rate is cached; actual COM token language/rate
+  readback is still needed. Existing Mac AVSpeech enumerates language tags,
+  not verified offline availability. Neither is silently promoted to verified
+  local status by this portable resolver.
+- Rust 1.99.0 local tests: okur-core 746 passed + 3 pre-existing ignored, catalog
+  7/7; okur-runtime opt-in 52/52. Actual disposable TOML restart test covers old
+  config, named profile, opaque IDs/rates and per-application explicit Off.
+  Strict Clippy all targets/features for the three affected crates, fmt
+  workspace, strict OpenSpec 21/21 all pass. BCP47 and provider keys are
+  narrowly declared as non-spoken machine identifiers, not a catalog bypass.
+- The native owner must still re-enumerate local availability, advance profile
+  generation on changes and confirm native provider identity/rate before every
+  child. Tasks 2.1–2.4 remain incomplete; user-facing activation is not claimed.

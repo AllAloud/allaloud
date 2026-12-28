@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use crate::SessionGate;
+pub mod profile;
 pub use okur_language::{
     document::Admission,
     marks,
