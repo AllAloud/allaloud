@@ -145,9 +145,18 @@ enum Commands {
         /// Enable verified local SAPI 5 speech output (no silent fallback).
         #[arg(long)]
         speak: bool,
-        /// Optional SAPI 5 voice name or ID.
+        /// Optional SAPI 5 or OneCore voice name or ID.
         #[arg(long)]
         voice: Option<String>,
+        /// Optional verified OneCore English voice for mixed-language switching.
+        #[arg(long)]
+        voice_en: Option<String>,
+        /// Optional verified OneCore Hebrew voice for mixed-language switching.
+        #[arg(long)]
+        voice_he: Option<String>,
+        /// Optional verified OneCore Russian voice for mixed-language switching.
+        #[arg(long)]
+        voice_ru: Option<String>,
         /// Opt-in passive fail-open keyboard hook governed by TargetInputGate.
         #[arg(long)]
         allow_hook: bool,
@@ -170,9 +179,18 @@ enum Commands {
         /// Enable verified local SAPI 5 speech output (no silent fallback).
         #[arg(long)]
         speak: bool,
-        /// Optional SAPI 5 voice name or ID.
+        /// Optional SAPI 5 or OneCore voice name or ID.
         #[arg(long)]
         voice: Option<String>,
+        /// Optional verified OneCore English voice for mixed-language switching.
+        #[arg(long)]
+        voice_en: Option<String>,
+        /// Optional verified OneCore Hebrew voice for mixed-language switching.
+        #[arg(long)]
+        voice_he: Option<String>,
+        /// Optional verified OneCore Russian voice for mixed-language switching.
+        #[arg(long)]
+        voice_ru: Option<String>,
     },
 }
 
@@ -206,6 +224,9 @@ pub async fn main() -> i32 {
             hold_ms,
             speak,
             voice,
+            voice_en,
+            voice_he,
+            voice_ru,
             allow_hook,
             allow_background,
         }) => {
@@ -216,6 +237,9 @@ pub async fn main() -> i32 {
                 hold_ms: *hold_ms,
                 speak: *speak,
                 voice: voice.as_deref(),
+                voice_en: voice_en.as_deref(),
+                voice_he: voice_he.as_deref(),
+                voice_ru: voice_ru.as_deref(),
                 allow_hook: *allow_hook,
                 require_foreground: !*allow_background,
             });
@@ -226,6 +250,9 @@ pub async fn main() -> i32 {
             target_pid,
             speak,
             voice,
+            voice_en,
+            voice_he,
+            voice_ru,
         }) => {
             return crate::preview::web_session(crate::preview::SessionArgs {
                 awaited: *await_supervisor,
@@ -234,6 +261,9 @@ pub async fn main() -> i32 {
                 hold_ms: 5000,
                 speak: *speak,
                 voice: voice.as_deref(),
+                voice_en: voice_en.as_deref(),
+                voice_he: voice_he.as_deref(),
+                voice_ru: voice_ru.as_deref(),
                 allow_hook: false,
                 require_foreground: true,
             });

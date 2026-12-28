@@ -262,6 +262,9 @@ fn run() -> i32 {
             let mut await_supervisor = false;
             let mut lease_id: Option<String> = None;
             let mut voice: Option<String> = None;
+            let mut voice_en: Option<String> = None;
+            let mut voice_he: Option<String> = None;
+            let mut voice_ru: Option<String> = None;
             let mut stop_file: Option<std::path::PathBuf> = None;
             while let Some(flag) = args.next() {
                 match flag.as_str() {
@@ -292,6 +295,24 @@ fn run() -> i32 {
                             return 2;
                         };
                         voice = Some(v);
+                    }
+                    "--voice-en" => {
+                        let Some(v) = args.next() else {
+                            return 2;
+                        };
+                        voice_en = Some(v);
+                    }
+                    "--voice-he" => {
+                        let Some(v) = args.next() else {
+                            return 2;
+                        };
+                        voice_he = Some(v);
+                    }
+                    "--voice-ru" => {
+                        let Some(v) = args.next() else {
+                            return 2;
+                        };
+                        voice_ru = Some(v);
                     }
                     "--stop-file" => {
                         let Some(v) = args.next() else {
@@ -334,12 +355,20 @@ fn run() -> i32 {
                     return 1;
                 }
             }
+            let script_voices = match (voice_en, voice_he, voice_ru) {
+                (Some(en), Some(he), Some(ru)) => {
+                    Some(okur_macos::reader_native::ScriptVoices { en, he, ru })
+                }
+                (None, None, None) => None,
+                _ => return 2,
+            };
             let cfg = okur_macos::session::SessionConfig {
                 target_pid,
                 duration_ms,
                 allow_tap,
                 enable_speech,
                 voice,
+                script_voices,
                 require_foreground,
                 stop_file,
             };

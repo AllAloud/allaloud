@@ -175,6 +175,9 @@ pub(crate) struct SessionArgs<'a> {
     pub hold_ms: u64,
     pub speak: bool,
     pub voice: Option<&'a str>,
+    pub voice_en: Option<&'a str>,
+    pub voice_he: Option<&'a str>,
+    pub voice_ru: Option<&'a str>,
     pub allow_hook: bool,
     pub require_foreground: bool,
 }
@@ -246,7 +249,21 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
     let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
 
     let sapi_shared = if args.speak {
-        match okur_windows::VerifiedSapi5::start(Arc::clone(&harness.gate), args.voice) {
+        let started = match (args.voice_en, args.voice_he, args.voice_ru) {
+            (Some(en), Some(he), Some(ru)) => okur_windows::VerifiedSapi5::start_multilingual(
+                Arc::clone(&harness.gate),
+                en,
+                he,
+                ru,
+            ),
+            (None, None, None) => {
+                okur_windows::VerifiedSapi5::start(Arc::clone(&harness.gate), args.voice)
+            }
+            _ => Err(okur_windows::TtsError::InitFailed(
+                "all three --voice-en, --voice-he, and --voice-ru are required together".into(),
+            )),
+        };
+        match started {
             Ok(sapi) => Arc::new(Mutex::new(Some(sapi))),
             Err(_) => {
                 target_gate::reset_unrestricted();

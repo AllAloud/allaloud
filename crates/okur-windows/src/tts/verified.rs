@@ -53,9 +53,65 @@ impl VerifiedBackend {
     }
 }
 
+/// Verified local OneCore voice IDs for opt-in EN/HE/RU script-run switching.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ScriptVoices {
+    pub en: String,
+    pub he: String,
+    pub ru: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ScriptLang {
+    En,
+    He,
+    Ru,
+}
+
+fn char_script_lang(c: char) -> Option<ScriptLang> {
+    match c {
+        '\u{0590}'..='\u{05FF}' => Some(ScriptLang::He),
+        '\u{0400}'..='\u{04FF}' => Some(ScriptLang::Ru),
+        'A'..='Z' | 'a'..='z' => Some(ScriptLang::En),
+        _ => None,
+    }
+}
+
+/// Split mixed EN/HE/RU text into ordered `(voice_id, segment)` runs while
+/// keeping neutral punctuation/digits attached to the active run.
+pub fn split_script_runs(text: &str, voices: &ScriptVoices) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut current_lang: Option<ScriptLang> = None;
+    let mut buf = String::new();
+    let voice_for = |lang: ScriptLang| -> String {
+        match lang {
+            ScriptLang::En => voices.en.clone(),
+            ScriptLang::He => voices.he.clone(),
+            ScriptLang::Ru => voices.ru.clone(),
+        }
+    };
+    for ch in text.chars() {
+        if let Some(lang) = char_script_lang(ch) {
+            if let Some(prev) = current_lang {
+                if prev != lang && !buf.trim().is_empty() {
+                    out.push((voice_for(prev), std::mem::take(&mut buf)));
+                }
+            }
+            current_lang = Some(lang);
+        }
+        buf.push(ch);
+    }
+    if !buf.trim().is_empty() {
+        let lang = current_lang.unwrap_or(ScriptLang::En);
+        out.push((voice_for(lang), buf));
+    }
+    out
+}
+
 #[derive(Clone, Debug)]
 struct QueuedUtterance {
     text: String,
+    voice_id: Option<String>,
     interrupt: bool,
     epoch: u64,
 }
@@ -83,6 +139,7 @@ pub struct VerifiedSapi5 {
     gate: Arc<SessionGate>,
     voice_id: String,
     voice_name: String,
+    script_voices: Option<ScriptVoices>,
     queue: VecDeque<QueuedUtterance>,
     spoken_count: u64,
     interrupted_count: u64,
@@ -114,6 +171,7 @@ impl VerifiedSapi5 {
                         gate,
                         voice_id: found.id.clone(),
                         voice_name: found.name.clone(),
+                        script_voices: None,
                         queue: VecDeque::with_capacity(MAX_QUEUED_UTTERANCES),
                         spoken_count: 0,
                         interrupted_count: 0,
@@ -164,6 +222,49 @@ impl VerifiedSapi5 {
             gate,
             voice_id,
             voice_name,
+            script_voices: None,
+            queue: VecDeque::with_capacity(MAX_QUEUED_UTTERANCES),
+            spoken_count: 0,
+            interrupted_count: 0,
+            speech_errors: 0,
+            dropped_overflow: 0,
+            stale_dropped: 0,
+            submission_ms: LatencyRing::new(256),
+        })
+    }
+
+    /// Start OneCore with strictly verified local EN/HE/RU voices for automatic
+    /// script-run voice switching on the single OneCore owner. Refuses if ANY
+    /// requested voice is not installed locally.
+    pub fn start_multilingual(
+        gate: Arc<SessionGate>,
+        en: &str,
+        he: &str,
+        ru: &str,
+    ) -> Result<Self, TtsError> {
+        let mut oc = OneCoreEngine::new()?;
+        let voices = oc.get_voices();
+        let resolve = |wanted: &str| -> Result<(String, String), TtsError> {
+            voices
+                .iter()
+                .find(|v| v.id == wanted || v.name == wanted)
+                .map(|v| (v.id.clone(), v.name.clone()))
+                .ok_or_else(|| TtsError::VoiceNotFound(wanted.to_owned()))
+        };
+        let (en_id, en_name) = resolve(en)?;
+        let (he_id, _) = resolve(he)?;
+        let (ru_id, _) = resolve(ru)?;
+        oc.set_voice(&en_id)?;
+        Ok(Self {
+            engine: VerifiedBackend::OneCore(oc),
+            gate,
+            voice_id: en_id.clone(),
+            voice_name: en_name,
+            script_voices: Some(ScriptVoices {
+                en: en_id,
+                he: he_id,
+                ru: ru_id,
+            }),
             queue: VecDeque::with_capacity(MAX_QUEUED_UTTERANCES),
             spoken_count: 0,
             interrupted_count: 0,
@@ -249,15 +350,26 @@ impl VerifiedSapi5 {
         } else {
             self.gate.output_epoch()
         };
-        if self.queue.len() >= MAX_QUEUED_UTTERANCES {
-            self.dropped_overflow = self.dropped_overflow.saturating_add(1);
-            return false;
+        let segments: Vec<(Option<String>, String)> = if let Some(ref sv) = self.script_voices {
+            split_script_runs(&clean, sv)
+                .into_iter()
+                .map(|(v, s)| (Some(v), s))
+                .collect()
+        } else {
+            vec![(None, clean)]
+        };
+        for (idx, (voice_opt, seg)) in segments.into_iter().enumerate() {
+            if self.queue.len() >= MAX_QUEUED_UTTERANCES {
+                self.dropped_overflow = self.dropped_overflow.saturating_add(1);
+                return false;
+            }
+            self.queue.push_back(QueuedUtterance {
+                text: seg,
+                voice_id: voice_opt,
+                interrupt: interrupt && idx == 0,
+                epoch,
+            });
         }
-        self.queue.push_back(QueuedUtterance {
-            text: clean,
-            interrupt,
-            epoch,
-        });
         true
     }
 
@@ -292,6 +404,17 @@ impl VerifiedSapi5 {
         if !self.gate.accept_output_callback(item.epoch) {
             self.stale_dropped = self.stale_dropped.saturating_add(1);
             return Ok(());
+        }
+        if let Some(ref target_voice) = item.voice_id {
+            if *target_voice != self.voice_id {
+                if let VerifiedBackend::OneCore(ref mut oc) = self.engine {
+                    if let Err(err) = oc.set_voice(target_voice) {
+                        self.speech_errors = self.speech_errors.saturating_add(1);
+                        return Err(err);
+                    }
+                    self.voice_id = target_voice.clone();
+                }
+            }
         }
         let t0 = Instant::now();
         match self.engine.speak(&item.text, item.interrupt) {
@@ -368,5 +491,19 @@ mod tests {
 
     fn panic_free_fail(msg: &str) {
         assert_eq!(msg, "");
+    }
+
+    #[test]
+    fn split_script_runs_routes_mixed_en_he_ru_without_dropping_neutral_text() {
+        let voices = ScriptVoices {
+            en: "en".into(),
+            he: "he".into(),
+            ru: "ru".into(),
+        };
+        let runs = split_script_runs("Hello world. שלום עולם. Привет мир!", &voices);
+        assert_eq!(runs.len(), 3);
+        assert_eq!(runs.first().map(|(v, _)| v.as_str()), Some("en"));
+        assert_eq!(runs.get(1).map(|(v, _)| v.as_str()), Some("he"));
+        assert_eq!(runs.get(2).map(|(v, _)| v.as_str()), Some("ru"));
     }
 }

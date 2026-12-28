@@ -119,7 +119,7 @@ mod native_session {
     use crate::reader_native::{
         app_launch_epoch_ms, is_pid_frontmost, live_focus_identity, pump_runloop_ms, scoped_press,
         scoped_read, scoped_web_tree, AppSnapshot, AxNotification, NativeSpeechDriver, ReaderError,
-        ScopedAxObserver, ScopedEventTap, TapAuthority, TapSignal, TapSignalKind,
+        ScopedAxObserver, ScopedEventTap, ScriptVoices, TapAuthority, TapSignal, TapSignalKind,
     };
     use crate::web_tree::{build_web_aom, count_aom_nodes};
     use okur_core::event::{AccessibilityEvent, FocusEvent};
@@ -136,6 +136,7 @@ mod native_session {
         pub allow_tap: bool,
         pub enable_speech: bool,
         pub voice: Option<String>,
+        pub script_voices: Option<ScriptVoices>,
         pub require_foreground: bool,
         pub stop_file: Option<PathBuf>,
     }
@@ -376,7 +377,11 @@ mod native_session {
         };
 
         let driver = if config.enable_speech {
-            let drv = NativeSpeechDriver::start(config.voice.clone())?;
+            let drv = if let Some(sv) = config.script_voices.clone() {
+                NativeSpeechDriver::start_multilingual(sv)?
+            } else {
+                NativeSpeechDriver::start(config.voice.clone())?
+            };
             receipt.speech_started = true;
             Arc::new(Mutex::new(Some(drv)))
         } else {
@@ -492,11 +497,14 @@ mod native_session {
                     auth.set_web_mode(false, false);
 
                     let same_control = last.as_ref().is_some_and(|prev| {
-                        prev.element_hash == snap.element_hash
-                            && prev.role == snap.role
-                            && prev.window_title == snap.window_title
-                            && prev.name == snap.name
-                            && prev.selected == snap.selected
+                        let base = prev.element_hash == snap.element_hash && prev.role == snap.role;
+                        if snap.text.is_some() {
+                            base
+                        } else {
+                            base && prev.window_title == snap.window_title
+                                && prev.name == snap.name
+                                && prev.selected == snap.selected
+                        }
                     });
                     if same_control {
                         if let Some(ref txt) = snap.text {

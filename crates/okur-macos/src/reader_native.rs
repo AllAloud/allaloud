@@ -695,11 +695,67 @@ struct SpeechShared {
     metrics: Mutex<SpeechMetrics>,
 }
 
+/// Verified local voice IDs for opt-in script-based EN/HE/RU switching.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ScriptVoices {
+    pub en: String,
+    pub he: String,
+    pub ru: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ScriptLang {
+    En,
+    He,
+    Ru,
+}
+
+fn char_script_lang(c: char) -> Option<ScriptLang> {
+    match c {
+        '\u{0590}'..='\u{05FF}' => Some(ScriptLang::He),
+        '\u{0400}'..='\u{04FF}' => Some(ScriptLang::Ru),
+        'A'..='Z' | 'a'..='z' => Some(ScriptLang::En),
+        _ => None,
+    }
+}
+
+/// Split mixed EN/HE/RU text into ordered `(voice_id, segment)` runs while
+/// keeping neutral whitespace/punctuation attached to the active run.
+pub fn split_script_runs(text: &str, voices: &ScriptVoices) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut current_lang: Option<ScriptLang> = None;
+    let mut buf = String::new();
+    let voice_for = |lang: ScriptLang| -> String {
+        match lang {
+            ScriptLang::En => voices.en.clone(),
+            ScriptLang::He => voices.he.clone(),
+            ScriptLang::Ru => voices.ru.clone(),
+        }
+    };
+    for ch in text.chars() {
+        if let Some(lang) = char_script_lang(ch) {
+            if let Some(prev) = current_lang {
+                if prev != lang && !buf.trim().is_empty() {
+                    out.push((voice_for(prev), std::mem::take(&mut buf)));
+                }
+            }
+            current_lang = Some(lang);
+        }
+        buf.push(ch);
+    }
+    if !buf.trim().is_empty() {
+        let lang = current_lang.unwrap_or(ScriptLang::En);
+        out.push((voice_for(lang), buf));
+    }
+    out
+}
+
 pub struct NativeSpeechDriver {
     handle: *mut c_void,
     shared: Arc<SpeechShared>,
     ctx: *mut Arc<SpeechShared>,
     voice: Option<String>,
+    script_voices: Option<ScriptVoices>,
     rate: f32,
     volume: f32,
     pitch: f32,
@@ -769,6 +825,7 @@ impl NativeSpeechDriver {
             shared,
             ctx,
             voice,
+            script_voices: None,
             rate: 0.52,
             volume: 1.0,
             pitch: 1.0,
@@ -776,29 +833,53 @@ impl NativeSpeechDriver {
         })
     }
 
+    /// Start with strictly verified local EN/HE/RU voices for automatic
+    /// script-run voice switching on the single AVSpeechSynthesizer owner.
+    pub fn start_multilingual(voices: ScriptVoices) -> Result<Self, ReaderError> {
+        if !voice_exists(&voices.en) || !voice_exists(&voices.he) || !voice_exists(&voices.ru) {
+            return Err(ReaderError::InvalidVoice);
+        }
+        let mut drv = Self::start(Some(voices.en.clone()))?;
+        drv.script_voices = Some(voices);
+        Ok(drv)
+    }
+
     pub fn speak(&mut self, text: &str, interrupt: bool) -> bool {
         let clean = text.replace(['\u{001d}', '\u{001e}'], "");
         if clean.trim().is_empty() {
             return true;
         }
-        let mark = self.next_mark;
-        self.next_mark = self.next_mark.saturating_add(1);
-        let pushed = self.shared.queue.lock().is_ok_and(|mut q| {
-            q.push(Message::Speak(Utterance {
-                text: clean,
-                voice: self.voice.clone(),
-                rate: 0,
-                volume: 100,
-                pitch: 0,
-                interrupt,
-                mark: Some(mark),
-            }))
-        });
-        if !pushed {
-            self.record_error();
-            return false;
+        let segments: Vec<(Option<String>, String)> = if let Some(ref sv) = self.script_voices {
+            split_script_runs(&clean, sv)
+                .into_iter()
+                .map(|(v, s)| (Some(v), s))
+                .collect()
+        } else {
+            vec![(self.voice.clone(), clean)]
+        };
+        let mut all_ok = true;
+        for (idx, (voice_opt, seg)) in segments.into_iter().enumerate() {
+            let mark = self.next_mark;
+            self.next_mark = self.next_mark.saturating_add(1);
+            let seg_interrupt = interrupt && idx == 0;
+            let pushed = self.shared.queue.lock().is_ok_and(|mut q| {
+                q.push(Message::Speak(Utterance {
+                    text: seg,
+                    voice: voice_opt,
+                    rate: 0,
+                    volume: 100,
+                    pitch: 0,
+                    interrupt: seg_interrupt,
+                    mark: Some(mark),
+                }))
+            });
+            if !pushed {
+                self.record_error();
+                all_ok = false;
+                break;
+            }
         }
-        self.pump()
+        self.pump() && all_ok
     }
 
     pub fn stop(&mut self) -> bool {
