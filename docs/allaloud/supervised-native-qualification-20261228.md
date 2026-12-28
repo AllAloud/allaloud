@@ -92,7 +92,7 @@
 
 ### 2. Multilingual Speech Coordination & Native Settings Verification
 - **Multilingual coordination (`1572a246` preserved untouched)**: Reviewed `docs/allaloud/multilingual-workspace-admission-20261228.md` and ran `cargo test --locked -p okur-language` + `cargo test --locked -p okur-runtime --features multilingual-routing` (52/52 PASS, including `multilingual_voice_settings_survive_restart_and_explicit_off_override`), strict Clippy PASS, `openspec validate --all --strict` 21/21 PASS. No second speech scheduler created; native provider catalog readback (`tasks 2.1–2.4`) remains explicitly tracked under `admit-multilingual-speech-routing`.
-- **Native Settings**: `okur-macos-ui` 9/9 PASS + strict Clippy clean; `tests/packaging` 5/5 PASS.
+- **Native Settings**: `okur-macos-ui` 9/9 PASS + strict Clippy clean; `tests/packaging` 5/5 PASS. **Owner manual VoiceOver/keyboard walkthrough PASS**: Alexey opened `AllAloud Settings Preview.app` on macOS, read all settings accurately with VoiceOver, and modified every setting cleanly.
 
 ### 3. Three-Outcome Qualification Status (Machine vs. Audible)
 - **Outcome 1 (Native AX/UIA observation + virtual-buffer/activation wiring)**: **PASS** (macOS Apple Silicon & Windows 11 ARM64).
