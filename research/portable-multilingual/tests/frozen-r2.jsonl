@@ -1,0 +1,430 @@
+{"id":"he-en-01","kind":"isolated","parts":[["he","הטכנאי ביקש ללחוץ על "],["en","Retry"],["he"," לפני שמנתקים את הכבל."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-02","kind":"isolated","parts":[["he","הטכנאי ביקש ללחוץ על "],["en","Reset"],["he"," לפני שמנתקים את הכבל."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-03","kind":"isolated","parts":[["he","הטכנאי ביקש ללחוץ על "],["en","Apply"],["he"," לפני שמנתקים את הכבל."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-04","kind":"isolated","parts":[["he","הטכנאי ביקש ללחוץ על "],["en","Refresh"],["he"," לפני שמנתקים את הכבל."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-05","kind":"isolated","parts":[["he","הטכנאי ביקש ללחוץ על "],["en","Update"],["he"," לפני שמנתקים את הכבל."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-06","kind":"isolated","parts":[["he","במסך ההגדרות מצאתי את האפשרות "],["en","Bluetooth"],["he"," והיא כבר מסומנת."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-07","kind":"isolated","parts":[["he","במסך ההגדרות מצאתי את האפשרות "],["en","Airplane"],["he"," והיא כבר מסומנת."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-08","kind":"isolated","parts":[["he","במסך ההגדרות מצאתי את האפשרות "],["en","Privacy"],["he"," והיא כבר מסומנת."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-09","kind":"isolated","parts":[["he","במסך ההגדרות מצאתי את האפשרות "],["en","Contrast"],["he"," והיא כבר מסומנת."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-10","kind":"isolated","parts":[["he","במסך ההגדרות מצאתי את האפשרות "],["en","Notifications"],["he"," והיא כבר מסומנת."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-11","kind":"isolated","parts":[["he","המפתח אמר שהבעיה נמצאת ב־"],["en","cache"],["he"," ולא בקובץ ההגדרות."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-12","kind":"isolated","parts":[["he","המפתח אמר שהבעיה נמצאת ב־"],["en","parser"],["he"," ולא בקובץ ההגדרות."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-13","kind":"isolated","parts":[["he","המפתח אמר שהבעיה נמצאת ב־"],["en","buffer"],["he"," ולא בקובץ ההגדרות."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-14","kind":"isolated","parts":[["he","המפתח אמר שהבעיה נמצאת ב־"],["en","driver"],["he"," ולא בקובץ ההגדרות."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-15","kind":"isolated","parts":[["he","המפתח אמר שהבעיה נמצאת ב־"],["en","thread"],["he"," ולא בקובץ ההגדרות."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-16","kind":"isolated","parts":[["he","בדיוק באמצע ההודעה הופיעה המילה ״"],["en","if"],["he","״ בקול אחר."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-17","kind":"isolated","parts":[["he","בדיוק באמצע ההודעה הופיעה המילה ״"],["en","or"],["he","״ בקול אחר."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-18","kind":"isolated","parts":[["he","בדיוק באמצע ההודעה הופיעה המילה ״"],["en","up"],["he","״ בקול אחר."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-19","kind":"isolated","parts":[["he","בדיוק באמצע ההודעה הופיעה המילה ״"],["en","we"],["he","״ בקול אחר."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-20","kind":"isolated","parts":[["he","בדיוק באמצע ההודעה הופיעה המילה ״"],["en","I"],["he","״ בקול אחר."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-21","kind":"isolated","parts":[["he","בפגישה דיברנו על "],["en","Python"],["he"," ועל השיפור הבא."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-22","kind":"isolated","parts":[["he","בפגישה דיברנו על "],["en","Docker"],["he"," ועל השיפור הבא."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-23","kind":"isolated","parts":[["he","בפגישה דיברנו על "],["en","Rust"],["he"," ועל השיפור הבא."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-24","kind":"isolated","parts":[["he","בפגישה דיברנו על "],["en","Linux"],["he"," ועל השיפור הבא."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-25","kind":"isolated","parts":[["he","בפגישה דיברנו על "],["en","GitHub"],["he"," ועל השיפור הבא."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-26","kind":"isolated","parts":[["he","ביקשתי מ"],["en","Alice"],["he"," לשלוח לי את הקובץ בבוקר."]],"host":"he","foreign":"en","category":"attached-prefix-or-name","target_part":1}
+{"id":"he-en-27","kind":"isolated","parts":[["he","ביקשתי מ"],["en","Grace"],["he"," לשלוח לי את הקובץ בבוקר."]],"host":"he","foreign":"en","category":"attached-prefix-or-name","target_part":1}
+{"id":"he-en-28","kind":"isolated","parts":[["he","ביקשתי מ"],["en","David"],["he"," לשלוח לי את הקובץ בבוקר."]],"host":"he","foreign":"en","category":"attached-prefix-or-name","target_part":1}
+{"id":"he-en-29","kind":"isolated","parts":[["he","ביקשתי מ"],["en","Emma"],["he"," לשלוח לי את הקובץ בבוקר."]],"host":"he","foreign":"en","category":"attached-prefix-or-name","target_part":1}
+{"id":"he-en-30","kind":"isolated","parts":[["he","ביקשתי מ"],["en","Michael"],["he"," לשלוח לי את הקובץ בבוקר."]],"host":"he","foreign":"en","category":"attached-prefix-or-name","target_part":1}
+{"id":"he-en-31","kind":"isolated","parts":[["he","הקובץ החדש נקרא "],["en","invoice"],["he"," והוא נמצא על שולחן העבודה."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-32","kind":"isolated","parts":[["he","הקובץ החדש נקרא "],["en","budget"],["he"," והוא נמצא על שולחן העבודה."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-33","kind":"isolated","parts":[["he","הקובץ החדש נקרא "],["en","agenda"],["he"," והוא נמצא על שולחן העבודה."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-34","kind":"isolated","parts":[["he","הקובץ החדש נקרא "],["en","report"],["he"," והוא נמצא על שולחן העבודה."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-35","kind":"isolated","parts":[["he","הקובץ החדש נקרא "],["en","draft"],["he"," והוא נמצא על שולחן העבודה."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-36","kind":"isolated","parts":[["he","בבדיקה הזאת אנחנו משווים "],["en","CPU"],["he"," לשיטה הקודמת."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-37","kind":"isolated","parts":[["he","בבדיקה הזאת אנחנו משווים "],["en","RAM"],["he"," לשיטה הקודמת."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-38","kind":"isolated","parts":[["he","בבדיקה הזאת אנחנו משווים "],["en","USB"],["he"," לשיטה הקודמת."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-39","kind":"isolated","parts":[["he","בבדיקה הזאת אנחנו משווים "],["en","API"],["he"," לשיטה הקודמת."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-40","kind":"isolated","parts":[["he","בבדיקה הזאת אנחנו משווים "],["en","SSD"],["he"," לשיטה הקודמת."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-41","kind":"isolated","parts":[["he","היא כתבה ("],["en","later"],["he",") בהערה ולא הסבירה למה."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-42","kind":"isolated","parts":[["he","היא כתבה ("],["en","urgent"],["he",") בהערה ולא הסבירה למה."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-43","kind":"isolated","parts":[["he","היא כתבה ("],["en","maybe"],["he",") בהערה ולא הסבירה למה."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-44","kind":"isolated","parts":[["he","היא כתבה ("],["en","done"],["he",") בהערה ולא הסבירה למה."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-45","kind":"isolated","parts":[["he","היא כתבה ("],["en","pending"],["he",") בהערה ולא הסבירה למה."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-46","kind":"isolated","parts":[["he","בַּבֹּקֶר פתחתי את ה־"],["en","browser"],["he"," כדי להמשיך בעבודה."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-47","kind":"isolated","parts":[["he","בַּבֹּקֶר פתחתי את ה־"],["en","editor"],["he"," כדי להמשיך בעבודה."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-48","kind":"isolated","parts":[["he","בַּבֹּקֶר פתחתי את ה־"],["en","terminal"],["he"," כדי להמשיך בעבודה."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-49","kind":"isolated","parts":[["he","בַּבֹּקֶר פתחתי את ה־"],["en","calendar"],["he"," כדי להמשיך בעבודה."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"he-en-50","kind":"isolated","parts":[["he","בַּבֹּקֶר פתחתי את ה־"],["en","mailbox"],["he"," כדי להמשיך בעבודה."]],"host":"he","foreign":"en","category":"sentence","target_part":1}
+{"id":"en-he-01","kind":"isolated","parts":[["en","My colleague replied "],["he","כן"],["en"," and closed the chat."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-02","kind":"isolated","parts":[["en","My colleague replied "],["he","לא"],["en"," and closed the chat."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-03","kind":"isolated","parts":[["en","My colleague replied "],["he","בסדר"],["en"," and closed the chat."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-04","kind":"isolated","parts":[["en","My colleague replied "],["he","מעולה"],["en"," and closed the chat."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-05","kind":"isolated","parts":[["en","My colleague replied "],["he","אולי"],["en"," and closed the chat."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-06","kind":"isolated","parts":[["en","The button labeled "],["he","פתח"],["en"," is near the bottom of the dialog."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-07","kind":"isolated","parts":[["en","The button labeled "],["he","סגור"],["en"," is near the bottom of the dialog."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-08","kind":"isolated","parts":[["en","The button labeled "],["he","המשך"],["en"," is near the bottom of the dialog."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-09","kind":"isolated","parts":[["en","The button labeled "],["he","בטל"],["en"," is near the bottom of the dialog."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-10","kind":"isolated","parts":[["en","The button labeled "],["he","שמור"],["en"," is near the bottom of the dialog."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-11","kind":"isolated","parts":[["en","The file is stored in the folder "],["he","תמונות"],["en"," on this computer."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-12","kind":"isolated","parts":[["en","The file is stored in the folder "],["he","מסמכים"],["en"," on this computer."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-13","kind":"isolated","parts":[["en","The file is stored in the folder "],["he","עבודה"],["en"," on this computer."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-14","kind":"isolated","parts":[["en","The file is stored in the folder "],["he","הורדות"],["en"," on this computer."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-15","kind":"isolated","parts":[["en","The file is stored in the folder "],["he","שיעורים"],["en"," on this computer."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-16","kind":"isolated","parts":[["en","She pointed to the letter “"],["he","א"],["en","” in the Hebrew exercise."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-17","kind":"isolated","parts":[["en","She pointed to the letter “"],["he","ב"],["en","” in the Hebrew exercise."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-18","kind":"isolated","parts":[["en","She pointed to the letter “"],["he","ג"],["en","” in the Hebrew exercise."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-19","kind":"isolated","parts":[["en","She pointed to the letter “"],["he","ד"],["en","” in the Hebrew exercise."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-20","kind":"isolated","parts":[["en","She pointed to the letter “"],["he","ה"],["en","” in the Hebrew exercise."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-21","kind":"isolated","parts":[["en","We are meeting at the café called "],["he","ארומה"],["en"," after the lesson."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-22","kind":"isolated","parts":[["en","We are meeting at the café called "],["he","רימון"],["en"," after the lesson."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-23","kind":"isolated","parts":[["en","We are meeting at the café called "],["he","נורדוי"],["en"," after the lesson."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-24","kind":"isolated","parts":[["en","We are meeting at the café called "],["he","תמר"],["en"," after the lesson."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-25","kind":"isolated","parts":[["en","We are meeting at the café called "],["he","שקד"],["en"," after the lesson."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-26","kind":"isolated","parts":[["en","In the recording, the speaker clearly says "],["he","שָׁלוֹם"],["en"," before the music starts."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-27","kind":"isolated","parts":[["en","In the recording, the speaker clearly says "],["he","תּוֹדָה"],["en"," before the music starts."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-28","kind":"isolated","parts":[["en","In the recording, the speaker clearly says "],["he","בֹּקֶר"],["en"," before the music starts."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-29","kind":"isolated","parts":[["en","In the recording, the speaker clearly says "],["he","לַיְלָה"],["en"," before the music starts."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-30","kind":"isolated","parts":[["en","In the recording, the speaker clearly says "],["he","מַיִם"],["en"," before the music starts."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-31","kind":"isolated","parts":[["en","The train ticket lists "],["he","ירושלים"],["en"," as the destination."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-32","kind":"isolated","parts":[["en","The train ticket lists "],["he","חיפה"],["en"," as the destination."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-33","kind":"isolated","parts":[["en","The train ticket lists "],["he","נתניה"],["en"," as the destination."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-34","kind":"isolated","parts":[["en","The train ticket lists "],["he","אשדוד"],["en"," as the destination."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-35","kind":"isolated","parts":[["en","The train ticket lists "],["he","הרצליה"],["en"," as the destination."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-36","kind":"isolated","parts":[["en","Please contact "],["he","יעל"],["en"," about the revised schedule."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-37","kind":"isolated","parts":[["en","Please contact "],["he","נועה"],["en"," about the revised schedule."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-38","kind":"isolated","parts":[["en","Please contact "],["he","אורי"],["en"," about the revised schedule."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-39","kind":"isolated","parts":[["en","Please contact "],["he","דנה"],["en"," about the revised schedule."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-40","kind":"isolated","parts":[["en","Please contact "],["he","מיכל"],["en"," about the revised schedule."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-41","kind":"isolated","parts":[["en","The lesson today covers the Hebrew word "],["he","עם"],["en"," in everyday sentences."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-42","kind":"isolated","parts":[["en","The lesson today covers the Hebrew word "],["he","על"],["en"," in everyday sentences."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-43","kind":"isolated","parts":[["en","The lesson today covers the Hebrew word "],["he","גם"],["en"," in everyday sentences."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-44","kind":"isolated","parts":[["en","The lesson today covers the Hebrew word "],["he","את"],["en"," in everyday sentences."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-45","kind":"isolated","parts":[["en","The lesson today covers the Hebrew word "],["he","לי"],["en"," in everyday sentences."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-46","kind":"isolated","parts":[["en","The accessibility menu announces "],["he","נבחר"],["en"," when the state changes."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-47","kind":"isolated","parts":[["en","The accessibility menu announces "],["he","מסומן"],["en"," when the state changes."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-48","kind":"isolated","parts":[["en","The accessibility menu announces "],["he","פעיל"],["en"," when the state changes."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-49","kind":"isolated","parts":[["en","The accessibility menu announces "],["he","כבוי"],["en"," when the state changes."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-he-50","kind":"isolated","parts":[["en","The accessibility menu announces "],["he","מושבת"],["en"," when the state changes."]],"host":"en","foreign":"he","category":"sentence","target_part":1}
+{"id":"he-ru-01","kind":"isolated","parts":[["he","סבתא אמרה לי "],["ru","спасибо"],["he"," לפני שסגרה את הטלפון."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-02","kind":"isolated","parts":[["he","סבתא אמרה לי "],["ru","пока"],["he"," לפני שסגרה את הטלפון."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-03","kind":"isolated","parts":[["he","סבתא אמרה לי "],["ru","привет"],["he"," לפני שסגרה את הטלפון."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-04","kind":"isolated","parts":[["he","סבתא אמרה לי "],["ru","конечно"],["he"," לפני שסגרה את הטלפון."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-05","kind":"isolated","parts":[["he","סבתא אמרה לי "],["ru","хорошо"],["he"," לפני שסגרה את הטלפון."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-06","kind":"isolated","parts":[["he","בתוכנה הרוסית חפש את הכפתור "],["ru","Сохранить"],["he"," ולחץ עליו."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-07","kind":"isolated","parts":[["he","בתוכנה הרוסית חפש את הכפתור "],["ru","Закрыть"],["he"," ולחץ עליו."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-08","kind":"isolated","parts":[["he","בתוכנה הרוסית חפש את הכפתור "],["ru","Отмена"],["he"," ולחץ עליו."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-09","kind":"isolated","parts":[["he","בתוכנה הרוסית חפש את הכפתור "],["ru","Далее"],["he"," ולחץ עליו."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-10","kind":"isolated","parts":[["he","בתוכנה הרוסית חפש את הכפתור "],["ru","Назад"],["he"," ולחץ עליו."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-11","kind":"isolated","parts":[["he","היא התכוונה למילה ״"],["ru","да"],["he","״ ולא למילה הדומה לה."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-12","kind":"isolated","parts":[["he","היא התכוונה למילה ״"],["ru","нет"],["he","״ ולא למילה הדומה לה."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-13","kind":"isolated","parts":[["he","היא התכוונה למילה ״"],["ru","мы"],["he","״ ולא למילה הדומה לה."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-14","kind":"isolated","parts":[["he","היא התכוונה למילה ״"],["ru","ты"],["he","״ ולא למילה הדומה לה."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-15","kind":"isolated","parts":[["he","היא התכוונה למילה ״"],["ru","я"],["he","״ ולא למילה הדומה לה."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-16","kind":"isolated","parts":[["he","המורה ביקשה לקרוא בקול את המילה "],["ru","книга"],["he"," מהטקסט."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-17","kind":"isolated","parts":[["he","המורה ביקשה לקרוא בקול את המילה "],["ru","окно"],["he"," מהטקסט."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-18","kind":"isolated","parts":[["he","המורה ביקשה לקרוא בקול את המילה "],["ru","город"],["he"," מהטקסט."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-19","kind":"isolated","parts":[["he","המורה ביקשה לקרוא בקול את המילה "],["ru","школа"],["he"," מהטקסט."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-20","kind":"isolated","parts":[["he","המורה ביקשה לקרוא בקול את המילה "],["ru","письмо"],["he"," מהטקסט."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-21","kind":"isolated","parts":[["he","העברתי את המסמך ל"],["ru","Алексей"],["he"," כדי שיבדוק אותו לפני הפגישה."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-22","kind":"isolated","parts":[["he","העברתי את המסמך ל"],["ru","Ирина"],["he"," כדי שיבדוק אותו לפני הפגישה."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-23","kind":"isolated","parts":[["he","העברתי את המסמך ל"],["ru","Мария"],["he"," כדי שיבדוק אותו לפני הפגישה."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-24","kind":"isolated","parts":[["he","העברתי את המסמך ל"],["ru","Олег"],["he"," כדי שיבדוק אותו לפני הפגישה."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-25","kind":"isolated","parts":[["he","העברתי את המסמך ל"],["ru","Наталья"],["he"," כדי שיבדוק אותו לפני הפגישה."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-26","kind":"isolated","parts":[["he","ליד הכותרת ברוסית מופיעה המילה "],["ru","срочно"],["he"," בתוך סוגריים."]],"host":"he","foreign":"ru","category":"attached-prefix-or-name","target_part":1}
+{"id":"he-ru-27","kind":"isolated","parts":[["he","ליד הכותרת ברוסית מופיעה המילה "],["ru","важно"],["he"," בתוך סוגריים."]],"host":"he","foreign":"ru","category":"attached-prefix-or-name","target_part":1}
+{"id":"he-ru-28","kind":"isolated","parts":[["he","ליד הכותרת ברוסית מופיעה המילה "],["ru","черновик"],["he"," בתוך סוגריים."]],"host":"he","foreign":"ru","category":"attached-prefix-or-name","target_part":1}
+{"id":"he-ru-29","kind":"isolated","parts":[["he","ליד הכותרת ברוסית מופיעה המילה "],["ru","готово"],["he"," בתוך סוגריים."]],"host":"he","foreign":"ru","category":"attached-prefix-or-name","target_part":1}
+{"id":"he-ru-30","kind":"isolated","parts":[["he","ליד הכותרת ברוסית מופיעה המילה "],["ru","ошибка"],["he"," בתוך סוגריים."]],"host":"he","foreign":"ru","category":"attached-prefix-or-name","target_part":1}
+{"id":"he-ru-31","kind":"isolated","parts":[["he","באתר ברוסית יש לשונית בשם "],["ru","Новости"],["he"," בראש העמוד."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-32","kind":"isolated","parts":[["he","באתר ברוסית יש לשונית בשם "],["ru","Контакты"],["he"," בראש העמוד."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-33","kind":"isolated","parts":[["he","באתר ברוסית יש לשונית בשם "],["ru","Помощь"],["he"," בראש העמוד."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-34","kind":"isolated","parts":[["he","באתר ברוסית יש לשונית בשם "],["ru","Настройки"],["he"," בראש העמוד."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-35","kind":"isolated","parts":[["he","באתר ברוסית יש לשונית בשם "],["ru","Документы"],["he"," בראש העמוד."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-36","kind":"isolated","parts":[["he","הילד שאל מה פירוש "],["ru","ёж"],["he"," בעברית."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-37","kind":"isolated","parts":[["he","הילד שאל מה פירוש "],["ru","мёд"],["he"," בעברית."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-38","kind":"isolated","parts":[["he","הילד שאל מה פירוש "],["ru","лёд"],["he"," בעברית."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-39","kind":"isolated","parts":[["he","הילד שאל מה פירוש "],["ru","ёлка"],["he"," בעברית."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-40","kind":"isolated","parts":[["he","הילד שאל מה פירוש "],["ru","полёт"],["he"," בעברית."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-41","kind":"isolated","parts":[["he","התרגום של "],["ru","мир"],["he"," תלוי בהקשר של המשפט."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-42","kind":"isolated","parts":[["he","התרגום של "],["ru","ключ"],["he"," תלוי בהקשר של המשפט."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-43","kind":"isolated","parts":[["he","התרגום של "],["ru","лук"],["he"," תלוי בהקשר של המשפט."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-44","kind":"isolated","parts":[["he","התרגום של "],["ru","замок"],["he"," תלוי בהקשר של המשפט."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-45","kind":"isolated","parts":[["he","התרגום של "],["ru","лист"],["he"," תלוי בהקשר של המשפט."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-46","kind":"isolated","parts":[["he","בַּשִּׁעוּר קראנו על "],["ru","математика"],["he"," ואחר כך פתרנו תרגיל."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-47","kind":"isolated","parts":[["he","בַּשִּׁעוּר קראנו על "],["ru","музыка"],["he"," ואחר כך פתרנו תרגיל."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-48","kind":"isolated","parts":[["he","בַּשִּׁעוּר קראנו על "],["ru","история"],["he"," ואחר כך פתרנו תרגיל."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-49","kind":"isolated","parts":[["he","בַּשִּׁעוּר קראנו על "],["ru","шахматы"],["he"," ואחר כך פתרנו תרגיל."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"he-ru-50","kind":"isolated","parts":[["he","בַּשִּׁעוּר קראנו על "],["ru","география"],["he"," ואחר כך פתרנו תרגיל."]],"host":"he","foreign":"ru","category":"sentence","target_part":1}
+{"id":"ru-he-01","kind":"isolated","parts":[["ru","В сообщении друг ответил "],["he","כן"],["ru"," и больше ничего не добавил."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-02","kind":"isolated","parts":[["ru","В сообщении друг ответил "],["he","לא"],["ru"," и больше ничего не добавил."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-03","kind":"isolated","parts":[["ru","В сообщении друг ответил "],["he","אולי"],["ru"," и больше ничего не добавил."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-04","kind":"isolated","parts":[["ru","В сообщении друг ответил "],["he","בטח"],["ru"," и больше ничего не добавил."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-05","kind":"isolated","parts":[["ru","В сообщении друг ответил "],["he","תודה"],["ru"," и больше ничего не добавил."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-06","kind":"isolated","parts":[["ru","Нажмите кнопку "],["he","פתח"],["ru"," в израильской версии приложения."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-07","kind":"isolated","parts":[["ru","Нажмите кнопку "],["he","סגור"],["ru"," в израильской версии приложения."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-08","kind":"isolated","parts":[["ru","Нажмите кнопку "],["he","חזור"],["ru"," в израильской версии приложения."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-09","kind":"isolated","parts":[["ru","Нажмите кнопку "],["he","אישור"],["ru"," в израильской версии приложения."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-10","kind":"isolated","parts":[["ru","Нажмите кнопку "],["he","ביטול"],["ru"," в израильской версии приложения."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-11","kind":"isolated","parts":[["ru","В расписании указана остановка "],["he","ירושלים"],["ru"," рядом с домом."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-12","kind":"isolated","parts":[["ru","В расписании указана остановка "],["he","חיפה"],["ru"," рядом с домом."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-13","kind":"isolated","parts":[["ru","В расписании указана остановка "],["he","אשקלון"],["ru"," рядом с домом."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-14","kind":"isolated","parts":[["ru","В расписании указана остановка "],["he","עכו"],["ru"," рядом с домом."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-15","kind":"isolated","parts":[["ru","В расписании указана остановка "],["he","רעננה"],["ru"," рядом с домом."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-16","kind":"isolated","parts":[["ru","Учитель попросил прочитать букву «"],["he","א"],["ru","» вслух."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-17","kind":"isolated","parts":[["ru","Учитель попросил прочитать букву «"],["he","ו"],["ru","» вслух."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-18","kind":"isolated","parts":[["ru","Учитель попросил прочитать букву «"],["he","ז"],["ru","» вслух."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-19","kind":"isolated","parts":[["ru","Учитель попросил прочитать букву «"],["he","ח"],["ru","» вслух."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-20","kind":"isolated","parts":[["ru","Учитель попросил прочитать букву «"],["he","ט"],["ru","» вслух."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-21","kind":"isolated","parts":[["ru","В словаре мы нашли слово "],["he","בית"],["ru"," и записали перевод."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-22","kind":"isolated","parts":[["ru","В словаре мы нашли слово "],["he","מים"],["ru"," и записали перевод."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-23","kind":"isolated","parts":[["ru","В словаре мы нашли слово "],["he","לחם"],["ru"," и записали перевод."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-24","kind":"isolated","parts":[["ru","В словаре мы нашли слово "],["he","ספר"],["ru"," и записали перевод."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-25","kind":"isolated","parts":[["ru","В словаре мы нашли слово "],["he","שולחן"],["ru"," и записали перевод."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-26","kind":"isolated","parts":[["ru","Перешлите файл коллеге по имени "],["he","יוסי"],["ru"," до обеда."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-27","kind":"isolated","parts":[["ru","Перешлите файл коллеге по имени "],["he","רחל"],["ru"," до обеда."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-28","kind":"isolated","parts":[["ru","Перешлите файл коллеге по имени "],["he","איתן"],["ru"," до обеда."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-29","kind":"isolated","parts":[["ru","Перешлите файл коллеге по имени "],["he","טל"],["ru"," до обеда."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-30","kind":"isolated","parts":[["ru","Перешлите файл коллеге по имени "],["he","רונית"],["ru"," до обеда."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-31","kind":"isolated","parts":[["ru","На вывеске написано "],["he","כניסה"],["ru"," большими буквами."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-32","kind":"isolated","parts":[["ru","На вывеске написано "],["he","יציאה"],["ru"," большими буквами."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-33","kind":"isolated","parts":[["ru","На вывеске написано "],["he","פתוח"],["ru"," большими буквами."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-34","kind":"isolated","parts":[["ru","На вывеске написано "],["he","סגור"],["ru"," большими буквами."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-35","kind":"isolated","parts":[["ru","На вывеске написано "],["he","זהירות"],["ru"," большими буквами."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-36","kind":"isolated","parts":[["ru","В записи слышно слово "],["he","שָׁנָה"],["ru"," с огласовками."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-37","kind":"isolated","parts":[["ru","В записи слышно слово "],["he","חַג"],["ru"," с огласовками."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-38","kind":"isolated","parts":[["ru","В записи слышно слово "],["he","שַׁבָּת"],["ru"," с огласовками."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-39","kind":"isolated","parts":[["ru","В записи слышно слово "],["he","יָם"],["ru"," с огласовками."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-40","kind":"isolated","parts":[["ru","В записи слышно слово "],["he","אוֹר"],["ru"," с огласовками."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-41","kind":"isolated","parts":[["ru","На уроке объяснили употребление слова "],["he","עם"],["ru"," в короткой фразе."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-42","kind":"isolated","parts":[["ru","На уроке объяснили употребление слова "],["he","על"],["ru"," в короткой фразе."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-43","kind":"isolated","parts":[["ru","На уроке объяснили употребление слова "],["he","גם"],["ru"," в короткой фразе."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-44","kind":"isolated","parts":[["ru","На уроке объяснили употребление слова "],["he","או"],["ru"," в короткой фразе."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-45","kind":"isolated","parts":[["ru","На уроке объяснили употребление слова "],["he","כי"],["ru"," в короткой фразе."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-46","kind":"isolated","parts":[["ru","В списке приложений есть раздел "],["he","נגישות"],["ru"," с отдельными настройками."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-47","kind":"isolated","parts":[["ru","В списке приложений есть раздел "],["he","תצוגה"],["ru"," с отдельными настройками."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-48","kind":"isolated","parts":[["ru","В списке приложений есть раздел "],["he","קול"],["ru"," с отдельными настройками."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-49","kind":"isolated","parts":[["ru","В списке приложений есть раздел "],["he","מקלדת"],["ru"," с отдельными настройками."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"ru-he-50","kind":"isolated","parts":[["ru","В списке приложений есть раздел "],["he","שפה"],["ru"," с отдельными настройками."]],"host":"ru","foreign":"he","category":"sentence","target_part":1}
+{"id":"en-ru-01","kind":"isolated","parts":[["en","My friend texted "],["ru","спасибо"],["en"," just before the call ended."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-02","kind":"isolated","parts":[["en","My friend texted "],["ru","привет"],["en"," just before the call ended."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-03","kind":"isolated","parts":[["en","My friend texted "],["ru","пока"],["en"," just before the call ended."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-04","kind":"isolated","parts":[["en","My friend texted "],["ru","ладно"],["en"," just before the call ended."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-05","kind":"isolated","parts":[["en","My friend texted "],["ru","конечно"],["en"," just before the call ended."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-06","kind":"isolated","parts":[["en","Select the button marked "],["ru","Открыть"],["en"," in the Russian interface."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-07","kind":"isolated","parts":[["en","Select the button marked "],["ru","Закрыть"],["en"," in the Russian interface."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-08","kind":"isolated","parts":[["en","Select the button marked "],["ru","Сохранить"],["en"," in the Russian interface."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-09","kind":"isolated","parts":[["en","Select the button marked "],["ru","Отмена"],["en"," in the Russian interface."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-10","kind":"isolated","parts":[["en","Select the button marked "],["ru","Далее"],["en"," in the Russian interface."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-11","kind":"isolated","parts":[["en","The teacher asked us to pronounce “"],["ru","я"],["en","” on its own."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-12","kind":"isolated","parts":[["en","The teacher asked us to pronounce “"],["ru","и"],["en","” on its own."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-13","kind":"isolated","parts":[["en","The teacher asked us to pronounce “"],["ru","в"],["en","” on its own."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-14","kind":"isolated","parts":[["en","The teacher asked us to pronounce “"],["ru","к"],["en","” on its own."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-15","kind":"isolated","parts":[["en","The teacher asked us to pronounce “"],["ru","с"],["en","” on its own."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-16","kind":"isolated","parts":[["en","The dictionary gives several meanings for "],["ru","мир"],["en"," depending on context."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-17","kind":"isolated","parts":[["en","The dictionary gives several meanings for "],["ru","ключ"],["en"," depending on context."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-18","kind":"isolated","parts":[["en","The dictionary gives several meanings for "],["ru","лук"],["en"," depending on context."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-19","kind":"isolated","parts":[["en","The dictionary gives several meanings for "],["ru","замок"],["en"," depending on context."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-20","kind":"isolated","parts":[["en","The dictionary gives several meanings for "],["ru","лист"],["en"," depending on context."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-21","kind":"isolated","parts":[["en","Send the revised document to "],["ru","Анна"],["en"," before noon."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-22","kind":"isolated","parts":[["en","Send the revised document to "],["ru","Борис"],["en"," before noon."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-23","kind":"isolated","parts":[["en","Send the revised document to "],["ru","Виктор"],["en"," before noon."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-24","kind":"isolated","parts":[["en","Send the revised document to "],["ru","Елена"],["en"," before noon."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-25","kind":"isolated","parts":[["en","Send the revised document to "],["ru","Дмитрий"],["en"," before noon."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-26","kind":"isolated","parts":[["en","The word "],["ru","вход"],["en"," is printed on the sign by the door."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-27","kind":"isolated","parts":[["en","The word "],["ru","выход"],["en"," is printed on the sign by the door."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-28","kind":"isolated","parts":[["en","The word "],["ru","открыто"],["en"," is printed on the sign by the door."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-29","kind":"isolated","parts":[["en","The word "],["ru","закрыто"],["en"," is printed on the sign by the door."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-30","kind":"isolated","parts":[["en","The word "],["ru","осторожно"],["en"," is printed on the sign by the door."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-31","kind":"isolated","parts":[["en","We discussed the spelling of "],["ru","ёж"],["en"," in the language class."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-32","kind":"isolated","parts":[["en","We discussed the spelling of "],["ru","мёд"],["en"," in the language class."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-33","kind":"isolated","parts":[["en","We discussed the spelling of "],["ru","лёд"],["en"," in the language class."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-34","kind":"isolated","parts":[["en","We discussed the spelling of "],["ru","ёлка"],["en"," in the language class."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-35","kind":"isolated","parts":[["en","We discussed the spelling of "],["ru","полёт"],["en"," in the language class."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-36","kind":"isolated","parts":[["en","The file has the status "],["ru","готово"],["en"," in the document list."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-37","kind":"isolated","parts":[["en","The file has the status "],["ru","ошибка"],["en"," in the document list."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-38","kind":"isolated","parts":[["en","The file has the status "],["ru","черновик"],["en"," in the document list."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-39","kind":"isolated","parts":[["en","The file has the status "],["ru","срочно"],["en"," in the document list."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-40","kind":"isolated","parts":[["en","The file has the status "],["ru","важно"],["en"," in the document list."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-41","kind":"isolated","parts":[["en","Our next stop is "],["ru","Москва"],["en"," according to the ticket."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-42","kind":"isolated","parts":[["en","Our next stop is "],["ru","Тула"],["en"," according to the ticket."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-43","kind":"isolated","parts":[["en","Our next stop is "],["ru","Казань"],["en"," according to the ticket."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-44","kind":"isolated","parts":[["en","Our next stop is "],["ru","Омск"],["en"," according to the ticket."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-45","kind":"isolated","parts":[["en","Our next stop is "],["ru","Пермь"],["en"," according to the ticket."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-46","kind":"isolated","parts":[["en","The Russian menu includes a section called "],["ru","Настройки"],["en"," below the search box."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-47","kind":"isolated","parts":[["en","The Russian menu includes a section called "],["ru","Помощь"],["en"," below the search box."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-48","kind":"isolated","parts":[["en","The Russian menu includes a section called "],["ru","Контакты"],["en"," below the search box."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-49","kind":"isolated","parts":[["en","The Russian menu includes a section called "],["ru","Новости"],["en"," below the search box."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"en-ru-50","kind":"isolated","parts":[["en","The Russian menu includes a section called "],["ru","Документы"],["en"," below the search box."]],"host":"en","foreign":"ru","category":"sentence","target_part":1}
+{"id":"ru-en-01","kind":"isolated","parts":[["ru","В меню выберите "],["en","Retry"],["ru"," и дождитесь окончания операции."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-02","kind":"isolated","parts":[["ru","В меню выберите "],["en","Reset"],["ru"," и дождитесь окончания операции."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-03","kind":"isolated","parts":[["ru","В меню выберите "],["en","Apply"],["ru"," и дождитесь окончания операции."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-04","kind":"isolated","parts":[["ru","В меню выберите "],["en","Refresh"],["ru"," и дождитесь окончания операции."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-05","kind":"isolated","parts":[["ru","В меню выберите "],["en","Update"],["ru"," и дождитесь окончания операции."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-06","kind":"isolated","parts":[["ru","В журнале ошибок упоминается "],["en","cache"],["ru"," а не сетевое соединение."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-07","kind":"isolated","parts":[["ru","В журнале ошибок упоминается "],["en","parser"],["ru"," а не сетевое соединение."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-08","kind":"isolated","parts":[["ru","В журнале ошибок упоминается "],["en","buffer"],["ru"," а не сетевое соединение."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-09","kind":"isolated","parts":[["ru","В журнале ошибок упоминается "],["en","driver"],["ru"," а не сетевое соединение."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-10","kind":"isolated","parts":[["ru","В журнале ошибок упоминается "],["en","thread"],["ru"," а не сетевое соединение."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-11","kind":"isolated","parts":[["ru","В учебнике нужно перевести слово «"],["en","if"],["ru","» в этом предложении."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-12","kind":"isolated","parts":[["ru","В учебнике нужно перевести слово «"],["en","or"],["ru","» в этом предложении."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-13","kind":"isolated","parts":[["ru","В учебнике нужно перевести слово «"],["en","up"],["ru","» в этом предложении."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-14","kind":"isolated","parts":[["ru","В учебнике нужно перевести слово «"],["en","we"],["ru","» в этом предложении."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-15","kind":"isolated","parts":[["ru","В учебнике нужно перевести слово «"],["en","I"],["ru","» в этом предложении."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-16","kind":"isolated","parts":[["ru","На встрече обсуждали "],["en","Python"],["ru"," и планы на следующую неделю."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-17","kind":"isolated","parts":[["ru","На встрече обсуждали "],["en","Docker"],["ru"," и планы на следующую неделю."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-18","kind":"isolated","parts":[["ru","На встрече обсуждали "],["en","Rust"],["ru"," и планы на следующую неделю."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-19","kind":"isolated","parts":[["ru","На встрече обсуждали "],["en","Linux"],["ru"," и планы на следующую неделю."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-20","kind":"isolated","parts":[["ru","На встрече обсуждали "],["en","GitHub"],["ru"," и планы на следующую неделю."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-21","kind":"isolated","parts":[["ru","Попросите "],["en","Alice"],["ru"," прислать документ до обеда."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-22","kind":"isolated","parts":[["ru","Попросите "],["en","Grace"],["ru"," прислать документ до обеда."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-23","kind":"isolated","parts":[["ru","Попросите "],["en","David"],["ru"," прислать документ до обеда."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-24","kind":"isolated","parts":[["ru","Попросите "],["en","Emma"],["ru"," прислать документ до обеда."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-25","kind":"isolated","parts":[["ru","Попросите "],["en","Michael"],["ru"," прислать документ до обеда."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-26","kind":"isolated","parts":[["ru","На рабочем столе лежит файл "],["en","invoice"],["ru"," с последними изменениями."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-27","kind":"isolated","parts":[["ru","На рабочем столе лежит файл "],["en","budget"],["ru"," с последними изменениями."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-28","kind":"isolated","parts":[["ru","На рабочем столе лежит файл "],["en","agenda"],["ru"," с последними изменениями."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-29","kind":"isolated","parts":[["ru","На рабочем столе лежит файл "],["en","report"],["ru"," с последними изменениями."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-30","kind":"isolated","parts":[["ru","На рабочем столе лежит файл "],["en","draft"],["ru"," с последними изменениями."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-31","kind":"isolated","parts":[["ru","В отчёте указано "],["en","CPU"],["ru"," среди характеристик устройства."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-32","kind":"isolated","parts":[["ru","В отчёте указано "],["en","RAM"],["ru"," среди характеристик устройства."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-33","kind":"isolated","parts":[["ru","В отчёте указано "],["en","USB"],["ru"," среди характеристик устройства."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-34","kind":"isolated","parts":[["ru","В отчёте указано "],["en","API"],["ru"," среди характеристик устройства."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-35","kind":"isolated","parts":[["ru","В отчёте указано "],["en","SSD"],["ru"," среди характеристик устройства."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-36","kind":"isolated","parts":[["ru","В настройках найдите раздел "],["en","Bluetooth"],["ru"," и проверьте его параметры."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-37","kind":"isolated","parts":[["ru","В настройках найдите раздел "],["en","Privacy"],["ru"," и проверьте его параметры."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-38","kind":"isolated","parts":[["ru","В настройках найдите раздел "],["en","Contrast"],["ru"," и проверьте его параметры."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-39","kind":"isolated","parts":[["ru","В настройках найдите раздел "],["en","Notifications"],["ru"," и проверьте его параметры."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-40","kind":"isolated","parts":[["ru","В настройках найдите раздел "],["en","Display"],["ru"," и проверьте его параметры."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-41","kind":"isolated","parts":[["ru","В комментарии написано ("],["en","later"],["ru",") без дополнительных пояснений."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-42","kind":"isolated","parts":[["ru","В комментарии написано ("],["en","urgent"],["ru",") без дополнительных пояснений."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-43","kind":"isolated","parts":[["ru","В комментарии написано ("],["en","maybe"],["ru",") без дополнительных пояснений."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-44","kind":"isolated","parts":[["ru","В комментарии написано ("],["en","done"],["ru",") без дополнительных пояснений."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-45","kind":"isolated","parts":[["ru","В комментарии написано ("],["en","pending"],["ru",") без дополнительных пояснений."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-46","kind":"isolated","parts":[["ru","Перед уроком откройте "],["en","browser"],["ru"," чтобы продолжить работу."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-47","kind":"isolated","parts":[["ru","Перед уроком откройте "],["en","editor"],["ru"," чтобы продолжить работу."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-48","kind":"isolated","parts":[["ru","Перед уроком откройте "],["en","terminal"],["ru"," чтобы продолжить работу."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-49","kind":"isolated","parts":[["ru","Перед уроком откройте "],["en","calendar"],["ru"," чтобы продолжить работу."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"ru-en-50","kind":"isolated","parts":[["ru","Перед уроком откройте "],["en","mailbox"],["ru"," чтобы продолжить работу."]],"host":"ru","foreign":"en","category":"sentence","target_part":1}
+{"id":"D-fr-1","kind":"distractor","parts":[["en","In the French message she wrote "],["fr","merci"],["en"," before leaving."]],"host":"en","foreign":"fr","target_part":1}
+{"id":"D-fr-2","kind":"distractor","parts":[["en","In the French message she wrote "],["fr","bonjour"],["en"," before leaving."]],"host":"en","foreign":"fr","target_part":1}
+{"id":"D-fr-3","kind":"distractor","parts":[["en","In the French message she wrote "],["fr","chat"],["en"," before leaving."]],"host":"en","foreign":"fr","target_part":1}
+{"id":"D-fr-4","kind":"distractor","parts":[["en","In the French message she wrote "],["fr","avec"],["en"," before leaving."]],"host":"en","foreign":"fr","target_part":1}
+{"id":"D-fr-5","kind":"distractor","parts":[["en","In the French message she wrote "],["fr","s'il"],["en"," before leaving."]],"host":"en","foreign":"fr","target_part":1}
+{"id":"D-fr-6","kind":"distractor","parts":[["en","In the French message she wrote "],["fr","déjà"],["en"," before leaving."]],"host":"en","foreign":"fr","target_part":1}
+{"id":"D-fr-7","kind":"distractor","parts":[["en","In the French message she wrote "],["fr","français"],["en"," before leaving."]],"host":"en","foreign":"fr","target_part":1}
+{"id":"D-fr-8","kind":"distractor","parts":[["en","In the French message she wrote "],["fr","où"],["en"," before leaving."]],"host":"en","foreign":"fr","target_part":1}
+{"id":"D-fr-9","kind":"distractor","parts":[["en","In the French message she wrote "],["fr","école"],["en"," before leaving."]],"host":"en","foreign":"fr","target_part":1}
+{"id":"D-fr-10","kind":"distractor","parts":[["en","In the French message she wrote "],["fr","très"],["en"," before leaving."]],"host":"en","foreign":"fr","target_part":1}
+{"id":"D-uk-1","kind":"distractor","parts":[["ru","В украинском сообщении было слово "],["uk","дякую"],["ru"," перед подписью."]],"host":"ru","foreign":"uk","target_part":1}
+{"id":"D-uk-2","kind":"distractor","parts":[["ru","В украинском сообщении было слово "],["uk","будь"],["ru"," перед подписью."]],"host":"ru","foreign":"uk","target_part":1}
+{"id":"D-uk-3","kind":"distractor","parts":[["ru","В украинском сообщении было слово "],["uk","їжак"],["ru"," перед подписью."]],"host":"ru","foreign":"uk","target_part":1}
+{"id":"D-uk-4","kind":"distractor","parts":[["ru","В украинском сообщении было слово "],["uk","є"],["ru"," перед подписью."]],"host":"ru","foreign":"uk","target_part":1}
+{"id":"D-uk-5","kind":"distractor","parts":[["ru","В украинском сообщении было слово "],["uk","ґанок"],["ru"," перед подписью."]],"host":"ru","foreign":"uk","target_part":1}
+{"id":"D-uk-6","kind":"distractor","parts":[["ru","В украинском сообщении было слово "],["uk","привіт"],["ru"," перед подписью."]],"host":"ru","foreign":"uk","target_part":1}
+{"id":"D-uk-7","kind":"distractor","parts":[["ru","В украинском сообщении было слово "],["uk","добре"],["ru"," перед подписью."]],"host":"ru","foreign":"uk","target_part":1}
+{"id":"D-uk-8","kind":"distractor","parts":[["ru","В украинском сообщении было слово "],["uk","завтра"],["ru"," перед подписью."]],"host":"ru","foreign":"uk","target_part":1}
+{"id":"D-uk-9","kind":"distractor","parts":[["ru","В украинском сообщении было слово "],["uk","так"],["ru"," перед подписью."]],"host":"ru","foreign":"uk","target_part":1}
+{"id":"D-uk-10","kind":"distractor","parts":[["ru","В украинском сообщении было слово "],["uk","ні"],["ru"," перед подписью."]],"host":"ru","foreign":"uk","target_part":1}
+{"id":"D-bg-1","kind":"distractor","parts":[["ru","В болгарском тексте выделено слово "],["bg","благодаря"],["ru"," в конце строки."]],"host":"ru","foreign":"bg","target_part":1}
+{"id":"D-bg-2","kind":"distractor","parts":[["ru","В болгарском тексте выделено слово "],["bg","здравей"],["ru"," в конце строки."]],"host":"ru","foreign":"bg","target_part":1}
+{"id":"D-bg-3","kind":"distractor","parts":[["ru","В болгарском тексте выделено слово "],["bg","къща"],["ru"," в конце строки."]],"host":"ru","foreign":"bg","target_part":1}
+{"id":"D-bg-4","kind":"distractor","parts":[["ru","В болгарском тексте выделено слово "],["bg","моля"],["ru"," в конце строки."]],"host":"ru","foreign":"bg","target_part":1}
+{"id":"D-bg-5","kind":"distractor","parts":[["ru","В болгарском тексте выделено слово "],["bg","съжалявам"],["ru"," в конце строки."]],"host":"ru","foreign":"bg","target_part":1}
+{"id":"D-bg-6","kind":"distractor","parts":[["ru","В болгарском тексте выделено слово "],["bg","да"],["ru"," в конце строки."]],"host":"ru","foreign":"bg","target_part":1}
+{"id":"D-bg-7","kind":"distractor","parts":[["ru","В болгарском тексте выделено слово "],["bg","не"],["ru"," в конце строки."]],"host":"ru","foreign":"bg","target_part":1}
+{"id":"D-bg-8","kind":"distractor","parts":[["ru","В болгарском тексте выделено слово "],["bg","училище"],["ru"," в конце строки."]],"host":"ru","foreign":"bg","target_part":1}
+{"id":"D-bg-9","kind":"distractor","parts":[["ru","В болгарском тексте выделено слово "],["bg","вчера"],["ru"," в конце строки."]],"host":"ru","foreign":"bg","target_part":1}
+{"id":"D-bg-10","kind":"distractor","parts":[["ru","В болгарском тексте выделено слово "],["bg","книга"],["ru"," в конце строки."]],"host":"ru","foreign":"bg","target_part":1}
+{"id":"D-yi-1","kind":"distractor","parts":[["he","בטקסט ביידיש הופיעה המילה ״"],["yi","ייִדיש"],["he","״ ליד הכותרת."]],"host":"he","foreign":"yi","target_part":1}
+{"id":"D-yi-2","kind":"distractor","parts":[["he","בטקסט ביידיש הופיעה המילה ״"],["yi","אַ"],["he","״ ליד הכותרת."]],"host":"he","foreign":"yi","target_part":1}
+{"id":"D-yi-3","kind":"distractor","parts":[["he","בטקסט ביידיש הופיעה המילה ״"],["yi","איך"],["he","״ ליד הכותרת."]],"host":"he","foreign":"yi","target_part":1}
+{"id":"D-yi-4","kind":"distractor","parts":[["he","בטקסט ביידיש הופיעה המילה ״"],["yi","דאַנק"],["he","״ ליד הכותרת."]],"host":"he","foreign":"yi","target_part":1}
+{"id":"D-yi-5","kind":"distractor","parts":[["he","בטקסט ביידיש הופיעה המילה ״"],["yi","גוט"],["he","״ ליד הכותרת."]],"host":"he","foreign":"yi","target_part":1}
+{"id":"D-yi-6","kind":"distractor","parts":[["he","בטקסט ביידיש הופיעה המילה ״"],["yi","שיין"],["he","״ ליד הכותרת."]],"host":"he","foreign":"yi","target_part":1}
+{"id":"D-yi-7","kind":"distractor","parts":[["he","בטקסט ביידיש הופיעה המילה ״"],["yi","שלום"],["he","״ ליד הכותרת."]],"host":"he","foreign":"yi","target_part":1}
+{"id":"D-yi-8","kind":"distractor","parts":[["he","בטקסט ביידיש הופיעה המילה ״"],["yi","מענטש"],["he","״ ליד הכותרת."]],"host":"he","foreign":"yi","target_part":1}
+{"id":"D-yi-9","kind":"distractor","parts":[["he","בטקסט ביידיש הופיעה המילה ״"],["yi","טאָג"],["he","״ ליד הכותרת."]],"host":"he","foreign":"yi","target_part":1}
+{"id":"D-yi-10","kind":"distractor","parts":[["he","בטקסט ביידיש הופיעה המילה ״"],["yi","נאָך"],["he","״ ליד הכותרת."]],"host":"he","foreign":"yi","target_part":1}
+{"id":"D-ar-1","kind":"distractor","parts":[["he","במסמך בערבית כתוב "],["ar","مرحبا"],["he"," בשורה הזאת."]],"host":"he","foreign":"ar","target_part":1}
+{"id":"D-ar-2","kind":"distractor","parts":[["he","במסמך בערבית כתוב "],["ar","شكرا"],["he"," בשורה הזאת."]],"host":"he","foreign":"ar","target_part":1}
+{"id":"D-ar-3","kind":"distractor","parts":[["he","במסמך בערבית כתוב "],["ar","نعم"],["he"," בשורה הזאת."]],"host":"he","foreign":"ar","target_part":1}
+{"id":"D-ar-4","kind":"distractor","parts":[["he","במסמך בערבית כתוב "],["ar","لا"],["he"," בשורה הזאת."]],"host":"he","foreign":"ar","target_part":1}
+{"id":"D-ar-5","kind":"distractor","parts":[["he","במסמך בערבית כתוב "],["ar","كتاب"],["he"," בשורה הזאת."]],"host":"he","foreign":"ar","target_part":1}
+{"id":"D-ja-1","kind":"distractor","parts":[["en","The Japanese sign reads "],["ja","日本語"],["en"," at the entrance."]],"host":"en","foreign":"ja","target_part":1}
+{"id":"D-ja-2","kind":"distractor","parts":[["en","The Japanese sign reads "],["ja","東京"],["en"," at the entrance."]],"host":"en","foreign":"ja","target_part":1}
+{"id":"D-ja-3","kind":"distractor","parts":[["en","The Japanese sign reads "],["ja","入口"],["en"," at the entrance."]],"host":"en","foreign":"ja","target_part":1}
+{"id":"D-ja-4","kind":"distractor","parts":[["en","The Japanese sign reads "],["ja","出口"],["en"," at the entrance."]],"host":"en","foreign":"ja","target_part":1}
+{"id":"D-ja-5","kind":"distractor","parts":[["en","The Japanese sign reads "],["ja","ありがとう"],["en"," at the entrance."]],"host":"en","foreign":"ja","target_part":1}
+{"id":"E01","kind":"edge","parts":[["he","ב"],["en","Zoom"],["he"," יש פגישה ב־"],["und","09:30"],["he","."]]}
+{"id":"E02","kind":"edge","parts":[["he","ו"],["ru","привет"],["he"," זה היה כל מה שנאמר."]]}
+{"id":"E03","kind":"edge","parts":[["en","Read "],["he","שָׁלוֹם"],["und"," 👩‍💻 "],["ru","й"],["en"," today."]]}
+{"id":"E04","kind":"edge","parts":[["en","Café"],["und"," 🇮🇱 "],["he","בּ"],["ru","ё"]]}
+{"id":"E05","kind":"edge","parts":[["he","אב"],["und","⁧"],["en","x"],["und","⁩ — "],["ru","мир"]]}
+{"id":"E06","kind":"edge","parts":[["en","A"],["und","✈️"],["he","ב"],["und","👨‍👩‍👧‍👦"],["ru","Я"]]}
+{"id":"E07","kind":"edge","parts":[["he","הקובץ "],["und","https://example.invalid/a?q=1"],["he"," לא זמין."]]}
+{"id":"E08","kind":"edge","parts":[["ru","Команда "],["und","git status --short"],["ru"," выполнена."]]}
+{"id":"E09","kind":"edge","parts":[["en","Literal "],["und","<voice>&\"x\"</voice>"],["en"," appears here."]]}
+{"id":"E10","kind":"edge","parts":[["und","12345 ₪42.50 … 😀"]]}
+{"id":"E11","kind":"edge","parts":[["he","עברית\r\n"],["en","English\r\n"],["ru","Русский"]]}
+{"id":"E12","kind":"edge","parts":[["he","א"],["en","ä"],["ru","й"]]}
+{"id":"E13","kind":"edge","parts":[["en","Contact "],["en/und","Maya"],["en"," about the file."]]}
+{"id":"E14","kind":"edge","parts":[["ru","Имя "],["ru/und","Анна"],["ru"," в списке."]]}
+{"id":"E15","kind":"edge","parts":[["he","הוא כתב "],["en/und","shalom"],["he"," באותיות לטיניות."]]}
+{"id":"E16","kind":"edge","parts":[["he","שלחתי ל"],["en","Bob"],["he"," את ההודעה."]]}
+{"id":"E17","kind":"edge","parts":[["en","Read "],["he","א"],["und"," 7 "],["ru","Я"],["en"," now."]]}
+{"id":"E18","kind":"edge","parts":[["en","é"],["und","‍"],["he","א"]]}
+{"id":"E19","kind":"edge","parts":[["en","Open "],["he","תיקייה"],["und"," (2) — "],["ru","папка"],["en","."]]}
+{"id":"E20","kind":"edge","parts":[["he","הקוד "],["und","foo_bar(42)"],["he"," פועל."]]}
+{"id":"E21","kind":"edge","parts":[["und","́"],["en","a"],["he","א"]]}
+{"id":"E22","kind":"edge","parts":[["en","Say "],["und","👩🏽‍💻"],["he","שלום"],["en"," now."]]}
+{"id":"E23","kind":"edge","parts":[["ru","Слово "],["ru","съёмка"],["ru"," знакомо."]]}
+{"id":"E24","kind":"edge","parts":[["ru","Число "],["und","13.12.2026"],["ru"," записано."]]}
+{"id":"E25","kind":"edge","parts":[["he","יש לבחור "],["en","OK"],["he"," — ולא "],["ru","Отмена"],["he","."]]}
+{"id":"E26","kind":"edge","parts":[["en","Use "],["en","A"],["und","/"],["ru","А"],["und","/"],["he","א"],["en"," in the example."]]}
+{"id":"E27","kind":"edge","parts":[["he","השם "],["en/und","AI"],["he"," מופיע בתפריט."]]}
+{"id":"E28","kind":"edge","parts":[["he","שלום"],["ru","мир"]]}
+{"id":"E29","kind":"edge","parts":[["en","Text "],["und","https://example.invalid/שלום"],["en"," ends."]]}
+{"id":"E30","kind":"edge","parts":[["he","בֹּקֶר"],["und"," — "],["ru","доброе"],["en"," morning"]]}
+{"id":"M0-exact","kind":"policy","parts":[["he","הטכנאי ביקש ללחוץ על "],["en","Retry"],["he"," לפני שמנתקים את הכבל."]],"host":"he","foreign":"en","target_part":1,"metadata_case":"exact"}
+{"id":"M0-inherited","kind":"policy","parts":[["he","הטכנאי ביקש ללחוץ על "],["en","Retry"],["he"," לפני שמנתקים את הכבל."]],"host":"he","foreign":"en","target_part":1,"metadata_case":"inherited"}
+{"id":"M0-conflict","kind":"policy","parts":[["he","הטכנאי ביקש ללחוץ על "],["en","Retry"],["he"," לפני שמנתקים את הכבל."]],"host":"he","foreign":"en","target_part":1,"metadata_case":"conflict"}
+{"id":"M0-manual","kind":"policy","parts":[["he","הטכנאי ביקש ללחוץ על "],["en","Retry"],["he"," לפני שמנתקים את הכבל."]],"host":"he","foreign":"en","target_part":1,"metadata_case":"manual"}
+{"id":"M0-missing","kind":"policy","parts":[["he","הטכנאי ביקש ללחוץ על "],["en","Retry"],["he"," לפני שמנתקים את הכבל."]],"host":"he","foreign":"en","target_part":1,"metadata_case":"missing"}
+{"id":"M0-stale","kind":"policy","parts":[["he","הטכנאי ביקש ללחוץ על "],["en","Retry"],["he"," לפני שמנתקים את הכבל."]],"host":"he","foreign":"en","target_part":1,"metadata_case":"stale"}
+{"id":"M0-bad-boundary","kind":"policy","parts":[["he","הטכנאי ביקש ללחוץ על "],["en","Retry"],["he"," לפני שמנתקים את הכבל."]],"host":"he","foreign":"en","target_part":1,"metadata_case":"bad-boundary"}
+{"id":"M0-unsupported-tag","kind":"policy","parts":[["he","הטכנאי ביקש ללחוץ על "],["en","Retry"],["he"," לפני שמנתקים את הכבל."]],"host":"he","foreign":"en","target_part":1,"metadata_case":"unsupported-tag"}
+{"id":"M1-exact","kind":"policy","parts":[["en","My colleague replied "],["he","כן"],["en"," and closed the chat."]],"host":"en","foreign":"he","target_part":1,"metadata_case":"exact"}
+{"id":"M1-inherited","kind":"policy","parts":[["en","My colleague replied "],["he","כן"],["en"," and closed the chat."]],"host":"en","foreign":"he","target_part":1,"metadata_case":"inherited"}
+{"id":"M1-conflict","kind":"policy","parts":[["en","My colleague replied "],["he","כן"],["en"," and closed the chat."]],"host":"en","foreign":"he","target_part":1,"metadata_case":"conflict"}
+{"id":"M1-manual","kind":"policy","parts":[["en","My colleague replied "],["he","כן"],["en"," and closed the chat."]],"host":"en","foreign":"he","target_part":1,"metadata_case":"manual"}
+{"id":"M1-missing","kind":"policy","parts":[["en","My colleague replied "],["he","כן"],["en"," and closed the chat."]],"host":"en","foreign":"he","target_part":1,"metadata_case":"missing"}
+{"id":"M1-stale","kind":"policy","parts":[["en","My colleague replied "],["he","כן"],["en"," and closed the chat."]],"host":"en","foreign":"he","target_part":1,"metadata_case":"stale"}
+{"id":"M1-bad-boundary","kind":"policy","parts":[["en","My colleague replied "],["he","כן"],["en"," and closed the chat."]],"host":"en","foreign":"he","target_part":1,"metadata_case":"bad-boundary"}
+{"id":"M1-unsupported-tag","kind":"policy","parts":[["en","My colleague replied "],["he","כן"],["en"," and closed the chat."]],"host":"en","foreign":"he","target_part":1,"metadata_case":"unsupported-tag"}
+{"id":"M2-exact","kind":"policy","parts":[["he","סבתא אמרה לי "],["ru","спасибо"],["he"," לפני שסגרה את הטלפון."]],"host":"he","foreign":"ru","target_part":1,"metadata_case":"exact"}
+{"id":"M2-inherited","kind":"policy","parts":[["he","סבתא אמרה לי "],["ru","спасибо"],["he"," לפני שסגרה את הטלפון."]],"host":"he","foreign":"ru","target_part":1,"metadata_case":"inherited"}
+{"id":"M2-conflict","kind":"policy","parts":[["he","סבתא אמרה לי "],["ru","спасибо"],["he"," לפני שסגרה את הטלפון."]],"host":"he","foreign":"ru","target_part":1,"metadata_case":"conflict"}
+{"id":"M2-manual","kind":"policy","parts":[["he","סבתא אמרה לי "],["ru","спасибо"],["he"," לפני שסגרה את הטלפון."]],"host":"he","foreign":"ru","target_part":1,"metadata_case":"manual"}
+{"id":"M2-missing","kind":"policy","parts":[["he","סבתא אמרה לי "],["ru","спасибо"],["he"," לפני שסגרה את הטלפון."]],"host":"he","foreign":"ru","target_part":1,"metadata_case":"missing"}
+{"id":"M2-stale","kind":"policy","parts":[["he","סבתא אמרה לי "],["ru","спасибо"],["he"," לפני שסגרה את הטלפון."]],"host":"he","foreign":"ru","target_part":1,"metadata_case":"stale"}
+{"id":"M2-bad-boundary","kind":"policy","parts":[["he","סבתא אמרה לי "],["ru","спасибо"],["he"," לפני שסגרה את הטלפון."]],"host":"he","foreign":"ru","target_part":1,"metadata_case":"bad-boundary"}
+{"id":"M2-unsupported-tag","kind":"policy","parts":[["he","סבתא אמרה לי "],["ru","спасибо"],["he"," לפני שסגרה את הטלפון."]],"host":"he","foreign":"ru","target_part":1,"metadata_case":"unsupported-tag"}
+{"id":"M3-exact","kind":"policy","parts":[["ru","В сообщении друг ответил "],["he","כן"],["ru"," и больше ничего не добавил."]],"host":"ru","foreign":"he","target_part":1,"metadata_case":"exact"}
+{"id":"M3-inherited","kind":"policy","parts":[["ru","В сообщении друг ответил "],["he","כן"],["ru"," и больше ничего не добавил."]],"host":"ru","foreign":"he","target_part":1,"metadata_case":"inherited"}
+{"id":"M3-conflict","kind":"policy","parts":[["ru","В сообщении друг ответил "],["he","כן"],["ru"," и больше ничего не добавил."]],"host":"ru","foreign":"he","target_part":1,"metadata_case":"conflict"}
+{"id":"M3-manual","kind":"policy","parts":[["ru","В сообщении друг ответил "],["he","כן"],["ru"," и больше ничего не добавил."]],"host":"ru","foreign":"he","target_part":1,"metadata_case":"manual"}
+{"id":"M3-missing","kind":"policy","parts":[["ru","В сообщении друг ответил "],["he","כן"],["ru"," и больше ничего не добавил."]],"host":"ru","foreign":"he","target_part":1,"metadata_case":"missing"}
+{"id":"M3-stale","kind":"policy","parts":[["ru","В сообщении друг ответил "],["he","כן"],["ru"," и больше ничего не добавил."]],"host":"ru","foreign":"he","target_part":1,"metadata_case":"stale"}
+{"id":"M3-bad-boundary","kind":"policy","parts":[["ru","В сообщении друг ответил "],["he","כן"],["ru"," и больше ничего не добавил."]],"host":"ru","foreign":"he","target_part":1,"metadata_case":"bad-boundary"}
+{"id":"M3-unsupported-tag","kind":"policy","parts":[["ru","В сообщении друг ответил "],["he","כן"],["ru"," и больше ничего не добавил."]],"host":"ru","foreign":"he","target_part":1,"metadata_case":"unsupported-tag"}
+{"id":"M4-exact","kind":"policy","parts":[["en","My friend texted "],["ru","спасибо"],["en"," just before the call ended."]],"host":"en","foreign":"ru","target_part":1,"metadata_case":"exact"}
+{"id":"M4-inherited","kind":"policy","parts":[["en","My friend texted "],["ru","спасибо"],["en"," just before the call ended."]],"host":"en","foreign":"ru","target_part":1,"metadata_case":"inherited"}
+{"id":"M4-conflict","kind":"policy","parts":[["en","My friend texted "],["ru","спасибо"],["en"," just before the call ended."]],"host":"en","foreign":"ru","target_part":1,"metadata_case":"conflict"}
+{"id":"M4-manual","kind":"policy","parts":[["en","My friend texted "],["ru","спасибо"],["en"," just before the call ended."]],"host":"en","foreign":"ru","target_part":1,"metadata_case":"manual"}
+{"id":"M4-missing","kind":"policy","parts":[["en","My friend texted "],["ru","спасибо"],["en"," just before the call ended."]],"host":"en","foreign":"ru","target_part":1,"metadata_case":"missing"}
+{"id":"M4-stale","kind":"policy","parts":[["en","My friend texted "],["ru","спасибо"],["en"," just before the call ended."]],"host":"en","foreign":"ru","target_part":1,"metadata_case":"stale"}
+{"id":"M4-bad-boundary","kind":"policy","parts":[["en","My friend texted "],["ru","спасибо"],["en"," just before the call ended."]],"host":"en","foreign":"ru","target_part":1,"metadata_case":"bad-boundary"}
+{"id":"M4-unsupported-tag","kind":"policy","parts":[["en","My friend texted "],["ru","спасибо"],["en"," just before the call ended."]],"host":"en","foreign":"ru","target_part":1,"metadata_case":"unsupported-tag"}
+{"id":"M5-exact","kind":"policy","parts":[["ru","В меню выберите "],["en","Retry"],["ru"," и дождитесь окончания операции."]],"host":"ru","foreign":"en","target_part":1,"metadata_case":"exact"}
+{"id":"M5-inherited","kind":"policy","parts":[["ru","В меню выберите "],["en","Retry"],["ru"," и дождитесь окончания операции."]],"host":"ru","foreign":"en","target_part":1,"metadata_case":"inherited"}
+{"id":"M5-conflict","kind":"policy","parts":[["ru","В меню выберите "],["en","Retry"],["ru"," и дождитесь окончания операции."]],"host":"ru","foreign":"en","target_part":1,"metadata_case":"conflict"}
+{"id":"M5-manual","kind":"policy","parts":[["ru","В меню выберите "],["en","Retry"],["ru"," и дождитесь окончания операции."]],"host":"ru","foreign":"en","target_part":1,"metadata_case":"manual"}
+{"id":"M5-missing","kind":"policy","parts":[["ru","В меню выберите "],["en","Retry"],["ru"," и дождитесь окончания операции."]],"host":"ru","foreign":"en","target_part":1,"metadata_case":"missing"}
+{"id":"M5-stale","kind":"policy","parts":[["ru","В меню выберите "],["en","Retry"],["ru"," и дождитесь окончания операции."]],"host":"ru","foreign":"en","target_part":1,"metadata_case":"stale"}
+{"id":"M5-bad-boundary","kind":"policy","parts":[["ru","В меню выберите "],["en","Retry"],["ru"," и дождитесь окончания операции."]],"host":"ru","foreign":"en","target_part":1,"metadata_case":"bad-boundary"}
+{"id":"M5-unsupported-tag","kind":"policy","parts":[["ru","В меню выберите "],["en","Retry"],["ru"," и дождитесь окончания операции."]],"host":"ru","foreign":"en","target_part":1,"metadata_case":"unsupported-tag"}
+{"id":"P01","kind":"protected","parts":[["und","SYNTHETIC_PROTECTED_R2_שלום_мир"]],"sensitivity":"protected"}
+{"id":"P02","kind":"protected","parts":[["und","SYNTHETIC_UNKNOWN_R2_שלום_мир"]],"sensitivity":"unknown"}
