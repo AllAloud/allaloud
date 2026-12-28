@@ -1,0 +1,6 @@
+short: bytes=36 n=5000 p50=5.17us p95=5.48us p99=5.61us fragments=1 runs=3 evidence=5
+ordinary-11K: bytes=11700 n=500 p50=2134.04us p95=2265.98us p99=2352.27us fragments=3 runs=3 evidence=4202
+mixed-14K: bytes=14800 n=500 p50=1856.61us p95=2185.96us p99=5894.91us fragments=75 runs=1200 evidence=2400
+alternating-10K: bytes=10500 n=200 p50=1492.53us p95=2245.44us p99=5593.34us fragments=438 runs=7000 evidence=7000
+planner_bytes=440 run_buffer_max_bytes=896
+process_peak_rss=VmHWM:	    2276 kB
