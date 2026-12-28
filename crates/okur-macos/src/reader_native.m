@@ -247,39 +247,44 @@ static uint64_t aar_proc_start_ms(pid_t pid) {
 
 uint64_t aa_macos_app_launch_epoch_ms(pid_t pid) {
     if (pid <= 0) return 0;
-    @autoreleasepool {
-        @try {
-            NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-            if (!app || app.terminated) return 0;
-            if (app.launchDate) {
-                NSTimeInterval sec = [app.launchDate timeIntervalSince1970];
-                if (sec > 0.0) return (uint64_t)(sec * 1000.0);
-            }
-            return aar_proc_start_ms(pid);
-        } @catch (NSException *ex) {
-            (void)ex;
-            return 0;
-        }
-    }
+    // Use kernel sysctl(KERN_PROC_PID) p_starttime as the single canonical,
+    // thread-safe, AppKit-cache-free process incarnation witness.
+    return aar_proc_start_ms(pid);
 }
 
 pid_t aa_macos_frontmost_pid(void) {
     @autoreleasepool {
+        AXUIElementRef sys = NULL;
+        CFTypeRef focused_app = NULL;
         @try {
+            sys = AXUIElementCreateSystemWide();
+            if (sys) {
+                (void)AXUIElementSetMessagingTimeout(sys, 0.05f);
+                focused_app = aar_attr(sys, kAXFocusedApplicationAttribute);
+                if (focused_app && CFGetTypeID(focused_app) == AXUIElementGetTypeID()) {
+                    pid_t ax_pid = 0;
+                    if (AXUIElementGetPid((AXUIElementRef)focused_app, &ax_pid) == kAXErrorSuccess && ax_pid > 0) {
+                        return ax_pid;
+                    }
+                }
+            }
             NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
             if (!front || front.terminated) return 0;
             return front.processIdentifier;
         } @catch (NSException *ex) {
             (void)ex;
             return 0;
+        } @finally {
+            if (focused_app) CFRelease(focused_app);
+            if (sys) CFRelease(sys);
         }
     }
 }
 
 // Fast bounded focused-element identity check for tap admission and pre-command
-// revalidation. Verifies Accessibility permission, no secure input, frontmost
-// app PID + launch incarnation, owned focused AX element, and non-protected
-// role/subrole. Fails closed (returns false) on any uncertainty or timeout.
+// revalidation. Verifies Accessibility permission, no secure input, live
+// frontmost app PID + launch incarnation, owned focused AX element, and
+// non-protected role/subrole. Fails closed (returns false) on any uncertainty.
 bool aa_macos_live_focus_identity(pid_t expected_pid, uint64_t expected_launch_ms, uint64_t *out_element_hash) {
     if (out_element_hash) *out_element_hash = 0;
     if (expected_pid <= 0 || expected_launch_ms == 0 || !out_element_hash) return false;
@@ -290,8 +295,7 @@ bool aa_macos_live_focus_identity(pid_t expected_pid, uint64_t expected_launch_m
         @try {
             if (!AXIsProcessTrusted()) return false;
             if (IsSecureEventInputEnabled()) return false;
-            NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
-            if (!front || front.terminated || front.processIdentifier != expected_pid) return false;
+            if (aa_macos_frontmost_pid() != expected_pid) return false;
             if (aa_macos_app_launch_epoch_ms(expected_pid) != expected_launch_ms) return false;
             app_el = AXUIElementCreateApplication(expected_pid);
             if (!app_el || AXUIElementSetMessagingTimeout(app_el, 0.05f) != kAXErrorSuccess) return false;
@@ -326,9 +330,8 @@ static int aar_revalidate_witness(
     if (IsSecureEventInputEnabled()) return AAR_PROTECTED;
     if (aa_macos_app_launch_epoch_ms(pid) != actual_launch) return AAR_STALE;
     if (require_foreground) {
-        NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
-        if (!front || front.terminated || front.processIdentifier != pid ||
-            aa_macos_app_launch_epoch_ms(front.processIdentifier) != actual_launch) {
+        pid_t front_pid = aa_macos_frontmost_pid();
+        if (front_pid != pid || aa_macos_app_launch_epoch_ms(front_pid) != actual_launch) {
             return AAR_WRONG_TARGET;
         }
     }
@@ -382,9 +385,8 @@ int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_fo
             if (actual_launch == 0) return AAR_WRONG_TARGET;
             if (expected_launch_ms != 0 && actual_launch != expected_launch_ms) return AAR_STALE;
             if (require_foreground) {
-                NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
-                if (!front || front.terminated || front.processIdentifier != pid ||
-                    aa_macos_app_launch_epoch_ms(front.processIdentifier) != actual_launch) {
+                pid_t front_pid = aa_macos_frontmost_pid();
+                if (front_pid != pid || aa_macos_app_launch_epoch_ms(front_pid) != actual_launch) {
                     return AAR_WRONG_TARGET;
                 }
             }
@@ -1000,6 +1002,18 @@ bool aa_macos_speech_is_speaking(void *handle) {
     return speaking;
 }
 
+void aa_macos_pump_runloop_ms(uint32_t ms) {
+    @autoreleasepool {
+        NSTimeInterval sec = (double)ms / 1000.0;
+        BOOL serviced = [NSRunLoop.currentRunLoop
+            runMode:NSDefaultRunLoopMode
+         beforeDate:[NSDate dateWithTimeIntervalSinceNow:sec]];
+        if (!serviced) {
+            [NSThread sleepForTimeInterval:sec];
+        }
+    }
+}
+
 bool aa_macos_speech_destroy(void *handle) {
     AASpeechHandle *h = (AASpeechHandle *)handle;
     if (!h) return true;
@@ -1127,7 +1141,7 @@ static void *aar_tap_thread(void *arg) {
             if (!CGPreflightListenEventAccess()) goto done;
             CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp);
             tap = CGEventTapCreate(
-                kCGHIDEventTap,
+                kCGSessionEventTap,
                 kCGHeadInsertEventTap,
                 kCGEventTapOptionDefault,
                 mask,

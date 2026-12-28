@@ -222,6 +222,7 @@ extern "C" {
     ) -> bool;
     fn aa_macos_speech_stop(handle: *mut c_void) -> bool;
     fn aa_macos_speech_is_speaking(handle: *mut c_void) -> bool;
+    fn aa_macos_pump_runloop_ms(ms: u32);
     fn aa_macos_speech_destroy(handle: *mut c_void) -> bool;
     fn aa_macos_list_voices(cb: VoiceEnumCallback, ctx: *mut c_void);
     fn aa_macos_tap_start(
@@ -270,6 +271,11 @@ pub fn live_focus_identity(expected_pid: i32, expected_launch_ms: u64) -> Option
     // SAFETY: out pointer is valid and exclusively borrowed for synchronous FFI call.
     let ok = unsafe { aa_macos_live_focus_identity(expected_pid, expected_launch_ms, &mut hash) };
     (ok && hash != 0).then_some(hash)
+}
+
+pub fn pump_runloop_ms(ms: u32) {
+    // SAFETY: services current thread's NSRunLoop for bounded `ms`.
+    unsafe { aa_macos_pump_runloop_ms(ms) };
 }
 
 pub fn voice_exists(voice_id: &str) -> bool {
@@ -705,6 +711,16 @@ impl NativeSpeechDriver {
         unsafe { aa_macos_speech_is_speaking(self.handle) }
     }
 
+    pub fn has_pending_or_active(&self) -> bool {
+        let queued = self
+            .shared
+            .queue
+            .lock()
+            .map(|q| !q.is_empty())
+            .unwrap_or(false);
+        self.shared.busy.load(Ordering::Acquire) || queued || self.is_speaking()
+    }
+
     pub fn metrics(&self) -> SpeechMetrics {
         self.shared
             .metrics
@@ -1125,5 +1141,22 @@ mod tests {
         assert_eq!(focus.description, None);
         assert_eq!(focus.value, None);
         assert_eq!(focus.text, None);
+    }
+
+    #[test]
+    fn process_incarnation_is_canonical_and_stable_across_polls() {
+        let pid = i32::try_from(std::process::id()).unwrap_or(0);
+        assert!(pid > 0);
+        let first = app_launch_epoch_ms(pid);
+        let second = app_launch_epoch_ms(pid);
+        assert!(first.is_some());
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn runloop_pump_returns_boundedly_for_cli_speech_delivery() {
+        let start = std::time::Instant::now();
+        pump_runloop_ms(5);
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
     }
 }

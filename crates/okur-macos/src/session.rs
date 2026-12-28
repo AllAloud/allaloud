@@ -96,9 +96,9 @@ mod native_session {
     use super::*;
     use crate::commands::{passive_edit, Command};
     use crate::reader_native::{
-        app_launch_epoch_ms, frontmost_pid, live_focus_identity, scoped_read, AppSnapshot,
-        AxNotification, NativeSpeechDriver, ReaderError, ScopedAxObserver, ScopedEventTap,
-        TapAuthority, TapSignal, TapSignalKind,
+        app_launch_epoch_ms, frontmost_pid, live_focus_identity, pump_runloop_ms, scoped_read,
+        AppSnapshot, AxNotification, NativeSpeechDriver, ReaderError, ScopedAxObserver,
+        ScopedEventTap, TapAuthority, TapSignal, TapSignalKind,
     };
     use okur_core::event::{AccessibilityEvent, FocusEvent};
     use okur_core::speech::SpeechOutput;
@@ -218,8 +218,31 @@ mod native_session {
         );
         engine.app_mode = okur_core::engine::AppMode::NativeControl;
 
+        let wait_speech_step = |drv_lock: &Mutex<Option<NativeSpeechDriver>>| {
+            let step_deadline = Instant::now() + Duration::from_secs(8);
+            while Instant::now() < step_deadline {
+                pump_runloop_ms(20);
+                let active = drv_lock
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| {
+                        g.as_mut().map(|d| {
+                            let _ = d.pump();
+                            d.has_pending_or_active()
+                        })
+                    })
+                    .unwrap_or(false);
+                if !active {
+                    break;
+                }
+            }
+        };
+
         let focus = snap.to_focus_event(1);
         engine.handle_accessibility_event(&AccessibilityEvent::Focus(focus));
+        if speak {
+            wait_speech_step(&driver);
+        }
 
         let commands: &[Command] = if snap.text.is_some() {
             &[
@@ -236,26 +259,9 @@ mod native_session {
                 key.time_ms = 1000 * (idx as u64 + 1);
                 engine.handle_key_event(&key);
                 receipt.synthetic_probes = receipt.synthetic_probes.saturating_add(1);
-            }
-        }
-
-        if speak {
-            let deadline = Instant::now() + Duration::from_secs(12);
-            while Instant::now() < deadline {
-                let busy = driver
-                    .lock()
-                    .ok()
-                    .and_then(|mut g| {
-                        g.as_mut().map(|d| {
-                            let _ = d.pump();
-                            d.is_speaking()
-                        })
-                    })
-                    .unwrap_or(false);
-                if !busy {
-                    break;
+                if speak {
+                    wait_speech_step(&driver);
                 }
-                std::thread::sleep(Duration::from_millis(25));
             }
         }
 
@@ -570,7 +576,7 @@ mod native_session {
                     let _ = drv.pump();
                 }
             }
-            std::thread::sleep(Duration::from_millis(15));
+            pump_runloop_ms(15);
         }
 
         // Strict bounded teardown: revoke -> disable/stop tap -> stop observer -> retire speech.
