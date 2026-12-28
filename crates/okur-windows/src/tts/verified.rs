@@ -1,6 +1,8 @@
-//! Verified local SAPI 5 speech output with actual COM voice token readback,
-//! bounded output queue (capacity 32), generation-safe cancellation, and
-//! accurately labeled async submission latency receipts. No silent fallback.
+//! Verified local Windows speech output (OneCore and SAPI 5) with exact voice
+//! selection/readback, bounded output queue (capacity 32), generation-safe
+//! cancellation, voice switching, and accurately labeled async submission
+//! latency receipts. No silent fallback.
+use super::onecore::OneCoreEngine;
 use super::sapi5::Sapi5Engine;
 use okur_runtime::{LatencyRing, LatencySummary, SessionGate, TtsEngine, TtsError};
 use std::collections::VecDeque;
@@ -8,6 +10,48 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const MAX_QUEUED_UTTERANCES: usize = 32;
+
+enum VerifiedBackend {
+    Sapi5(Sapi5Engine),
+    OneCore(OneCoreEngine),
+}
+
+impl VerifiedBackend {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Sapi5(_) => "sapi5",
+            Self::OneCore(_) => "onecore",
+        }
+    }
+
+    fn speak(&mut self, text: &str, interrupt: bool) -> Result<(), TtsError> {
+        match self {
+            Self::Sapi5(e) => e.speak(text, interrupt),
+            Self::OneCore(e) => e.speak(text, interrupt),
+        }
+    }
+
+    fn stop(&mut self) -> Result<(), TtsError> {
+        match self {
+            Self::Sapi5(e) => e.stop(),
+            Self::OneCore(e) => e.stop(),
+        }
+    }
+
+    fn is_speaking(&self) -> bool {
+        match self {
+            Self::Sapi5(e) => e.is_speaking(),
+            Self::OneCore(e) => e.is_speaking(),
+        }
+    }
+
+    fn wait_until_done(&mut self, timeout_ms: u32) -> Result<(), TtsError> {
+        match self {
+            Self::Sapi5(e) => e.wait_until_done(timeout_ms),
+            Self::OneCore(e) => e.wait_until_done(timeout_ms),
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 struct QueuedUtterance {
@@ -32,9 +76,10 @@ pub struct VerifiedSapiReceipt {
     pub idle_on_exit: bool,
 }
 
-/// Generation-fenced, verified local SAPI 5 driver for supervised sessions.
+/// Generation-fenced, verified local Windows speech driver (OneCore / SAPI 5)
+/// for supervised sessions.
 pub struct VerifiedSapi5 {
-    engine: Sapi5Engine,
+    engine: VerifiedBackend,
     gate: Arc<SessionGate>,
     voice_id: String,
     voice_name: String,
@@ -48,10 +93,39 @@ pub struct VerifiedSapi5 {
 }
 
 impl VerifiedSapi5 {
-    /// Initialize SAPI 5 strictly: requires live COM `GetVoice()->GetId()`
-    /// readback matching the requested or active default voice. Never silently
-    /// falls back to another voice if readback fails or mismatches.
+    /// Initialize verified local Windows speech strictly:
+    /// - When `requested_voice` is provided, matches exact ID or exact Name in
+    ///   OneCore first (supporting Windows 10/11 system language voices such as
+    ///   Hebrew `Microsoft Asaf` and Russian voices), then SAPI 5 with live COM
+    ///   `GetVoice()->GetId()` readback. Never silently falls back on mismatch.
+    /// - When `requested_voice` is `None`, verifies SAPI 5 active default voice
+    ///   readback.
     pub fn start(gate: Arc<SessionGate>, requested_voice: Option<&str>) -> Result<Self, TtsError> {
+        if let Some(wanted) = requested_voice {
+            if let Ok(mut oc) = OneCoreEngine::new() {
+                let oc_voices = oc.get_voices();
+                if let Some(found) = oc_voices
+                    .iter()
+                    .find(|v| v.id == wanted || v.name == wanted)
+                {
+                    oc.set_voice(&found.id)?;
+                    return Ok(Self {
+                        engine: VerifiedBackend::OneCore(oc),
+                        gate,
+                        voice_id: found.id.clone(),
+                        voice_name: found.name.clone(),
+                        queue: VecDeque::with_capacity(MAX_QUEUED_UTTERANCES),
+                        spoken_count: 0,
+                        interrupted_count: 0,
+                        speech_errors: 0,
+                        dropped_overflow: 0,
+                        stale_dropped: 0,
+                        submission_ms: LatencyRing::new(256),
+                    });
+                }
+            }
+        }
+
         let mut engine = Sapi5Engine::new()?;
         let voices = engine.get_voices();
         if voices.is_empty() {
@@ -86,7 +160,7 @@ impl VerifiedSapi5 {
             (readback, found.name.clone())
         };
         Ok(Self {
-            engine,
+            engine: VerifiedBackend::Sapi5(engine),
             gate,
             voice_id,
             voice_name,
@@ -98,6 +172,52 @@ impl VerifiedSapi5 {
             stale_dropped: 0,
             submission_ms: LatencyRing::new(256),
         })
+    }
+
+    pub fn backend_name(&self) -> &'static str {
+        self.engine.name()
+    }
+
+    /// Generation-safe strict voice switch on the active backend. Refuses
+    /// unknown voices without mutating the active voice or silently falling back.
+    pub fn switch_voice(&mut self, wanted: &str) -> Result<(), TtsError> {
+        if self.gate.is_retired() {
+            return Err(TtsError::SynthesisFailed("session gate retired".into()));
+        }
+        let (new_id, new_name) = match &self.engine {
+            VerifiedBackend::OneCore(oc) => oc
+                .get_voices()
+                .into_iter()
+                .find(|v| v.id == wanted || v.name == wanted)
+                .map(|v| (v.id, v.name))
+                .ok_or_else(|| TtsError::VoiceNotFound(wanted.to_owned()))?,
+            VerifiedBackend::Sapi5(s5) => s5
+                .get_voices()
+                .into_iter()
+                .find(|v| v.id == wanted || v.name == wanted)
+                .map(|v| (v.id, v.name))
+                .ok_or_else(|| TtsError::VoiceNotFound(wanted.to_owned()))?,
+        };
+        let _ = self.cancel_all();
+        match &mut self.engine {
+            VerifiedBackend::OneCore(oc) => {
+                oc.set_voice(&new_id)?;
+            }
+            VerifiedBackend::Sapi5(s5) => {
+                s5.set_voice(&new_id)?;
+                let readback = s5.active_voice_id().ok_or_else(|| {
+                    TtsError::InitFailed("SAPI 5 GetVoice readback failed after switch".into())
+                })?;
+                if readback != new_id {
+                    return Err(TtsError::InitFailed(
+                        "SAPI 5 voice switch readback mismatch".into(),
+                    ));
+                }
+            }
+        }
+        self.voice_id = new_id;
+        self.voice_name = new_name;
+        Ok(())
     }
 
     pub fn voice_id(&self) -> &str {
@@ -223,5 +343,30 @@ mod tests {
         let gate = SessionGate::new(1);
         let res = VerifiedSapi5::start(gate, Some("AllAloud-NonExistent-Voice-ID-9999"));
         assert!(matches!(res, Err(TtsError::VoiceNotFound(_))));
+    }
+
+    #[test]
+    fn onecore_voice_selection_and_strict_switch_refuses_unknown() {
+        let Ok(oc) = OneCoreEngine::new() else {
+            return;
+        };
+        let Some(first) = oc.get_voices().into_iter().next() else {
+            return;
+        };
+        let gate = SessionGate::new(2);
+        let Ok(mut drv) = VerifiedSapi5::start(gate, Some(&first.id)) else {
+            panic_free_fail("expected OneCore start to succeed for enumerated voice");
+            return;
+        };
+        assert_eq!(drv.backend_name(), "onecore");
+        assert_eq!(drv.voice_id(), first.id);
+        let err = drv.switch_voice("AllAloud-NonExistent-Switch-9999");
+        assert!(matches!(err, Err(TtsError::VoiceNotFound(_))));
+        assert_eq!(drv.voice_id(), first.id);
+        let _ = drv.shutdown(Duration::from_millis(500));
+    }
+
+    fn panic_free_fail(msg: &str) {
+        assert_eq!(msg, "");
     }
 }

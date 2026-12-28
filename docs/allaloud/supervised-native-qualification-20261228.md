@@ -118,6 +118,10 @@
   - Machine receipt: `EXPLORER_INT_RC=0`, `reads=85`, `logical_utterances=4`, `speech_spoken=4`, `read_p50_ms=19ms`, `submit_p50_ms=48ms`, `hook_retired=true`, `speech_idle=true`, `global_flag_touched=false`.
   - First-person listening (Alexey): confirmed hearing Windows Explorer speak live (`"now it reads, I hear the sound"`).
 
+- **Windows 11 ARM64 OneCore Hebrew (`Microsoft Asaf`, `he-IL`, `okur.exe` SHA-256 `ccbc122cfb781b07c9432a21c85975a01a490d2e26aa2917b4308c6adc89fa10`)**:
+  - Wired `OneCoreEngine` alongside `Sapi5Engine` inside `VerifiedSapi5` (`crates/okur-windows/src/tts/verified.rs`) with strict exact ID/name matching, zero silent fallback, and generation-safe `switch_voice`. Added regression test `onecore_voice_selection_and_strict_switch_refuses_unknown` (3/3 `verified` tests PASS, ratchets + strict Clippy PASS).
+  - Live Notepad Hebrew test: `INVALID_VOICE_RC=1` (`speech-startup`); `ASAF_HE_RC=0`, `reads=201`, `logical_utterances=3`, `speech_spoken=3`, `speech_errors=0`, `speech_idle=true`, `submit_p50_ms=0ms`, `global_flag_touched=false`. (Russian `ru-RU` voice is not yet registered in the Parallels VM's `Speech_OneCore` or `Speech` hives.)
+
 ## Honest Platform Dispositions
 
 - **macOS Apple Silicon**: **READY FOR OWNER-SUPERVISED CLOSED-BETA SESSIONS** (controlled TextEdit & synthetic fixture reading/typing/interruption/protected-field isolation verified with first-person audible confirmation; not yet general daily-use or public beta).
