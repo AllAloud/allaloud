@@ -270,3 +270,60 @@ fn missing_local_voice_does_not_skip_run_and_cancel_retains_active_credit() {
     assert_eq!(s.state(), LeaseState::Retired);
     assert_eq!(s.completed_prefix(), Offset::default());
 }
+
+#[test]
+fn prepare_payload_before_native_stream_and_bind_exact_child_marks() {
+    use allaloud_language_planner_probe::marks::{
+        Affinity, Callback, Format, MarkRequest, Tracker,
+    };
+    let mut s = session();
+    s.feed(parent(), b"A&B", true).unwrap();
+    s.next(parent(), |_| {}).unwrap();
+    let r = s.reserve_ready(parent(), 8192, 8192).unwrap();
+    let requests = [MarkRequest {
+        id: 1,
+        source_utf8: 2,
+        affinity: Affinity::Exact,
+    }];
+    let pending = s
+        .prepare_mapping(parent(), r.child, Format::XmlEscapedText, &[], &requests)
+        .unwrap();
+    assert_eq!(pending.payload(), "A&amp;B");
+    assert_eq!(pending.prepared(), "A&B");
+
+    let wrong = s
+        .prepare_mapping(parent(), r.child, Format::XmlEscapedText, &[], &requests)
+        .unwrap();
+    assert!(wrong
+        .bind(NativeChild {
+            child: Child {
+                ordinal: 9,
+                ..r.child
+            },
+            stream: 10
+        })
+        .is_err());
+
+    s.confirm_voice(parent(), r.child, readback(r.voice))
+        .unwrap();
+    s.begin_submission(parent(), r.child).unwrap();
+    let n = s.bind_stream(r.child, 10).unwrap();
+    let map = pending.bind(n).unwrap();
+    assert_eq!(map.owner().child_stream, 10);
+    let mut tracker = Tracker::new(&map);
+    assert!(s
+        .observe_mark(parent(), n, &mut tracker, Callback::MarkId(1))
+        .is_err());
+    s.observe(n, Signal::Started).unwrap();
+    let progress = s
+        .observe_mark(parent(), n, &mut tracker, Callback::MarkId(1))
+        .unwrap();
+    assert_eq!(progress.source.utf8, 2);
+    assert!(s
+        .observe_mark(parent(), n, &mut tracker, Callback::MarkId(1))
+        .is_err());
+    s.cancel(parent()).unwrap();
+    s.observe(n, Signal::Terminal(Terminal::Cancelled)).unwrap();
+    s.observe(n, Signal::BackingReleased).unwrap();
+    assert!(s.reserved_text(n.child).is_err());
+}

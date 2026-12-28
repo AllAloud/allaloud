@@ -246,6 +246,39 @@ impl<'a> DocumentSession<'a> {
             .get(start..end)
             .ok_or(Error::InvalidFragment)
     }
+    /// Prepare exact registered marks on the reserved original run before
+    /// native dispatch. The original owner must reserve sufficient presentation
+    /// and native credit before invoking this method and check actual capacity.
+    pub fn prepare_mapping(
+        &self,
+        current: Parent,
+        child: Child,
+        format: crate::marks::Format,
+        edits: &[crate::marks::Edit<'_>],
+        requests: &[crate::marks::MarkRequest],
+    ) -> Result<crate::marks::PreparedMapping, crate::marks::MapError> {
+        self.check(current)
+            .map_err(|_| crate::marks::MapError::InvalidOwner)?;
+        if !self.lease.can_prepare(child) {
+            return Err(crate::marks::MapError::InvalidOwner);
+        }
+        let text = self
+            .reserved_text(child)
+            .map_err(|_| crate::marks::MapError::InvalidOwner)?;
+        let prepared = crate::marks::PreparedMapping::prepare(
+            crate::Sensitivity::Ordinary(text),
+            child,
+            format,
+            edits,
+            requests,
+        )?;
+        // Check the known presentation allocation within the child's charge.
+        // The caller additionally charges actual native backing and copies.
+        if prepared.backing_bytes().saturating_add(text.len()) > self.retained_child_bytes() {
+            return Err(crate::marks::MapError::OutputTooLarge);
+        }
+        Ok(prepared)
+    }
     pub fn confirm_voice(
         &mut self,
         current: Parent,

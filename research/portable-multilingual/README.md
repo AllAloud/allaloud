@@ -71,3 +71,12 @@ synthetic serial children, exact all-coordinate reconstruction, credit release
 ordering, missing start, stale epochs, missing voice, protected/Off refusal and
 cancel/uncertain-submission behavior. Test calls synthesize events; no actual
 provider token, audio, device or cursor behavior is claimed.
+
+The pre-dispatch mapping seam now separates `PreparedMapping` from a bound
+`Mapping`. It prepares exact plain/escaped text and checks its capacity against
+the existing child reservation before native submission, then consumes the
+unbound mapping to attach the actual native stream ID. Callbacks cannot be
+tracked from an unbound mapping, and a wrong child cannot bind it. Preparation
+is refused after submission begins. The 29th test verifies the complete
+prepare → voice/readback → submit → native stream → started → mapped progress
+→ cancel/retire sequence, including duplicate and incorrect child rejection.

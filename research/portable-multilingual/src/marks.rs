@@ -62,14 +62,16 @@ pub struct Owner {
     pub child_ordinal: u32,
 }
 impl Owner {
-    fn valid(self) -> bool {
+    fn valid_parent(self) -> bool {
         self.session != 0
             && self.utterance != 0
             && self.output_epoch != 0
             && self.source_revision != 0
             && self.profile_generation != 0
             && self.manager_generation != 0
-            && self.child_stream != 0
+    }
+    fn valid(self) -> bool {
+        self.valid_parent() && self.child_stream != 0
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,12 +306,25 @@ pub fn build(
     edits: &[Edit<'_>],
     requests: &[MarkRequest],
 ) -> Result<Mapping, MapError> {
-    let Sensitivity::Ordinary(source) = source else {
+    if !matches!(source, Sensitivity::Ordinary(_)) {
         return Err(MapError::Redacted);
-    };
+    }
     if !owner.valid() {
         return Err(MapError::InvalidOwner);
     }
+    build_mapping(source, owner, format, edits, requests)
+}
+
+fn build_mapping(
+    source: Sensitivity<'_>,
+    owner: Owner,
+    format: Format,
+    edits: &[Edit<'_>],
+    requests: &[MarkRequest],
+) -> Result<Mapping, MapError> {
+    let Sensitivity::Ordinary(source) = source else {
+        return Err(MapError::Redacted);
+    };
     if source.len() > MAX_FRAGMENT_BYTES {
         return Err(MapError::SourceTooLarge);
     }
@@ -534,5 +549,64 @@ impl<'a> Tracker<'a> {
     /// Child completion is deliberately not parent completion or cursor advance.
     pub fn all_registered_observed(&self) -> bool {
         self.next == self.map.marks.len()
+    }
+}
+
+/// Presentation data prepared before invoking the native API, when its stream
+/// identity is not yet known. A tracker cannot be created from this type.
+#[derive(Debug)]
+pub struct PreparedMapping {
+    child: crate::owner::Child,
+    mapping: Mapping,
+}
+
+fn owner_for(child: crate::owner::Child, stream: u64) -> Owner {
+    let p = child.parent;
+    Owner {
+        session: p.session,
+        utterance: p.utterance,
+        output_epoch: p.output_epoch,
+        source_revision: p.source_revision,
+        profile_generation: p.profile_generation,
+        manager_generation: p.manager_generation,
+        child_stream: stream,
+        child_ordinal: child.ordinal,
+    }
+}
+
+impl PreparedMapping {
+    /// Exact prepared and native payloads are now available to charge and
+    /// submit. The native stream is deliberately not invented at this stage.
+    pub fn prepare(
+        source: Sensitivity<'_>,
+        child: crate::owner::Child,
+        format: Format,
+        edits: &[Edit<'_>],
+        requests: &[MarkRequest],
+    ) -> Result<Self, MapError> {
+        if child.ordinal == 0 || !owner_for(child, 0).valid_parent() {
+            return Err(MapError::InvalidOwner);
+        }
+        let mapping = build_mapping(source, owner_for(child, 0), format, edits, requests)?;
+        Ok(Self { child, mapping })
+    }
+    pub fn prepared(&self) -> &str {
+        self.mapping.prepared()
+    }
+    pub fn payload(&self) -> &str {
+        self.mapping.payload()
+    }
+    pub fn backing_bytes(&self) -> usize {
+        self.mapping.backing_bytes()
+    }
+    /// Consume the unbound mapping and bind the real provider stream. Wrong
+    /// parent, ordinal or zero stream are rejected without exposing a tracker.
+    /// The existing native lease still decides whether callbacks are admissible.
+    pub fn bind(mut self, native: crate::owner::NativeChild) -> Result<Mapping, MapError> {
+        if native.child != self.child || native.stream == 0 {
+            return Err(MapError::InvalidOwner);
+        }
+        self.mapping.owner = owner_for(self.child, native.stream);
+        Ok(self.mapping)
     }
 }

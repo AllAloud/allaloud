@@ -199,6 +199,12 @@ impl<'a> SerialLease<'a> {
     pub fn retained_backing(&self) -> usize {
         self.retained_backing
     }
+    pub fn can_prepare(&self, child: Child) -> bool {
+        self.state == LeaseState::Open
+            && self
+                .child(child)
+                .is_ok_and(|a| matches!(a.phase, Phase::Reserved | Phase::VoiceVerified))
+    }
     pub fn active_child(&self) -> Option<Child> {
         self.active.as_ref().map(|a| a.res.child)
     }
