@@ -828,6 +828,13 @@ impl AtspiBusClient {
         if let Err(out) = self.verify_action_target(bus, path, pid, launch_epoch_ms) {
             return out;
         }
+        if !self
+            .get_interfaces(bus, path)
+            .iter()
+            .any(|i| i == "org.a11y.atspi.Component")
+        {
+            return ActionOutcome::NotSupported;
+        }
         let Ok(proxy) = self.proxy(bus, path, "org.a11y.atspi.Component") else {
             return ActionOutcome::NotSupported;
         };
@@ -852,6 +859,13 @@ impl AtspiBusClient {
     ) -> ActionOutcome {
         if let Err(out) = self.verify_action_target(bus, path, pid, launch_epoch_ms) {
             return out;
+        }
+        if !self
+            .get_interfaces(bus, path)
+            .iter()
+            .any(|i| i == "org.a11y.atspi.Action")
+        {
+            return ActionOutcome::NotSupported;
         }
         let Ok(proxy) = self.proxy(bus, path, "org.a11y.atspi.Action") else {
             return ActionOutcome::NotSupported;
@@ -878,6 +892,13 @@ impl AtspiBusClient {
         if let Err(out) = self.verify_action_target(bus, path, pid, launch_epoch_ms) {
             return out;
         }
+        if !self
+            .get_interfaces(bus, path)
+            .iter()
+            .any(|i| i == "org.a11y.atspi.Text")
+        {
+            return ActionOutcome::NotSupported;
+        }
         let Ok(proxy) = self.proxy(bus, path, "org.a11y.atspi.Text") else {
             return ActionOutcome::NotSupported;
         };
@@ -902,6 +923,13 @@ impl AtspiBusClient {
     ) -> ActionOutcome {
         if let Err(out) = self.verify_action_target(bus, path, pid, launch_epoch_ms) {
             return out;
+        }
+        if !self
+            .get_interfaces(bus, path)
+            .iter()
+            .any(|i| i == "org.a11y.atspi.Selection")
+        {
+            return ActionOutcome::NotSupported;
         }
         let Ok(proxy) = self.proxy(bus, path, "org.a11y.atspi.Selection") else {
             return ActionOutcome::NotSupported;

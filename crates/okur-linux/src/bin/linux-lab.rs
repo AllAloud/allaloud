@@ -561,6 +561,7 @@ fn run_qualify_fixture(pid_a: u32, pid_b: Option<u32>, x11_keys: bool) -> i32 {
     }
     let mut focus_handled_ok = false;
     let mut semantic_action_ok = false;
+    let mut grab_focus_outcome = ActionOutcome::NotSupported;
     if let Some(ref snap) = focused_snap {
         let adm = match snap.sensitivity {
             AtspiSensitivity::Ordinary => Admission::Ordinary,
@@ -585,6 +586,7 @@ fn run_qualify_fixture(pid_a: u32, pid_b: Option<u32>, x11_keys: bool) -> i32 {
         // Test semantic GrabFocus + wrong-epoch stale refusal.
         let grab = bus.grab_focus(&snap.bus_name, &snap.object_path, pid_a, epoch_a);
         let stale_grab = bus.grab_focus(&snap.bus_name, &snap.object_path, pid_a, epoch_a + 999);
+        grab_focus_outcome = grab.clone();
         semantic_action_ok = matches!(grab, ActionOutcome::Delivered | ActionOutcome::NotSupported)
             && stale_grab == ActionOutcome::StaleTarget;
     }
@@ -825,6 +827,7 @@ fn run_qualify_fixture(pid_a: u32, pid_b: Option<u32>, x11_keys: bool) -> i32 {
         "canary_leaked_in_tree": canary_leaked_in_tree,
         "canary_leaked_in_speech": canary_leaked_in_speech,
         "focus_handled_ok": focus_handled_ok,
+        "grab_focus_outcome": grab_focus_outcome,
         "semantic_action_ok": semantic_action_ok,
         "caret_action_ok": caret_action_ok,
         "button_action_ok": button_action_ok,

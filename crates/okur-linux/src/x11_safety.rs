@@ -272,8 +272,43 @@ pub fn query_x11_foreground() -> Result<Option<X11ForegroundWindow>, String> {
     }))
 }
 
-/// Find the X11 top-level client window XID belonging to `target_pid` (for
-/// strictly scoped fixture keyboard qualification without global grabs).
+fn read_cardinal_list_prop(conn: &RustConnection, window: u32, atom: u32) -> Vec<u32> {
+    let Ok(Ok(reply)) = conn
+        .get_property(false, window, atom, xproto::AtomEnum::ANY, 0, 1024)
+        .map(|c| c.reply())
+    else {
+        return Vec::new();
+    };
+    if reply.format != 32 {
+        return Vec::new();
+    }
+    reply
+        .value
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&chunk| u32::from_ne_bytes(chunk))
+        .collect()
+}
+
+fn is_viewable_top_level(conn: &RustConnection, win: u32) -> bool {
+    let viewable = conn
+        .get_window_attributes(win)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .is_some_and(|a| a.map_state == xproto::MapState::VIEWABLE);
+    if !viewable {
+        return false;
+    }
+    conn.get_geometry(win)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .is_some_and(|g| g.width > 1 && g.height > 1)
+}
+
+/// Find the mapped, viewable X11 top-level client window XID belonging to
+/// `target_pid` (skipping unmapped 1x1 toolkit leader windows) for strictly
+/// scoped fixture keyboard qualification without global grabs.
 pub fn find_window_xid_for_pid(target_pid: u32) -> Result<Option<u32>, String> {
     let (conn, screen) = x11rb::connect(None).map_err(|e| format!("X11 connect failed: {e}"))?;
     let root = conn
@@ -289,6 +324,22 @@ pub fn find_window_xid_for_pid(target_pid: u32) -> Result<Option<u32>, String> {
         .map_err(|e| format!("reply _NET_WM_PID: {e}"))?
         .atom;
 
+    // 1. Prefer EWMH _NET_CLIENT_LIST (real managed top-level app windows).
+    if let Ok(Ok(net_clients_reply)) = conn
+        .intern_atom(false, b"_NET_CLIENT_LIST")
+        .map(|c| c.reply())
+    {
+        for win in read_cardinal_list_prop(&conn, root, net_clients_reply.atom) {
+            if win != root
+                && read_cardinal_prop(&conn, win, net_wm_pid) == Some(target_pid)
+                && is_viewable_top_level(&conn, win)
+            {
+                return Ok(Some(win));
+            }
+        }
+    }
+
+    // 2. Fallback BFS requiring MapState::VIEWABLE and non-degenerate geometry.
     let mut stack = vec![root];
     let mut visited = 0usize;
     while let Some(win) = stack.pop() {
@@ -296,7 +347,10 @@ pub fn find_window_xid_for_pid(target_pid: u32) -> Result<Option<u32>, String> {
             break;
         }
         visited += 1;
-        if win != root && read_cardinal_prop(&conn, win, net_wm_pid) == Some(target_pid) {
+        if win != root
+            && read_cardinal_prop(&conn, win, net_wm_pid) == Some(target_pid)
+            && is_viewable_top_level(&conn, win)
+        {
             return Ok(Some(win));
         }
         if let Ok(Ok(tree)) = conn.query_tree(win).map(|c| c.reply()) {
@@ -472,8 +526,9 @@ impl X11ScopedKeyHook {
         );
 
         let any_mod = [1u32 << 31];
+        let mut grab_cookies = Vec::with_capacity(grabbed_codes.len());
         for &code in &grabbed_codes {
-            let _ = conn.xinput_xi_passive_grab_device(
+            if let Ok(cookie) = conn.xinput_xi_passive_grab_device(
                 x11rb::CURRENT_TIME,
                 target_window,
                 x11rb::NONE,
@@ -487,9 +542,15 @@ impl X11ScopedKeyHook {
                     xinput::XIEventMask::KEY_PRESS | xinput::XIEventMask::KEY_RELEASE,
                 )],
                 &any_mod,
-            );
+            ) {
+                grab_cookies.push(cookie);
+            }
         }
         conn.flush().map_err(|e| format!("X11 flush: {e}"))?;
+        // Wait for X server passive-grab replies so grabs are active before returning.
+        for cookie in grab_cookies {
+            let _ = cookie.reply();
+        }
 
         let stop = Arc::new(AtomicBool::new(false));
         let pending: Arc<Mutex<Option<PendingGrab>>> = Arc::new(Mutex::new(None));
