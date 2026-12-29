@@ -19,6 +19,8 @@ const SPEECH: &[&str] = &[
 const READING: &[&str] = &["verbosity.level", "say_all_unit", "voice.say_all_caps"];
 const TYPING: &[&str] = &["typing_echo", "confirm_exit"];
 const STATUS_ID: &str = "preview.status";
+const ISOLATED_MARKER: &str = ".allaloud-isolated-preview";
+const ISOLATED_MARKER_CONTENT: &str = "allaloud-isolated-settings-preview-v1\n";
 
 /// Never load an existing user profile. An explicit, canonical new directory
 /// is the only durable preview destination. The caller can otherwise use
@@ -75,11 +77,61 @@ impl IsolatedProfile {
             use std::os::unix::fs::MetadataExt;
             (metadata.dev(), metadata.ino())
         };
-        Ok(Self {
+        let marker = path.join(ISOLATED_MARKER);
+        {
+            use std::io::Write;
+            let mut opts = fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut file = opts.open(&marker)?;
+            file.write_all(ISOLATED_MARKER_CONTENT.as_bytes())?;
+            file.sync_all()?;
+        }
+        let profile = Self {
             directory: path.to_path_buf(),
             #[cfg(unix)]
             identity,
-        })
+        };
+        profile.verify()?;
+        Ok(profile)
+    }
+
+    /// Reopen a previously created isolated preview directory to verify
+    /// relaunch settings persistence. Strictly refuses any directory lacking
+    /// the `.allaloud-isolated-preview` marker so a live production profile
+    /// can never be opened.
+    pub fn reopen(path: &Path) -> io::Result<Self> {
+        if !path.is_absolute() || path.file_name().is_none() {
+            return Err(refused());
+        }
+        let parent = path.parent().ok_or_else(refused)?;
+        let canonical_parent = parent.canonicalize()?;
+        if canonical_parent != parent || !canonical_parent.is_dir() {
+            return Err(refused());
+        }
+        let metadata = fs::symlink_metadata(path)?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() || path.canonicalize()? != path {
+            return Err(refused());
+        }
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            if metadata.mode() & 0o077 != 0 {
+                return Err(refused());
+            }
+            (metadata.dev(), metadata.ino())
+        };
+        let profile = Self {
+            directory: path.to_path_buf(),
+            #[cfg(unix)]
+            identity,
+        };
+        profile.verify()?;
+        Ok(profile)
     }
 
     pub fn directory(&self) -> &Path {
@@ -101,12 +153,15 @@ impl IsolatedProfile {
                 return Err(refused());
             }
         }
-        // This preview owns one global file only. Refuse a replaced folder,
-        // symlink, unknown file or preexisting temp file before SettingsFolder
-        // can inspect or write it. No user-supplied old profile is read.
+        // This preview owns its marker plus one global settings file only.
+        // Refuse a replaced folder, symlink, unknown file, missing marker, or
+        // preexisting temp file before SettingsFolder can inspect or write it.
+        let mut saw_marker = false;
         for entry in fs::read_dir(&self.directory)? {
             let entry = entry?;
-            if entry.file_name() != "settings.toml" || !entry.file_type()?.is_file() {
+            let name = entry.file_name();
+            let allowed = name == "settings.toml" || name == ISOLATED_MARKER;
+            if !allowed || !entry.file_type()?.is_file() {
                 return Err(refused());
             }
             #[cfg(unix)]
@@ -116,6 +171,16 @@ impl IsolatedProfile {
                     return Err(refused());
                 }
             }
+            if name == ISOLATED_MARKER {
+                let marker_text = fs::read_to_string(entry.path())?;
+                if marker_text != ISOLATED_MARKER_CONTENT {
+                    return Err(refused());
+                }
+                saw_marker = true;
+            }
+        }
+        if !saw_marker {
+            return Err(refused());
         }
         Ok(())
     }
@@ -217,7 +282,9 @@ pub struct Preview {
 
 impl Preview {
     pub fn new(profile: Option<IsolatedProfile>) -> Self {
-        let settings = Settings::default();
+        let settings = profile.as_ref().map_or_else(Settings::default, |p| {
+            SettingsFolder::at(p.directory()).load().resolve(None, None)
+        });
         Self {
             committed: settings.clone(),
             draft: settings,
@@ -541,6 +608,54 @@ mod tests {
         assert!(root.save(&modified).is_err());
         let preserved = fs::read_to_string(path.join("settings.toml"))?;
         assert_eq!(preserved, "[voice\nrate = ???");
+        Ok(())
+    }
+
+    #[test]
+    fn isolated_profile_reopen_restores_persisted_settings_and_refuses_unmarked_dirs(
+    ) -> io::Result<()> {
+        let path = test_path("reopen-profile")?;
+        let _cleanup = Cleanup(path.clone());
+        {
+            let profile = IsolatedProfile::create(&path)?;
+            let mut preview = Preview::new(Some(profile));
+            let _ = preview.open();
+            preview.event(&change(1, "voice.rate", Value::Number(4)));
+            preview.event(&change(1, "voice.volume", Value::Number(70)));
+            preview.event(&press(1, "apply"));
+            assert_eq!(preview.committed().voice.rate, 4);
+            assert_eq!(preview.committed().voice.volume, 70);
+        }
+        // Relaunch against the same isolated profile directory.
+        let reopened = IsolatedProfile::reopen(&path)?;
+        let mut relaunched = Preview::new(Some(reopened));
+        assert_eq!(relaunched.committed().voice.rate, 4);
+        assert_eq!(relaunched.committed().voice.volume, 70);
+        assert_eq!(relaunched.draft().voice.rate, 4);
+        assert_eq!(relaunched.draft().voice.volume, 70);
+        if let Some(ToUi::DialogShow { dialog }) = relaunched.open() {
+            let rate_ctrl = dialog.controls.iter().find(|c| c.id == "voice.rate");
+            assert!(matches!(
+                rate_ctrl.map(|c| &c.kind),
+                Some(ControlKind::Slider { value: 4, .. })
+            ));
+            let vol_ctrl = dialog.controls.iter().find(|c| c.id == "voice.volume");
+            assert!(matches!(
+                vol_ctrl.map(|c| &c.kind),
+                Some(ControlKind::Slider { value: 70, .. })
+            ));
+        } else {
+            return Err(io::Error::other(
+                "reopened preview failed to emit DialogShow",
+            ));
+        }
+
+        // Unmarked existing directory (e.g. a real user profile) MUST be refused.
+        let unmarked = test_path("unmarked-dir")?;
+        let _cleanup_unmarked = Cleanup(unmarked.clone());
+        fs::create_dir(&unmarked)?;
+        fs::write(unmarked.join("settings.toml"), "[voice]\nrate = 2\n")?;
+        assert!(IsolatedProfile::reopen(&unmarked).is_err());
         Ok(())
     }
 }

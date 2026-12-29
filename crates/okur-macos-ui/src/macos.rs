@@ -216,12 +216,25 @@ pub fn run() -> i32 {
                         }
                     }
                 }
+                Some(flag) if flag == "--isolated-profile-reopen" => {
+                    let Some(path) = args.next() else { return 2 };
+                    if args.next().is_some() {
+                        return 2;
+                    }
+                    match IsolatedProfile::reopen(Path::new(&path)) {
+                        Ok(profile) => Some(profile),
+                        Err(_) => {
+                            eprintln!("AllAloud preview can only reopen an existing marked isolated preview directory. Unmarked profiles are refused.");
+                            return 2;
+                        }
+                    }
+                }
                 Some(_) => return 2,
             };
             Mode::Preview(Box::new(Preview::new(profile)))
         }
         Some("--help") => {
-            println!("okur-macos-ui [--settings-preview [--isolated-profile-new ABSOLUTE_NEW_DIRECTORY]]");
+            println!("okur-macos-ui [--settings-preview [--isolated-profile-new ABSOLUTE_NEW_DIRECTORY | --isolated-profile-reopen ABSOLUTE_ISOLATED_DIRECTORY]]");
             return 0;
         }
         Some(_) => return 2,

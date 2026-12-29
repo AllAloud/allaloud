@@ -119,7 +119,8 @@ mod native_session {
     use crate::reader_native::{
         app_launch_epoch_ms, is_pid_frontmost, live_focus_identity, pump_runloop_ms, scoped_press,
         scoped_read, scoped_web_tree, AppSnapshot, AxNotification, NativeSpeechDriver, ReaderError,
-        ScopedAxObserver, ScopedEventTap, ScriptVoices, TapAuthority, TapSignal, TapSignalKind,
+        ScopedAxObserver, ScopedEventTap, ScriptVoices, SpeechTuning, TapAuthority, TapSignal,
+        TapSignalKind,
     };
     use crate::web_tree::{build_web_aom, count_aom_nodes};
     use okur_core::event::{AccessibilityEvent, FocusEvent};
@@ -137,6 +138,8 @@ mod native_session {
         pub enable_speech: bool,
         pub voice: Option<String>,
         pub script_voices: Option<ScriptVoices>,
+        pub rate: Option<i16>,
+        pub volume: Option<u8>,
         pub require_foreground: bool,
         pub stop_file: Option<PathBuf>,
     }
@@ -171,6 +174,8 @@ mod native_session {
         pub speech_cancelled_callbacks: u64,
         pub speech_step_timeouts: u64,
         pub stale_speech_callbacks_ignored: u64,
+        pub applied_rate_milli: Option<u32>,
+        pub applied_volume_milli: Option<u32>,
     }
 
     #[derive(Clone, Default)]
@@ -304,6 +309,8 @@ mod native_session {
                 receipt.speech_cancelled_callbacks = m.cancelled;
                 receipt.speech_errors = m.errors;
                 receipt.stale_speech_callbacks_ignored = m.stale_callbacks_ignored;
+                receipt.applied_rate_milli = m.applied_rate_milli;
+                receipt.applied_volume_milli = m.applied_volume_milli;
                 receipt.speech_onset = LatencySummary::from_samples(&m.onset_ms_samples);
                 receipt.speech_idle_on_exit = drv.shutdown();
             } else {
@@ -377,11 +384,17 @@ mod native_session {
         };
 
         let driver = if config.enable_speech {
-            let drv = if let Some(sv) = config.script_voices.clone() {
+            let mut drv = if let Some(sv) = config.script_voices.clone() {
                 NativeSpeechDriver::start_multilingual(sv)?
             } else {
                 NativeSpeechDriver::start(config.voice.clone())?
             };
+            if config.rate.is_some() || config.volume.is_some() {
+                drv.set_tuning(SpeechTuning {
+                    rate: config.rate.unwrap_or(0),
+                    volume: config.volume.unwrap_or(100),
+                });
+            }
             receipt.speech_started = true;
             Arc::new(Mutex::new(Some(drv)))
         } else {
@@ -814,6 +827,8 @@ mod native_session {
                 receipt.speech_cancelled_callbacks = m.cancelled;
                 receipt.speech_errors = m.errors;
                 receipt.stale_speech_callbacks_ignored = m.stale_callbacks_ignored;
+                receipt.applied_rate_milli = m.applied_rate_milli;
+                receipt.applied_volume_milli = m.applied_volume_milli;
                 receipt.speech_onset = LatencySummary::from_samples(&m.onset_ms_samples);
                 receipt.speech_idle_on_exit = drv.shutdown();
             } else {

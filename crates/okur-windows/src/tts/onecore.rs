@@ -174,6 +174,8 @@ mod engine {
         Voice(String),
         Rate(f64),
         Volume(f64),
+        RateVerified(f64, Sender<Result<u32, TtsError>>),
+        VolumeVerified(f64, Sender<Result<u16, TtsError>>),
     }
 
     #[derive(Default)]
@@ -319,6 +321,34 @@ mod engine {
                 .ok()
                 .and_then(|tx| tx.send(command).ok())
                 .ok_or_else(|| TtsError::SynthesisFailed("OneCore worker stopped".into()))
+        }
+
+        /// Set logical speaking rate (-10..=10) on the WinRT `SpeechSynthesizerOptions`
+        /// and return the live readback rate in thousandths (e.g. 1000 = 1.0x).
+        pub fn set_rate_verified(&mut self, rate: i32) -> Result<u32, TtsError> {
+            let clamped = rate.clamp(-10, 10);
+            let target = super::speaking_rate(clamped);
+            let (tx, rx) = channel();
+            self.send(Command::RateVerified(target, tx))?;
+            let readback_milli = rx.recv_timeout(Duration::from_secs(2)).map_err(|_| {
+                TtsError::SynthesisFailed("OneCore rate readback timed out".into())
+            })??;
+            self.rate = clamped;
+            Ok(readback_milli)
+        }
+
+        /// Set logical volume (0..=100) on the WinRT `SpeechSynthesizerOptions`
+        /// and return the live readback volume percentage (0..=100).
+        pub fn set_volume_verified(&mut self, volume: u16) -> Result<u16, TtsError> {
+            let clamped = volume.min(100);
+            let target = f64::from(clamped) / 100.0;
+            let (tx, rx) = channel();
+            self.send(Command::VolumeVerified(target, tx))?;
+            let readback_pct = rx.recv_timeout(Duration::from_secs(2)).map_err(|_| {
+                TtsError::SynthesisFailed("OneCore volume readback timed out".into())
+            })??;
+            self.volume = clamped;
+            Ok(readback_pct)
         }
     }
 
@@ -686,6 +716,28 @@ mod engine {
                     if let Err(e) = synth.Options().and_then(|o| o.SetAudioVolume(volume)) {
                         tracing::warn!("OneCore volume: {e}");
                     }
+                }
+                Command::RateVerified(rate, reply) => {
+                    let res = synth
+                        .Options()
+                        .and_then(|o| {
+                            o.SetSpeakingRate(rate)?;
+                            o.SpeakingRate()
+                        })
+                        .map(|actual| (actual * 1000.0).round().max(0.0) as u32)
+                        .map_err(|e| TtsError::SynthesisFailed(format!("OneCore rate: {e}")));
+                    let _ = reply.send(res);
+                }
+                Command::VolumeVerified(volume, reply) => {
+                    let res = synth
+                        .Options()
+                        .and_then(|o| {
+                            o.SetAudioVolume(volume)?;
+                            o.AudioVolume()
+                        })
+                        .map(|actual| (actual * 100.0).round().clamp(0.0, 100.0) as u16)
+                        .map_err(|e| TtsError::SynthesisFailed(format!("OneCore volume: {e}")));
+                    let _ = reply.send(res);
                 }
             }
         }

@@ -288,6 +288,8 @@ fn run() -> i32 {
             let mut voice_en: Option<String> = None;
             let mut voice_he: Option<String> = None;
             let mut voice_ru: Option<String> = None;
+            let mut rate: Option<i16> = None;
+            let mut volume: Option<u8> = None;
             let mut stop_file: Option<std::path::PathBuf> = None;
             while let Some(flag) = args.next() {
                 match flag.as_str() {
@@ -336,6 +338,26 @@ fn run() -> i32 {
                             return 2;
                         };
                         voice_ru = Some(v);
+                    }
+                    "--rate" => {
+                        let Some(v) = args
+                            .next()
+                            .and_then(|s| s.parse::<i16>().ok())
+                            .filter(|r| (-10..=10).contains(r))
+                        else {
+                            return 2;
+                        };
+                        rate = Some(v);
+                    }
+                    "--volume" => {
+                        let Some(v) = args
+                            .next()
+                            .and_then(|s| s.parse::<u8>().ok())
+                            .filter(|vol| *vol <= 100)
+                        else {
+                            return 2;
+                        };
+                        volume = Some(v);
                     }
                     "--stop-file" => {
                         let Some(v) = args.next() else {
@@ -392,13 +414,21 @@ fn run() -> i32 {
                 enable_speech,
                 voice,
                 script_voices,
+                rate,
+                volume,
                 require_foreground,
                 stop_file,
             };
             match okur_macos::session::run_session(cfg) {
                 Ok(r) => {
+                    let rate_json = r
+                        .applied_rate_milli
+                        .map_or_else(|| "null".to_string(), |v| v.to_string());
+                    let vol_json = r
+                        .applied_volume_milli
+                        .map_or_else(|| "null".to_string(), |v| v.to_string());
                     println!(
-                        "{{\"event\":\"session\",\"status\":\"{}\",\"exit_reason\":\"{}\",\"pid\":{},\"observer\":{},\"tap\":{},\"speech\":{},\"speech_errors\":{},\"speech_idle\":{},\"ax_reads\":{},\"ax_events\":{},\"ax_dropped\":{},\"web_refreshes\":{},\"native_activations\":{},\"interactive_commands\":{},\"stale_signals_dropped\":{},\"logical_utterances\":{},\"protected_refusals\":{},\"stale_rejections\":{},\"permission_denials\":{},\"ax_p50_ms\":{},\"ax_p95_ms\":{},\"ax_p99_ms\":{},\"web_p50_ms\":{},\"onset_p50_ms\":{},\"onset_p95_ms\":{},\"stale_speech_ignored\":{},\"audible_verified\":false}}",
+                        "{{\"event\":\"session\",\"status\":\"{}\",\"exit_reason\":\"{}\",\"pid\":{},\"observer\":{},\"tap\":{},\"speech\":{},\"speech_errors\":{},\"speech_idle\":{},\"applied_rate_milli\":{rate_json},\"applied_volume_milli\":{vol_json},\"ax_reads\":{},\"ax_events\":{},\"ax_dropped\":{},\"web_refreshes\":{},\"native_activations\":{},\"interactive_commands\":{},\"stale_signals_dropped\":{},\"logical_utterances\":{},\"protected_refusals\":{},\"stale_rejections\":{},\"permission_denials\":{},\"ax_p50_ms\":{},\"ax_p95_ms\":{},\"ax_p99_ms\":{},\"web_p50_ms\":{},\"onset_p50_ms\":{},\"onset_p95_ms\":{},\"stale_speech_ignored\":{},\"audible_verified\":false}}",
                         r.status, r.exit_reason, r.target_pid, r.observer_started, r.tap_started,
                         r.speech_started, r.speech_errors, r.speech_idle_on_exit, r.ax_reads, r.ax_events_received,
                         r.ax_events_dropped, r.web_buffer_refreshes, r.native_activations,

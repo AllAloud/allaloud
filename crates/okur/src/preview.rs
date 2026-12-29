@@ -178,6 +178,8 @@ pub(crate) struct SessionArgs<'a> {
     pub voice_en: Option<&'a str>,
     pub voice_he: Option<&'a str>,
     pub voice_ru: Option<&'a str>,
+    pub rate: Option<i32>,
+    pub volume: Option<u16>,
     pub allow_hook: bool,
     pub require_foreground: bool,
 }
@@ -264,7 +266,27 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
             )),
         };
         match started {
-            Ok(sapi) => Arc::new(Mutex::new(Some(sapi))),
+            Ok(mut sapi) => {
+                if let Some(rate) = args.rate {
+                    if sapi.set_rate(rate).is_err() {
+                        let _ = sapi.shutdown(Duration::from_secs(1));
+                        target_gate::reset_unrestricted();
+                        harness.gate.retire();
+                        drop(lease);
+                        return refuse("speech-tuning");
+                    }
+                }
+                if let Some(volume) = args.volume {
+                    if sapi.set_volume(volume).is_err() {
+                        let _ = sapi.shutdown(Duration::from_secs(1));
+                        target_gate::reset_unrestricted();
+                        harness.gate.retire();
+                        drop(lease);
+                        return refuse("speech-tuning");
+                    }
+                }
+                Arc::new(Mutex::new(Some(sapi)))
+            }
             Err(_) => {
                 target_gate::reset_unrestricted();
                 harness.gate.retire();
@@ -324,7 +346,29 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
                 && no_cmd_mods
                 && !ev.modifiers.shift
                 && ev.key == Key::Escape;
-            if !is_okur_chord && !is_silence && !is_browse_key && !is_forms_escape {
+            // Non-consuming passive edit navigation observation (never printable
+            // characters, never consumed — always passes through to the target app).
+            let is_passive_edit = !target_gate::is_browse_mode()
+                && !ev.modifiers.alt
+                && !ev.modifiers.win
+                && !ev.modifiers.insert
+                && matches!(
+                    ev.key,
+                    Key::LeftArrow
+                        | Key::RightArrow
+                        | Key::UpArrow
+                        | Key::DownArrow
+                        | Key::Home
+                        | Key::End
+                        | Key::Backspace
+                        | Key::Delete
+                );
+            if !is_okur_chord
+                && !is_silence
+                && !is_browse_key
+                && !is_forms_escape
+                && !is_passive_edit
+            {
                 return KeyAction::PassThrough;
             }
             // Carry the exact generation verified at the hook boundary (zero locks).
@@ -591,16 +635,28 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
         .ok()
         .and_then(|mut g| g.take())
         .map(|s| s.shutdown(Duration::from_secs(2)));
-    let (speech_spoken, speech_idle, speech_errors, submit_p50, submit_p95) = match sapi_receipt {
+    let (
+        speech_spoken,
+        speech_idle,
+        speech_errors,
+        submit_p50,
+        submit_p95,
+        applied_rate_milli,
+        applied_volume,
+    ) = match sapi_receipt {
         Some(r) => (
             r.spoken_count,
             r.idle_on_exit,
             r.speech_errors.saturating_add(speech_pump_errors),
             r.submission_latency.p50_ms,
             r.submission_latency.p95_ms,
+            r.applied_rate_milli,
+            r.applied_volume,
         ),
-        None => (0, true, speech_pump_errors, 0, 0),
+        None => (0, true, speech_pump_errors, 0, 0, None, None),
     };
+    let rate_json = applied_rate_milli.map_or_else(|| "null".to_string(), |v| v.to_string());
+    let vol_json = applied_volume.map_or_else(|| "null".to_string(), |v| v.to_string());
     let logical_utterances = logical_count.lock().map(|n| *n).unwrap_or(0);
     let lat = harness.latency_summary();
     let web_lat = web_latencies.summary();
@@ -613,7 +669,7 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
         "retirement-failed"
     };
     if receipt(&format!(
-        r#"{{"event":"supervised-session","status":"{status}","reason":"{exit_reason}","reads":{},"synthetic_probes":{},"web_refreshes":{},"native_activations":{},"interactive_commands":{},"stale_commands_dropped":{},"logical_utterances":{},"protected_refusals":{},"unknown_focus_refusals":{},"wrong_target_refusals":{},"timeout_errors":{},"read_p50_ms":{},"read_p95_ms":{},"read_p99_ms":{},"web_p50_ms":{},"speech_spoken":{},"speech_errors":{},"speech_idle":{},"hook_retired":{},"submit_p50_ms":{},"submit_p95_ms":{},"global_flag_touched":false,"audible_verified":false}}"#,
+        r#"{{"event":"supervised-session","status":"{status}","reason":"{exit_reason}","reads":{},"synthetic_probes":{},"web_refreshes":{},"native_activations":{},"interactive_commands":{},"stale_commands_dropped":{},"logical_utterances":{},"protected_refusals":{},"unknown_focus_refusals":{},"wrong_target_refusals":{},"timeout_errors":{},"read_p50_ms":{},"read_p95_ms":{},"read_p99_ms":{},"web_p50_ms":{},"speech_spoken":{},"speech_errors":{},"speech_idle":{},"applied_rate_milli":{rate_json},"applied_volume":{vol_json},"hook_retired":{},"submit_p50_ms":{},"submit_p95_ms":{},"global_flag_touched":false,"audible_verified":false}}"#,
         harness.reads,
         synthetic_probes,
         web_buffer_refreshes,
@@ -681,7 +737,25 @@ pub(crate) fn web_session(args: SessionArgs<'_>) -> i32 {
     let gate = okur_runtime::SessionGate::new(u64::from(std::process::id()));
     let sapi_shared = if args.speak {
         match okur_windows::VerifiedSapi5::start(Arc::clone(&gate), args.voice) {
-            Ok(sapi) => Arc::new(Mutex::new(Some(sapi))),
+            Ok(mut sapi) => {
+                if let Some(rate) = args.rate {
+                    if sapi.set_rate(rate).is_err() {
+                        let _ = sapi.shutdown(Duration::from_secs(1));
+                        gate.retire();
+                        drop(lease);
+                        return refuse("speech-tuning");
+                    }
+                }
+                if let Some(volume) = args.volume {
+                    if sapi.set_volume(volume).is_err() {
+                        let _ = sapi.shutdown(Duration::from_secs(1));
+                        gate.retire();
+                        drop(lease);
+                        return refuse("speech-tuning");
+                    }
+                }
+                Arc::new(Mutex::new(Some(sapi)))
+            }
             Err(_) => {
                 gate.retire();
                 drop(lease);

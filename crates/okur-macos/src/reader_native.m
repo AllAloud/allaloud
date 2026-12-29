@@ -1043,7 +1043,9 @@ bool aa_macos_speech_speak(
     float pitch,
     bool interrupt,
     uint64_t generation,
-    uint64_t mark
+    uint64_t mark,
+    float *out_applied_rate,
+    float *out_applied_volume
 ) {
     AASpeechHandle *h = (AASpeechHandle *)handle;
     if (!h || !text_utf8 || text_len == 0) return false;
@@ -1055,6 +1057,8 @@ bool aa_macos_speech_speak(
         if (!voice_id) return false;
     }
     __block bool ok = false;
+    __block float applied_rate = 0.0f;
+    __block float applied_volume = 0.0f;
     dispatch_sync(h->queue, ^{
         @autoreleasepool {
             @try {
@@ -1073,9 +1077,13 @@ bool aa_macos_speech_speak(
                     }
                     utt.voice = v;
                 }
-                if (rate > 0.0f) utt.rate = rate;
+                if (rate >= AVSpeechUtteranceMinimumSpeechRate && rate <= AVSpeechUtteranceMaximumSpeechRate) {
+                    utt.rate = rate;
+                }
                 if (volume >= 0.0f && volume <= 1.0f) utt.volume = volume;
                 if (pitch >= 0.5f && pitch <= 2.0f) utt.pitchMultiplier = pitch;
+                applied_rate = utt.rate;
+                applied_volume = utt.volume;
                 [h->delegate track:utt generation:generation mark:mark];
                 [h->synth speakUtterance:utt];
                 ok = true;
@@ -1085,6 +1093,10 @@ bool aa_macos_speech_speak(
             }
         }
     });
+    if (ok) {
+        if (out_applied_rate) *out_applied_rate = applied_rate;
+        if (out_applied_volume) *out_applied_volume = applied_volume;
+    }
     return ok;
 }
 

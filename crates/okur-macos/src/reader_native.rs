@@ -250,6 +250,8 @@ extern "C" {
         interrupt: bool,
         generation: u64,
         mark: u64,
+        out_applied_rate: *mut f32,
+        out_applied_volume: *mut f32,
     ) -> bool;
     fn aa_macos_speech_stop(handle: *mut c_void) -> bool;
     fn aa_macos_speech_is_speaking(handle: *mut c_void) -> bool;
@@ -729,6 +731,36 @@ pub struct SpeechMetrics {
     pub errors: u64,
     pub stale_callbacks_ignored: u64,
     pub onset_ms_samples: Vec<u64>,
+    pub applied_rate_milli: Option<u32>,
+    pub applied_volume_milli: Option<u32>,
+}
+
+/// Logical speech rate (-10..=10) and volume (0..=100) matching shared AllAloud settings.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SpeechTuning {
+    pub rate: i16,
+    pub volume: u8,
+}
+
+impl Default for SpeechTuning {
+    fn default() -> Self {
+        Self {
+            rate: 0,
+            volume: 100,
+        }
+    }
+}
+
+/// Map logical AllAloud rate (-10..=10) to Apple AVSpeechUtterance rate (0.25..=0.75,
+/// centered at AVSpeechUtteranceDefaultSpeechRate = 0.50).
+pub fn map_logical_rate_to_avspeech(rate: i16) -> f32 {
+    let clamped = f32::from(rate.clamp(-10, 10));
+    (0.50 + clamped * 0.025).clamp(0.25, 0.75)
+}
+
+/// Map logical AllAloud volume (0..=100) to Apple AVSpeechUtterance volume (0.0..=1.0).
+pub fn map_logical_volume_to_avspeech(volume: u8) -> f32 {
+    (f32::from(volume.min(100)) / 100.0).clamp(0.0, 1.0)
 }
 
 struct SpeechShared {
@@ -868,11 +900,17 @@ impl NativeSpeechDriver {
             ctx,
             voice,
             script_voices: None,
-            rate: 0.52,
-            volume: 1.0,
+            rate: map_logical_rate_to_avspeech(0),
+            volume: map_logical_volume_to_avspeech(100),
             pitch: 1.0,
             next_mark: 1,
         })
+    }
+
+    /// Apply explicit logical speech tuning (-10..=10 rate, 0..=100 volume).
+    pub fn set_tuning(&mut self, tuning: SpeechTuning) {
+        self.rate = map_logical_rate_to_avspeech(tuning.rate);
+        self.volume = map_logical_volume_to_avspeech(tuning.volume);
     }
 
     /// Start with strictly verified local EN/HE/RU voices for automatic
@@ -969,6 +1007,8 @@ impl NativeSpeechDriver {
                     None => (std::ptr::null(), 0),
                 };
                 // SAFETY: UTF-8 slices live through synchronous GCD dispatch.
+                let mut applied_rate: f32 = 0.0;
+                let mut applied_volume: f32 = 0.0;
                 let ok = unsafe {
                     aa_macos_speech_speak(
                         self.handle,
@@ -982,9 +1022,18 @@ impl NativeSpeechDriver {
                         utt.interrupt,
                         generation,
                         utt.mark.unwrap_or(0),
+                        &mut applied_rate,
+                        &mut applied_volume,
                     )
                 };
-                if !ok {
+                if ok {
+                    if let Ok(mut m) = self.shared.metrics.lock() {
+                        m.applied_rate_milli =
+                            Some((applied_rate * 1000.0).round().max(0.0) as u32);
+                        m.applied_volume_milli =
+                            Some((applied_volume * 1000.0).round().max(0.0) as u32);
+                    }
+                } else {
                     self.shared.busy.store(false, Ordering::Release);
                     self.record_error();
                 }
@@ -1563,5 +1612,24 @@ mod tests {
             assert!(!v.id.is_empty());
             assert!(!v.language.is_empty());
         }
+    }
+
+    #[test]
+    fn speech_tuning_maps_logical_rate_and_volume_monotonically() {
+        let slow = map_logical_rate_to_avspeech(-10);
+        let mid = map_logical_rate_to_avspeech(0);
+        let fast = map_logical_rate_to_avspeech(10);
+        assert!((slow - 0.25).abs() < 0.001);
+        assert!((mid - 0.50).abs() < 0.001);
+        assert!((fast - 0.75).abs() < 0.001);
+        assert_eq!(map_logical_rate_to_avspeech(-50), slow);
+        assert_eq!(map_logical_rate_to_avspeech(50), fast);
+        assert!((map_logical_volume_to_avspeech(0) - 0.0).abs() < 0.001);
+        assert!((map_logical_volume_to_avspeech(50) - 0.5).abs() < 0.001);
+        assert!((map_logical_volume_to_avspeech(100) - 1.0).abs() < 0.001);
+        assert_eq!(
+            map_logical_volume_to_avspeech(250),
+            map_logical_volume_to_avspeech(100)
+        );
     }
 }

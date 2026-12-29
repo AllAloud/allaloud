@@ -157,6 +157,12 @@ enum Commands {
         /// Optional verified OneCore Russian voice for mixed-language switching.
         #[arg(long)]
         voice_ru: Option<String>,
+        /// Optional speech rate (-10 to 10) with live synthesizer readback verification.
+        #[arg(long)]
+        rate: Option<i32>,
+        /// Optional speech volume (0 to 100) with live synthesizer readback verification.
+        #[arg(long)]
+        volume: Option<u16>,
         /// Opt-in passive fail-open keyboard hook governed by TargetInputGate.
         #[arg(long)]
         allow_hook: bool,
@@ -191,6 +197,12 @@ enum Commands {
         /// Optional verified OneCore Russian voice for mixed-language switching.
         #[arg(long)]
         voice_ru: Option<String>,
+        /// Optional speech rate (-10 to 10) with live synthesizer readback verification.
+        #[arg(long)]
+        rate: Option<i32>,
+        /// Optional speech volume (0 to 100) with live synthesizer readback verification.
+        #[arg(long)]
+        volume: Option<u16>,
     },
 }
 
@@ -227,6 +239,8 @@ pub async fn main() -> i32 {
             voice_en,
             voice_he,
             voice_ru,
+            rate,
+            volume,
             allow_hook,
             allow_background,
         }) => {
@@ -240,6 +254,8 @@ pub async fn main() -> i32 {
                 voice_en: voice_en.as_deref(),
                 voice_he: voice_he.as_deref(),
                 voice_ru: voice_ru.as_deref(),
+                rate: *rate,
+                volume: *volume,
                 allow_hook: *allow_hook,
                 require_foreground: !*allow_background,
             });
@@ -253,6 +269,8 @@ pub async fn main() -> i32 {
             voice_en,
             voice_he,
             voice_ru,
+            rate,
+            volume,
         }) => {
             return crate::preview::web_session(crate::preview::SessionArgs {
                 awaited: *await_supervisor,
@@ -264,6 +282,8 @@ pub async fn main() -> i32 {
                 voice_en: voice_en.as_deref(),
                 voice_he: voice_he.as_deref(),
                 voice_ru: voice_ru.as_deref(),
+                rate: *rate,
+                volume: *volume,
                 allow_hook: false,
                 require_foreground: true,
             });

@@ -128,6 +128,8 @@ pub struct VerifiedSapiReceipt {
     pub speech_errors: u64,
     pub dropped_overflow: u64,
     pub stale_dropped: u64,
+    pub applied_rate_milli: Option<u32>,
+    pub applied_volume: Option<u16>,
     pub submission_latency: LatencySummary,
     pub idle_on_exit: bool,
 }
@@ -140,6 +142,8 @@ pub struct VerifiedSapi5 {
     voice_id: String,
     voice_name: String,
     script_voices: Option<ScriptVoices>,
+    applied_rate_milli: Option<u32>,
+    applied_volume: Option<u16>,
     queue: VecDeque<QueuedUtterance>,
     spoken_count: u64,
     interrupted_count: u64,
@@ -172,6 +176,8 @@ impl VerifiedSapi5 {
                         voice_id: found.id.clone(),
                         voice_name: found.name.clone(),
                         script_voices: None,
+                        applied_rate_milli: None,
+                        applied_volume: None,
                         queue: VecDeque::with_capacity(MAX_QUEUED_UTTERANCES),
                         spoken_count: 0,
                         interrupted_count: 0,
@@ -223,6 +229,8 @@ impl VerifiedSapi5 {
             voice_id,
             voice_name,
             script_voices: None,
+            applied_rate_milli: None,
+            applied_volume: None,
             queue: VecDeque::with_capacity(MAX_QUEUED_UTTERANCES),
             spoken_count: 0,
             interrupted_count: 0,
@@ -265,6 +273,8 @@ impl VerifiedSapi5 {
                 he: he_id,
                 ru: ru_id,
             }),
+            applied_rate_milli: None,
+            applied_volume: None,
             queue: VecDeque::with_capacity(MAX_QUEUED_UTTERANCES),
             spoken_count: 0,
             interrupted_count: 0,
@@ -277,6 +287,61 @@ impl VerifiedSapi5 {
 
     pub fn backend_name(&self) -> &'static str {
         self.engine.name()
+    }
+
+    /// Set logical speech rate (-10..=10) and verify actual synthesizer readback
+    /// (WinRT `SpeechSynthesizerOptions::SpeakingRate` or COM `ISpVoice::GetRate`).
+    /// Rejects out-of-range values explicitly rather than silently clamping.
+    pub fn set_rate(&mut self, rate: i32) -> Result<u32, TtsError> {
+        if !(-10..=10).contains(&rate) {
+            return Err(TtsError::InitFailed(format!(
+                "speech rate {rate} out of range -10..=10"
+            )));
+        }
+        let readback_milli = match &mut self.engine {
+            VerifiedBackend::OneCore(oc) => oc.set_rate_verified(rate)?,
+            VerifiedBackend::Sapi5(s5) => {
+                s5.set_rate(rate)?;
+                let actual = s5.get_rate();
+                if actual != rate {
+                    return Err(TtsError::InitFailed(
+                        "SAPI 5 GetRate readback did not match requested rate".into(),
+                    ));
+                }
+                // Express SAPI -10..=10 on the same thousandths scale as OneCore (500..=3000)
+                // while preserving exactness check above.
+                (super::onecore::speaking_rate(actual) * 1000.0)
+                    .round()
+                    .max(0.0) as u32
+            }
+        };
+        self.applied_rate_milli = Some(readback_milli);
+        Ok(readback_milli)
+    }
+
+    /// Set logical speech volume (0..=100) and verify actual synthesizer readback
+    /// (WinRT `SpeechSynthesizerOptions::AudioVolume` or COM `ISpVoice::GetVolume`).
+    pub fn set_volume(&mut self, volume: u16) -> Result<u16, TtsError> {
+        if volume > 100 {
+            return Err(TtsError::InitFailed(format!(
+                "speech volume {volume} out of range 0..=100"
+            )));
+        }
+        let readback = match &mut self.engine {
+            VerifiedBackend::OneCore(oc) => oc.set_volume_verified(volume)?,
+            VerifiedBackend::Sapi5(s5) => {
+                s5.set_volume(volume)?;
+                let actual = s5.get_volume();
+                if actual != volume {
+                    return Err(TtsError::InitFailed(
+                        "SAPI 5 GetVolume readback did not match requested volume".into(),
+                    ));
+                }
+                actual
+            }
+        };
+        self.applied_volume = Some(readback);
+        Ok(readback)
     }
 
     /// Generation-safe strict voice switch on the active backend. Refuses
@@ -451,6 +516,8 @@ impl VerifiedSapi5 {
             speech_errors: self.speech_errors,
             dropped_overflow: self.dropped_overflow,
             stale_dropped: self.stale_dropped,
+            applied_rate_milli: self.applied_rate_milli,
+            applied_volume: self.applied_volume,
             submission_latency: self.submission_ms.summary(),
             idle_on_exit: idle,
         }
@@ -486,7 +553,16 @@ mod tests {
         let err = drv.switch_voice("AllAloud-NonExistent-Switch-9999");
         assert!(matches!(err, Err(TtsError::VoiceNotFound(_))));
         assert_eq!(drv.voice_id(), first.id);
-        let _ = drv.shutdown(Duration::from_millis(500));
+        assert!(drv.set_rate(11).is_err());
+        assert!(drv.set_rate(-11).is_err());
+        assert!(drv.set_volume(101).is_err());
+        let rate_milli = drv.set_rate(5);
+        assert_eq!(rate_milli.ok(), Some(2000));
+        let vol = drv.set_volume(60);
+        assert_eq!(vol.ok(), Some(60));
+        let receipt = drv.shutdown(Duration::from_millis(500));
+        assert_eq!(receipt.applied_rate_milli, Some(2000));
+        assert_eq!(receipt.applied_volume, Some(60));
     }
 
     fn panic_free_fail(msg: &str) {

@@ -257,7 +257,12 @@ impl TtsEngine for Sapi5Engine {
     }
 
     fn get_volume(&self) -> u16 {
-        self.volume
+        // Live COM readback of the active SAPI 5 volume, falling back to the
+        // last applied volume only if the COM query itself fails.
+        let mut volume = self.volume;
+        // SAFETY: read-only COM getter writing into a valid local u16.
+        let _ = unsafe { self.voice.GetVolume(&mut volume) };
+        volume
     }
 
     fn is_speaking(&self) -> bool {
@@ -454,6 +459,9 @@ mod tests {
         };
         if engine.set_rate(2).is_ok() {
             assert_eq!(engine.get_rate(), 2);
+        }
+        if engine.set_volume(75).is_ok() {
+            assert_eq!(engine.get_volume(), 75);
         }
         let voices = engine.get_voices();
         assert!(
