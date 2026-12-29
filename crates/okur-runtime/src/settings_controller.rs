@@ -1497,6 +1497,12 @@ impl CanonicalSettingsController {
                     self.status_messages(*id)
                 }
             }
+            FromUi::DialogPressed { id, control }
+                if self.active == Some(*id) && control == "cancel" =>
+            {
+                self.cancel();
+                vec![ToUi::DialogClose { id: *id }]
+            }
             FromUi::DialogClosed { id } if self.active == Some(*id) => {
                 self.cancel();
                 Vec::new()
@@ -1774,7 +1780,17 @@ mod tests {
             ctrl.event(&change(1, "voice.rate", Value::Number(-9)));
             ctrl.event(&change(1, CTRL_ML_MODE, Value::Selected(0)));
             assert!(ctrl.dirty());
-            // Cancel discards unapplied changes.
+            // Explicit Cancel button discards unapplied changes and closes dialog.
+            let close_msgs = ctrl.event(&press(1, "cancel"));
+            assert!(close_msgs
+                .iter()
+                .any(|m| matches!(m, ToUi::DialogClose { id: 1 })));
+            assert_eq!(ctrl.draft().voice.rate, 4);
+            assert_eq!(ctrl.committed().voice.rate, 4);
+
+            // Reopen and verify window-close / Escape (DialogClosed) also discards draft.
+            assert!(ctrl.open().is_some());
+            ctrl.event(&change(1, "voice.rate", Value::Number(-8)));
             ctrl.event(&FromUi::DialogClosed { id: 1 });
             assert_eq!(ctrl.draft().voice.rate, 4);
             assert_eq!(ctrl.committed().voice.rate, 4);
