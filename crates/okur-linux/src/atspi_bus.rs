@@ -17,9 +17,8 @@ use std::time::Duration;
 use okur_core::aom::{AomNode, Role as AomRole};
 use okur_core::event::{FocusEvent, TextContext};
 use okur_linux_model::page::{atspi_to_web, state, AtspiNode};
-use okur_linux_model::privacy::{
-    classify_atspi_pre_read, should_check_privacy_attributes, AtspiSensitivity,
-};
+pub use okur_linux_model::privacy::AtspiSensitivity;
+use okur_linux_model::privacy::{classify_atspi_pre_read, should_check_privacy_attributes};
 use okur_model::web::web_to_aom;
 use serde::Serialize;
 use zbus::blocking::{Connection, Proxy};

@@ -24,7 +24,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use okur_core::settings::multilingual::{Language as ConfigLanguage, Mode, Provider};
 use okur_core::settings::Settings;
-use okur_linux::atspi_bus::{process_launch_epoch_ms, AtspiBusClient};
+use okur_linux::atspi_bus::{process_launch_epoch_ms, AtspiBusClient, AtspiSensitivity};
 use okur_linux::atspi_events::AtspiMetadataEvent;
 use okur_linux::runtime_adapter::{
     LinuxForegroundDiscovery, LinuxInputSafety, LinuxPerAppSubscriptions,
@@ -32,7 +32,6 @@ use okur_linux::runtime_adapter::{
 use okur_linux::speech_ssip::{enumerate_ssip_catalog, LinuxSpeechDispatcherSink, LinuxSpeechMode};
 use okur_linux::wayland_probe::{assess_wayland_and_session, WaylandCapabilityAssessment};
 use okur_linux::x11_safety::X11InputAuthority;
-use okur_linux_model::privacy::AtspiSensitivity;
 use okur_runtime::lifecycle::{
     AppIdentity, DailyLifecyclePolicy, EmergencyReason, SessionOwnerRegistry,
 };
