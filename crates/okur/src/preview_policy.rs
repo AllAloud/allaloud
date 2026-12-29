@@ -146,6 +146,10 @@ mod tests {
         let id = "0123456789abcdef0123456789abcdef";
         let ready = frame_for(id).ok_or("valid lease")?;
         assert!(verify_frame(ready.as_slice(), &ready));
+        let session_ready = session_frame_for(id).ok_or("valid session lease")?;
+        assert!(verify_frame(session_ready.as_slice(), &session_ready));
+        assert!(!verify_frame(ready.as_slice(), &session_ready));
+        assert!(session_frame_for("invalid").is_none());
         let bom = [UTF8_BOM, ready.as_slice()].concat();
         assert!(verify_frame(bom.as_slice(), &ready));
         let trailing = [ready.as_slice(), b"x"].concat();
@@ -444,5 +448,10 @@ mod tests {
         assert!(valid_hold(MAX_HOLD_MS));
         assert!(!valid_hold(MAX_HOLD_MS + 1));
         assert!(!valid_hold(u64::MAX));
+        assert!(!valid_session_hold(0));
+        assert!(valid_session_hold(1));
+        assert!(valid_session_hold(MAX_SESSION_HOLD_MS));
+        assert!(!valid_session_hold(MAX_SESSION_HOLD_MS + 1));
+        assert!(!valid_session_hold(u64::MAX));
     }
 }
