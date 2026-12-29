@@ -80,7 +80,7 @@ pub struct LinuxSpeechSample {
     pub human_audible_verified: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct SsipReply {
     code: u16,
     lines: Vec<String>,
