@@ -204,29 +204,20 @@ pub fn map_atspi_signal_kind(
             Some(LifecycleEventKind::SelectionChanged)
         }
         ("org.a11y.atspi.Event.Object", "PropertyChange")
-            if d_lower.contains("accessible-name") =>
+            if d_lower.contains("accessible-name") || d_lower.contains("accessible-value") =>
         {
-            Some(LifecycleEventKind::NameChanged)
+            Some(LifecycleEventKind::Announcement)
         }
-        ("org.a11y.atspi.Event.Object", "PropertyChange")
-            if d_lower.contains("accessible-value") =>
-        {
-            Some(LifecycleEventKind::ValueChanged)
+        ("org.a11y.atspi.Event.Object", "ChildrenChanged" | "Announcement") => {
+            Some(LifecycleEventKind::Announcement)
         }
-        ("org.a11y.atspi.Event.Object", "ChildrenChanged") => {
-            Some(LifecycleEventKind::StructureChanged)
-        }
-        ("org.a11y.atspi.Event.Object", "Announcement") => {
-            Some(LifecycleEventKind::StructureChanged)
-        }
-        ("org.a11y.atspi.Event.Window", "Create" | "Activate") => {
-            Some(LifecycleEventKind::WindowOpened)
-        }
+        ("org.a11y.atspi.Event.Window", "Activate") => Some(LifecycleEventKind::WindowActivated),
+        ("org.a11y.atspi.Event.Window", "Create") => Some(LifecycleEventKind::WindowOpened),
         ("org.a11y.atspi.Event.Window", "Destroy" | "Deactivate") => {
             Some(LifecycleEventKind::WindowClosed)
         }
         ("org.a11y.atspi.Event.Document", "LoadComplete" | "Reload") => {
-            Some(LifecycleEventKind::DocumentLoaded)
+            Some(LifecycleEventKind::FocusChanged)
         }
         _ => None,
     }
@@ -266,7 +257,8 @@ impl AtspiMetadataSubscription {
         let dbus = DBusProxy::new(&conn).map_err(|e| format!("DBusProxy failed: {e}"))?;
         let iter = MessageIterator::from(conn.clone());
 
-        let mut rules = Vec::with_capacity(sender_buses.len() * EVENT_INTERFACES.len());
+        let mut rules: Vec<MatchRule<'static>> =
+            Vec::with_capacity(sender_buses.len() * EVENT_INTERFACES.len());
         for sender in &sender_buses {
             for &iface in EVENT_INTERFACES {
                 let rule = MatchRule::builder()
@@ -442,11 +434,11 @@ mod tests {
         );
         assert_eq!(
             map_atspi_signal_kind("org.a11y.atspi.Event.Window", "Activate", "", 0),
-            Some(LifecycleEventKind::WindowOpened)
+            Some(LifecycleEventKind::WindowActivated)
         );
         assert_eq!(
             map_atspi_signal_kind("org.a11y.atspi.Event.Document", "LoadComplete", "", 0),
-            Some(LifecycleEventKind::DocumentLoaded)
+            Some(LifecycleEventKind::FocusChanged)
         );
     }
 }

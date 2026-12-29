@@ -34,7 +34,7 @@ use okur_linux::wayland_probe::{assess_wayland_and_session, WaylandCapabilityAss
 use okur_linux::x11_safety::X11InputAuthority;
 use okur_linux_model::privacy::AtspiSensitivity;
 use okur_runtime::lifecycle::{
-    AppIdentity, DailyLifecyclePolicy, EmergencyReason, LifecycleEventKind, SessionOwnerRegistry,
+    AppIdentity, DailyLifecyclePolicy, EmergencyReason, SessionOwnerRegistry,
 };
 use okur_runtime::native_reader::{upstream_metadata_event, NativeReaderRuntime};
 use okur_runtime::settings_controller::{
@@ -809,7 +809,7 @@ pub(crate) fn run_headless_check() -> i32 {
             true,
             false,
             LinuxSpeechMode::SsipProtocolOnly,
-            Some(std::process::id()),
+            Some(u32::MAX),
             Arc::clone(&owner_reg),
         );
         let starts_off = !live.status().is_active() && !owner_reg.is_owned();

@@ -705,7 +705,9 @@ impl WindowsNativeSpeechSink {
             Provider::WindowsSapi5 => {
                 RealWindowsEngine::Sapi5(Sapi5Engine::new().map_err(|_| SinkError::Unavailable)?)
             }
-            Provider::MacAvSpeech => return Err(SinkError::Unavailable),
+            Provider::MacAvSpeech | Provider::LinuxSpeechDispatcher => {
+                return Err(SinkError::Unavailable)
+            }
         };
         let catalog = enumerate_provider_catalog(provider).map_err(|_| SinkError::Unavailable)?;
         Ok(Self {
@@ -983,7 +985,9 @@ impl NativeSpeechSink for WindowsNativeSpeechSink {
             Provider::WindowsSapi5 => {
                 RealWindowsEngine::Sapi5(Sapi5Engine::new().map_err(|_| SinkError::Unavailable)?)
             }
-            Provider::MacAvSpeech => return Err(SinkError::Unavailable),
+            Provider::MacAvSpeech | Provider::LinuxSpeechDispatcher => {
+                return Err(SinkError::Unavailable)
+            }
         };
         Ok(())
     }

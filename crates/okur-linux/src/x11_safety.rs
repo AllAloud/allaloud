@@ -406,7 +406,7 @@ impl X11ScopedKeyHook {
     pub fn start_scoped(
         target_window: u32,
         authority: Arc<X11InputAuthority>,
-        callback: HookCallback,
+        mut callback: HookCallback,
     ) -> Result<Self, String> {
         if target_window == 0 {
             return Err("refused: X11 scoped hook requires non-zero target window XID".into());
@@ -548,7 +548,8 @@ impl X11ScopedKeyHook {
                             return;
                         };
                         match event {
-                            Event::XinputRawKeyPress(raw) | Event::XinputRawKeyRelease(raw) => {
+                            Event::XinputRawKeyPress(ref raw)
+                            | Event::XinputRawKeyRelease(ref raw) => {
                                 let is_down = matches!(event, Event::XinputRawKeyPress(_));
                                 if let Ok(code) = u8::try_from(raw.detail) {
                                     match keys::key(code, keymap.keysym(code, 0)) {

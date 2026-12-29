@@ -145,8 +145,10 @@ impl AtspiEventSource {
 
     pub fn with_trace(path: PathBuf) -> Self {
         Self {
+            objects: Arc::default(),
+            shared: DriverShared::default(),
             trace_path: Some(path),
-            ..Self::new()
+            running: None,
         }
     }
 

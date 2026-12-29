@@ -118,15 +118,17 @@ impl SafeAtspiSnapshot {
         fe.name = self.name.clone();
         fe.description = self.description.clone();
         fe.value = self.value.clone();
-        fe.editable = has_bit(self.state_bits, state::EDITABLE);
-        fe.readonly = has_bit(self.state_bits, state::READ_ONLY);
-        fe.checked = has_bit(self.state_bits, state::CHECKED);
-        fe.selected = has_bit(self.state_bits, state::SELECTED);
-        fe.expanded = if has_bit(self.state_bits, state::EXPANDABLE) {
-            Some(has_bit(self.state_bits, state::EXPANDED))
-        } else {
-            None
-        };
+        fe.read_only = Some(has_bit(self.state_bits, state::READ_ONLY));
+        fe.multi_line = has_bit(self.state_bits, state::MULTI_LINE);
+        fe.states.focused = has_bit(self.state_bits, state::FOCUSED);
+        fe.states.focusable = Some(has_bit(self.state_bits, state::FOCUSABLE));
+        fe.states.pressed = has_bit(self.state_bits, state::PRESSED);
+        fe.states.checked = matches!(self.aom_role, AomRole::CheckBox | AomRole::RadioButton)
+            .then(|| has_bit(self.state_bits, state::CHECKED));
+        fe.states.selected = has_bit(self.state_bits, state::SELECTABLE)
+            .then(|| has_bit(self.state_bits, state::SELECTED));
+        fe.states.expanded = has_bit(self.state_bits, state::EXPANDABLE)
+            .then(|| has_bit(self.state_bits, state::EXPANDED));
         if let Some(ref text) = self.text {
             let caret = self.caret_offset.unwrap_or(0).min(text.chars().count());
             fe.text = Some(TextContext {
@@ -188,26 +190,26 @@ fn map_atspi_role_to_aom(role_num: u32, role_name: &str) -> AomRole {
         (11, _) | (_, "combo box") => AomRole::ComboBox,
         (30, _) | (_, "list" | "list box") => AomRole::List,
         (31, _) | (_, "list item") => AomRole::ListItem,
-        (32, _) | (_, "menu") => AomRole::Menu,
+        (32, _) | (_, "menu") => AomRole::MenuBar,
         (33, _) | (_, "menu bar") => AomRole::MenuBar,
         (34, _) | (_, "menu item") => AomRole::MenuItem,
         (54, _) | (_, "table") => AomRole::Table,
-        (55, _) | (_, "table cell") => AomRole::Cell,
-        (56, _) | (_, "table column header" | "column header") => AomRole::ColumnHeader,
-        (57, _) | (_, "table row header" | "row header") => AomRole::RowHeader,
-        (88, _) | (_, "table row") => AomRole::Row,
+        (55, _) | (_, "table cell") => AomRole::TableCell,
+        (56, _) | (_, "table column header" | "column header") => AomRole::TableCell,
+        (57, _) | (_, "table row header" | "row header") => AomRole::TableCell,
+        (88, _) | (_, "table row") => AomRole::TableRow,
         (65, _) | (_, "tree" | "tree table") => AomRole::Tree,
         (89, _) | (_, "tree item") => AomRole::TreeItem,
         (81, _) | (_, "heading") => AomRole::Heading { level: 2 },
-        (86, _) | (_, "link") => AomRole::Link,
+        (86, _) | (_, "link") => AomRole::Link { href: None },
         (82 | 80 | 83, _) | (_, "document web" | "document frame") => AomRole::Document,
         (15 | 2, _) | (_, "dialog" | "alert") => AomRole::Dialog,
         (49, _) | (_, "slider") => AomRole::Slider,
         (42, _) | (_, "progress bar") => AomRole::ProgressBar,
         (37, _) | (_, "page tab") => AomRole::Tab,
         (38, _) | (_, "page tab list") => AomRole::TabList,
-        (63, _) | (_, "toggle button") => AomRole::ToggleButton,
-        (29, _) | (_, "label" | "static") => AomRole::StaticText,
+        (63, _) | (_, "toggle button") => AomRole::Button,
+        (29, _) | (_, "label" | "static") => AomRole::Text,
         _ => AomRole::Generic,
     }
 }

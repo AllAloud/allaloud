@@ -340,7 +340,8 @@ impl VerifiedSapi5 {
                 }
                 (VerifiedBackend::Sapi5(s5), readback, found.name.clone())
             }
-            okur_core::settings::multilingual::Provider::MacAvSpeech => {
+            okur_core::settings::multilingual::Provider::MacAvSpeech
+            | okur_core::settings::multilingual::Provider::LinuxSpeechDispatcher => {
                 return Err(TtsError::InitFailed(
                     "unsupported provider on Windows".into(),
                 ));

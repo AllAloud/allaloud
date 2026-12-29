@@ -684,7 +684,6 @@ fn run_qualify_fixture(pid_a: u32, pid_b: Option<u32>, x11_keys: bool) -> i32 {
 #[cfg(target_os = "linux")]
 fn run_audit_gtk_a11y(target_pid: u32) -> i32 {
     use okur_linux::atspi_bus::{process_launch_epoch_ms, AtspiBusClient, APP_ROOT_PATH};
-    use okur_linux_model::page::state;
 
     let Some(epoch) = process_launch_epoch_ms(target_pid) else {
         println!("{{\"passed\":false,\"error\":\"target_pid_not_running\"}}");
@@ -721,9 +720,10 @@ fn run_audit_gtk_a11y(target_pid: u32) -> i32 {
                 | okur_core::aom::Role::Edit
                 | okur_core::aom::Role::Slider
                 | okur_core::aom::Role::RadioButton
-                | okur_core::aom::Role::ToggleButton
+                | okur_core::aom::Role::MenuButton
+                | okur_core::aom::Role::SplitButton
         );
-        if is_interactive && node.states.focusable {
+        if is_interactive && node.states.focusable.unwrap_or(false) {
             *focusable += 1;
             let has_name = node.name.as_deref().is_some_and(|n| !n.trim().is_empty());
             if !has_name {
@@ -735,7 +735,6 @@ fn run_audit_gtk_a11y(target_pid: u32) -> i32 {
         }
     }
 
-    let _ = state::FOCUSABLE;
     let (mut total, mut focusable, mut unlabeled) = (0usize, 0usize, 0usize);
     walk(&aom, &mut total, &mut focusable, &mut unlabeled);
     let passed = visited > 0 && focusable >= 8 && unlabeled == 0;

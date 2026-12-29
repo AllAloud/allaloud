@@ -64,8 +64,8 @@ pub fn enumerate_provider_catalog(provider: Provider) -> Result<Vec<OwnedCatalog
     match provider {
         Provider::WindowsOneCore => enumerate_onecore_catalog(),
         Provider::WindowsSapi5 => enumerate_sapi5_catalog(),
-        Provider::MacAvSpeech => Err(TtsError::InitFailed(
-            "macOS AVSpeech provider is not available on Windows".into(),
+        Provider::MacAvSpeech | Provider::LinuxSpeechDispatcher => Err(TtsError::InitFailed(
+            "non-Windows speech provider is not available on Windows".into(),
         )),
     }
 }
