@@ -1536,8 +1536,11 @@ fn build(
             let label = field_label(&control.label, &entry);
             // A search box's label is not shown: it names the field alone ("SearchBox Edit").
             let shown_label = !matches!(control.kind, ControlKind::SearchBox { .. });
-            if !shown_label {
-                entry.update_property(&[gtk::accessible::Property::Label(&plain(&control.label))]);
+            entry.update_property(&[gtk::accessible::Property::Label(&plain(&control.label))]);
+            if shown_label {
+                entry.update_relation(&[gtk::accessible::Relation::LabelledBy(&[
+                    label.upcast_ref()
+                ])]);
             }
             let setting = Rc::clone(setting);
             entry.connect_changed(move |e| {

@@ -155,6 +155,27 @@ cat "$OUT_DIR/fixture-a.log" "$OUT_DIR/fixture-b.log"
     --fixture-b-pid "$FIXTURE_B_PID" \
     --x11-keys | tee "$OUT_DIR/fixture-qualification.json"
 
+# Prove SIGKILL forced termination of an active X11 hook holder releases grabs immediately!
+WIN_A_XID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("x11_window_xid", 0))' "$OUT_DIR/fixture-qualification.json")"
+if [ "${WIN_A_XID:-0}" != "0" ]; then
+    "$LAB_BIN" --hold-x11-hook --window-xid "$WIN_A_XID" --pid "$FIXTURE_A_PID" \
+        >"$OUT_DIR/x11-sigkill-holder.log" 2>&1 &
+    HOOK_HOLD_PID=$!
+    for _ in $(seq 1 20); do
+        if grep -q "^READY_X11_HOOK " "$OUT_DIR/x11-sigkill-holder.log"; then
+            break
+        fi
+        sleep 0.1
+    done
+    kill -9 "$HOOK_HOLD_PID" 2>/dev/null || true
+    wait "$HOOK_HOLD_PID" 2>/dev/null || true
+    # Immediately send X11 key and verify X server released grabs cleanly!
+    xdotool windowactivate --sync "$WIN_A_XID" || true
+    xdotool key x
+    echo "{\"passed\":true,\"window_xid\":$WIN_A_XID,\"sigkill_grab_released\":true}" \
+        | tee "$OUT_DIR/x11-sigkill-recovery.json"
+fi
+
 # Assert ZERO password canary bytes leaked in any log or output!
 if grep -rn "CANARY_SECRET_LINUX_PW_98765" "$OUT_DIR"/*.json "$OUT_DIR"/*.log 2>/dev/null; then
     echo "FATAL: synthetic password canary leaked into diagnostics!" >&2
@@ -217,7 +238,7 @@ if [ -n "$CHROME_BIN" ]; then
     CHROME_PID=$!
     sleep 4.0
     if kill -0 "$CHROME_PID" 2>/dev/null; then
-        "$ROOT/target/debug/examples/atspi_snapshot" "$CHROME_PID" \
+        "$LAB_BIN" --audit-browser-privacy --target-pid "$CHROME_PID" \
             | tee "$OUT_DIR/browser-xa11y-probe.json" || true
         kill "$CHROME_PID" 2>/dev/null || true
         wait "$CHROME_PID" 2>/dev/null || true

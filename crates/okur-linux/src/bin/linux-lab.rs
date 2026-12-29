@@ -64,6 +64,23 @@ fn linux_main() -> i32 {
         };
         return run_audit_gtk_a11y(pid);
     }
+    if args.iter().any(|a| a == "--audit-browser-privacy") {
+        let Some(pid) = arg_value(&args, "--target-pid").and_then(|s| s.parse::<u32>().ok()) else {
+            eprintln!("--audit-browser-privacy requires --target-pid <PID>");
+            return 2;
+        };
+        return run_audit_browser_privacy(pid);
+    }
+    if args.iter().any(|a| a == "--hold-x11-hook") {
+        let Some(xid) = arg_value(&args, "--window-xid").and_then(|s| s.parse::<u32>().ok()) else {
+            eprintln!("--hold-x11-hook requires --window-xid <XID>");
+            return 2;
+        };
+        let pid = arg_value(&args, "--pid")
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or_else(std::process::id);
+        return run_hold_x11_hook(xid, pid);
+    }
     if args.iter().any(|a| a == "--runtime-session") {
         let duration_ms = arg_value(&args, "--duration-ms")
             .and_then(|s| s.parse::<u64>().ok())
@@ -414,13 +431,23 @@ fn run_qualify_fixture(pid_a: u32, pid_b: Option<u32>, x11_keys: bool) -> i32 {
         println!("{{\"passed\":false,\"error\":\"fixture_a_pid_not_running\"}}");
         return 1;
     };
-    let bus = match AtspiBusClient::connect() {
+    let mut bus = match AtspiBusClient::connect() {
         Ok(b) => b,
         Err(e) => {
             println!("{{\"passed\":false,\"error\":\"atspi_connect:{e}\"}}");
             return 1;
         }
     };
+    let dbus_reconnect_ok = bus.ping() && bus.reconnect().is_ok() && bus.ping();
+
+    // Activate Fixture A's X11 window so Fixture B (launched second) doesn't hold focus.
+    let win_xid_a = find_window_xid_for_pid(pid_a).ok().flatten().unwrap_or(0);
+    if win_xid_a != 0 {
+        let _ = std::process::Command::new("xdotool")
+            .args(["windowactivate", "--sync", &win_xid_a.to_string()])
+            .status();
+        std::thread::sleep(Duration::from_millis(120));
+    }
 
     // 1. Verify unmodified published crates.io xa11y-linux 0.17.2 directly on fixture A.
     let xa11y_probe = verify_published_xa11y_linux(pid_a);
@@ -512,11 +539,26 @@ fn run_qualify_fixture(pid_a: u32, pid_b: Option<u32>, x11_keys: bool) -> i32 {
     );
     drain_fake_pipeline(rt.speech_mut());
 
-    // Inspect live focused control in fixture A and feed into NativeReaderRuntime.
-    let focused_snap = bus
+    // Inspect live focused control in fixture A (grabbing focus on its first ordinary
+    // Edit node if Fluxbox hasn't focused it yet) and feed into NativeReaderRuntime.
+    let mut focused_snap = bus
         .find_focused_in_pid(pid_a, epoch_a, 1_000)
         .ok()
         .flatten();
+    let ordinary_edit = bus
+        .find_first_object_by_role_in_pid(pid_a, &[17, 61], 1_000)
+        .ok()
+        .flatten();
+    if focused_snap.is_none() {
+        if let Some((ref eb, ref ep)) = ordinary_edit {
+            let _ = bus.grab_focus(eb, ep, pid_a, epoch_a);
+            std::thread::sleep(Duration::from_millis(80));
+            focused_snap = bus
+                .find_focused_in_pid(pid_a, epoch_a, 1_000)
+                .ok()
+                .flatten();
+        }
+    }
     let mut focus_handled_ok = false;
     let mut semantic_action_ok = false;
     if let Some(ref snap) = focused_snap {
@@ -546,6 +588,52 @@ fn run_qualify_fixture(pid_a: u32, pid_b: Option<u32>, x11_keys: bool) -> i32 {
         semantic_action_ok = matches!(grab, ActionOutcome::Delivered | ActionOutcome::NotSupported)
             && stale_grab == ActionOutcome::StaleTarget;
     }
+
+    // Semantic SetCaretOffset on ordinary Edit + DoAction on ordinary PushButton.
+    let caret_action_ok = if let Some((ref eb, ref ep)) = ordinary_edit {
+        let res = bus.set_caret_offset(eb, ep, pid_a, epoch_a, 0);
+        let stale = bus.set_caret_offset(eb, ep, pid_a, epoch_a + 999, 0);
+        matches!(res, ActionOutcome::Delivered | ActionOutcome::NotSupported)
+            && stale == ActionOutcome::StaleTarget
+    } else {
+        false
+    };
+    let button_action_ok = if let Some((bb, bp)) = bus
+        .find_first_object_by_role_in_pid(pid_a, &[43], 1_000)
+        .ok()
+        .flatten()
+    {
+        let res = bus.do_action(&bb, &bp, pid_a, epoch_a, 0);
+        let stale = bus.do_action(&bb, &bp, pid_a, epoch_a + 999, 0);
+        matches!(res, ActionOutcome::Delivered | ActionOutcome::NotSupported)
+            && stale == ActionOutcome::StaleTarget
+    } else {
+        false
+    };
+
+    // Direct pre-read privacy & action-refusal proof on the Password node (role 40).
+    let password_node_pre_read_ok = if let Some((pb_bus, pb_path)) = bus
+        .find_first_object_by_role_in_pid(pid_a, &[40], 1_000)
+        .ok()
+        .flatten()
+    {
+        let snap_ok = bus
+            .inspect_object_pre_read(&pb_bus, &pb_path, pid_a, epoch_a)
+            .is_ok_and(|s| {
+                s.sensitivity == AtspiSensitivity::Protected
+                    && s.name.is_none()
+                    && s.description.is_none()
+                    && s.text.is_none()
+                    && s.value.is_none()
+            });
+        let grab_refused =
+            bus.grab_focus(&pb_bus, &pb_path, pid_a, epoch_a) == ActionOutcome::RefusedProtected;
+        let act_refused =
+            bus.do_action(&pb_bus, &pb_path, pid_a, epoch_a, 0) == ActionOutcome::RefusedProtected;
+        snap_ok && grab_refused && act_refused
+    } else {
+        false
+    };
 
     // Verify protected focus forces immediate fail-open revocation on X11InputAuthority!
     let mut protected_fe = okur_core::event::FocusEvent::new(okur_core::aom::Role::Edit);
@@ -594,31 +682,98 @@ fn run_qualify_fixture(pid_a: u32, pid_b: Option<u32>, x11_keys: bool) -> i32 {
         }
     }
 
-    // 5. Optional real X11 scoped XInput2 fail-open + watchdog + emergency-stop test.
+    // 5. Optional real X11 scoped XInput2 fail-open + synthetic XTEST keys +
+    // 200ms watchdog replay + emergency-stop test.
     let mut x11_hook_ok = !x11_keys;
-    let mut x11_window_xid = 0u32;
-    if x11_keys {
-        if let Ok(Some(win_xid)) = find_window_xid_for_pid(pid_a) {
-            x11_window_xid = win_xid;
-            let hook_auth = Arc::new(X11InputAuthority::new());
-            if let Ok(hook) = X11ScopedKeyHook::start_scoped(
-                win_xid,
-                Arc::clone(&hook_auth),
-                Box::new(|ke| {
-                    if ke.key == Key::Alpha('H') && ke.is_down {
-                        KeyAction::Consume
-                    } else {
-                        KeyAction::PassThrough
-                    }
-                }),
-            ) {
-                // Starts fail-open; emergency stop returns immediately and leaves authority fail-open.
-                let t0 = Instant::now();
-                hook.emergency_stop_lock_free();
-                let em_elapsed = t0.elapsed();
-                x11_hook_ok = hook_auth.is_fail_open() && em_elapsed < Duration::from_millis(200);
-                hook.stop();
-            }
+    let x11_window_xid = win_xid_a;
+    let mut x11_fail_open_replays = 0u64;
+    let mut x11_keys_consumed = 0u64;
+    let mut x11_keys_passed = 0u64;
+    let mut x11_watchdog_replays = 0u64;
+    let mut x11_emergency_us = 0u64;
+    if x11_keys && win_xid_a != 0 {
+        let _ = std::process::Command::new("xdotool")
+            .args(["windowactivate", "--sync", &win_xid_a.to_string()])
+            .status();
+        std::thread::sleep(Duration::from_millis(80));
+        let hook_auth = Arc::new(X11InputAuthority::new());
+        if let Ok(hook) = X11ScopedKeyHook::start_scoped(
+            win_xid_a,
+            Arc::clone(&hook_auth),
+            Box::new(|ke| {
+                if ke.key == Key::Alpha('H') && ke.is_down {
+                    KeyAction::Consume
+                } else if ke.key == Key::Alpha('W') && ke.is_down {
+                    // Exceed 200ms X11_WATCHDOG_TIMEOUT to prove independent replay!
+                    std::thread::sleep(Duration::from_millis(320));
+                    KeyAction::Consume
+                } else {
+                    KeyAction::PassThrough
+                }
+            }),
+        ) {
+            std::thread::sleep(Duration::from_millis(60));
+            // Phase A: starts fail-open -> synthetic key 'a' MUST replay fail-open!
+            let _ = std::process::Command::new("xdotool")
+                .args(["key", "a"])
+                .status();
+            std::thread::sleep(Duration::from_millis(80));
+            let fail_open_ok = hook
+                .counters()
+                .fail_open_replays
+                .load(std::sync::atomic::Ordering::Acquire)
+                >= 1
+                && hook
+                    .counters()
+                    .keys_consumed
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    == 0;
+
+            // Phase B: admit Fixture A window -> 'h' consumed, 'b' passed through, 'w' watchdog-replayed!
+            let admitted_gen = hook_auth.admit(pid_a, epoch_a, win_xid_a, 0xFACE_1234);
+            let _ = std::process::Command::new("xdotool")
+                .args(["key", "h"])
+                .status();
+            std::thread::sleep(Duration::from_millis(80));
+            let _ = std::process::Command::new("xdotool")
+                .args(["key", "b"])
+                .status();
+            std::thread::sleep(Duration::from_millis(80));
+            let _ = std::process::Command::new("xdotool")
+                .args(["key", "w"])
+                .status();
+            std::thread::sleep(Duration::from_millis(420));
+
+            x11_fail_open_replays = hook
+                .counters()
+                .fail_open_replays
+                .load(std::sync::atomic::Ordering::Acquire);
+            x11_keys_consumed = hook
+                .counters()
+                .keys_consumed
+                .load(std::sync::atomic::Ordering::Acquire);
+            x11_keys_passed = hook
+                .counters()
+                .keys_passed_through
+                .load(std::sync::atomic::Ordering::Acquire);
+            x11_watchdog_replays = hook
+                .counters()
+                .watchdog_replays
+                .load(std::sync::atomic::Ordering::Acquire);
+
+            // Phase C: lock-free emergency stop immediately restores fail-open (<200ms).
+            let t0 = Instant::now();
+            hook.emergency_stop_lock_free();
+            let em_elapsed = t0.elapsed();
+            x11_emergency_us = u64::try_from(em_elapsed.as_micros()).unwrap_or(u64::MAX);
+            x11_hook_ok = admitted_gen > 0
+                && fail_open_ok
+                && x11_keys_consumed >= 1
+                && x11_keys_passed >= 1
+                && x11_watchdog_replays >= 1
+                && hook_auth.is_fail_open()
+                && em_elapsed < Duration::from_millis(200);
+            hook.stop();
         }
     }
 
@@ -638,10 +793,12 @@ fn run_qualify_fixture(pid_a: u32, pid_b: Option<u32>, x11_keys: bool) -> i32 {
     let clean_teardown =
         rt.lifecycle().subscriptions().active_count() == 0 && authority.is_fail_open();
 
-    let passed = xa11y_probe.target_app_found
+    let passed = dbus_reconnect_ok
+        && xa11y_probe.target_app_found
         && xa11y_probe.subscription_started_and_retired
         && tree_nodes >= 10
         && protected_nodes_withheld >= 1
+        && password_node_pre_read_ok
         && !canary_leaked_in_tree
         && !canary_leaked_in_speech
         && matches!(
@@ -650,6 +807,8 @@ fn run_qualify_fixture(pid_a: u32, pid_b: Option<u32>, x11_keys: bool) -> i32 {
         )
         && focus_handled_ok
         && semantic_action_ok
+        && caret_action_ok
+        && button_action_ok
         && protected_revoked_fail_open
         && switch_ok
         && stale_rejected_ok
@@ -658,18 +817,27 @@ fn run_qualify_fixture(pid_a: u32, pid_b: Option<u32>, x11_keys: bool) -> i32 {
 
     let report = serde_json::json!({
         "passed": passed,
+        "dbus_reconnect_ok": dbus_reconnect_ok,
         "xa11y_0172_probe": xa11y_probe,
         "tree_nodes_visited": tree_nodes,
         "protected_nodes_withheld": protected_nodes_withheld,
+        "password_node_pre_read_ok": password_node_pre_read_ok,
         "canary_leaked_in_tree": canary_leaked_in_tree,
         "canary_leaked_in_speech": canary_leaked_in_speech,
         "focus_handled_ok": focus_handled_ok,
         "semantic_action_ok": semantic_action_ok,
+        "caret_action_ok": caret_action_ok,
+        "button_action_ok": button_action_ok,
         "protected_revoked_fail_open": protected_revoked_fail_open,
         "switch_ok": switch_ok,
         "stale_rejected_ok": stale_rejected_ok,
         "x11_window_xid": x11_window_xid,
         "x11_hook_ok": x11_hook_ok,
+        "x11_fail_open_replays": x11_fail_open_replays,
+        "x11_keys_consumed": x11_keys_consumed,
+        "x11_keys_passed_through": x11_keys_passed,
+        "x11_watchdog_replays": x11_watchdog_replays,
+        "x11_emergency_stop_us": x11_emergency_us,
         "metadata_events_received": metadata_events_received,
         "clean_teardown": clean_teardown
     });
@@ -710,6 +878,7 @@ fn run_audit_gtk_a11y(target_pid: u32) -> i32 {
         total: &mut usize,
         focusable: &mut usize,
         unlabeled: &mut usize,
+        unlabeled_roles: &mut Vec<String>,
     ) {
         *total += 1;
         let is_interactive = matches!(
@@ -728,24 +897,106 @@ fn run_audit_gtk_a11y(target_pid: u32) -> i32 {
             let has_name = node.name.as_deref().is_some_and(|n| !n.trim().is_empty());
             if !has_name {
                 *unlabeled += 1;
+                unlabeled_roles.push(format!("{:?}", node.role));
             }
         }
         for child in &node.children {
-            walk(child, total, focusable, unlabeled);
+            walk(child, total, focusable, unlabeled, unlabeled_roles);
         }
     }
 
     let (mut total, mut focusable, mut unlabeled) = (0usize, 0usize, 0usize);
-    walk(&aom, &mut total, &mut focusable, &mut unlabeled);
-    let passed = visited > 0 && focusable >= 8 && unlabeled == 0;
-    println!(
-        "{{\"passed\":{passed},\"visited\":{visited},\"aom_nodes\":{total},\"focusable_controls\":{focusable},\"unlabeled_focusable\":{unlabeled}}}"
+    let mut unlabeled_roles = Vec::new();
+    walk(
+        &aom,
+        &mut total,
+        &mut focusable,
+        &mut unlabeled,
+        &mut unlabeled_roles,
     );
+    let passed = visited > 0 && focusable >= 8 && unlabeled == 0;
+    let out = serde_json::json!({
+        "passed": passed,
+        "visited": visited,
+        "aom_nodes": total,
+        "focusable_controls": focusable,
+        "unlabeled_focusable": unlabeled,
+        "unlabeled_roles": unlabeled_roles,
+    });
+    println!("{out}");
     if passed {
         0
     } else {
         1
     }
+}
+
+#[cfg(target_os = "linux")]
+fn run_audit_browser_privacy(target_pid: u32) -> i32 {
+    use okur_linux::atspi_bus::{
+        process_launch_epoch_ms, verify_published_xa11y_linux, AtspiBusClient, APP_ROOT_PATH,
+    };
+
+    let Some(epoch) = process_launch_epoch_ms(target_pid) else {
+        println!("{{\"passed\":false,\"error\":\"browser_pid_not_running\"}}");
+        return 1;
+    };
+    let probe = verify_published_xa11y_linux(target_pid);
+    let Ok(bus) = AtspiBusClient::connect() else {
+        println!("{{\"passed\":false,\"error\":\"atspi_bus_unavailable\"}}");
+        return 1;
+    };
+    let apps = bus.find_apps_by_pid(target_pid).unwrap_or_default();
+    let Some(app) = apps.first() else {
+        println!("{{\"passed\":false,\"error\":\"browser_not_on_atspi\"}}");
+        return 1;
+    };
+    let Ok((aom, visited, protected_withheld)) =
+        bus.read_bounded_aom_tree(&app.bus_name, APP_ROOT_PATH, target_pid, epoch, 2_500)
+    else {
+        println!("{{\"passed\":false,\"error\":\"browser_tree_read_failed\"}}");
+        return 1;
+    };
+    let debug = format!("{aom:?}");
+    let secret_leaked = debug.contains("synthetic-not-a-real-password");
+    let passed = probe.target_app_found && visited >= 5 && !secret_leaked;
+    let out = serde_json::json!({
+        "passed": passed,
+        "xa11y_0172_probe": probe,
+        "visited": visited,
+        "protected_nodes_withheld": protected_withheld,
+        "secret_canary_leaked": secret_leaked
+    });
+    println!("{out}");
+    if passed {
+        0
+    } else {
+        1
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn run_hold_x11_hook(window_xid: u32, target_pid: u32) -> i32 {
+    use okur_core::input::KeyAction;
+    use okur_linux::atspi_bus::process_launch_epoch_ms;
+    use okur_linux::x11_safety::{X11InputAuthority, X11ScopedKeyHook};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let epoch = process_launch_epoch_ms(target_pid).unwrap_or(1);
+    let auth = Arc::new(X11InputAuthority::new());
+    let _ = auth.admit(target_pid, epoch, window_xid, 0xBEEF_9999);
+    let Ok(_hook) = X11ScopedKeyHook::start_scoped(
+        window_xid,
+        Arc::clone(&auth),
+        Box::new(|_| KeyAction::Consume),
+    ) else {
+        eprintln!("hold-x11-hook: start_scoped failed");
+        return 1;
+    };
+    println!("READY_X11_HOOK {window_xid}");
+    std::thread::sleep(Duration::from_secs(15));
+    0
 }
 
 #[cfg(target_os = "linux")]

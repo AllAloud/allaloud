@@ -603,6 +603,41 @@ impl AtspiBusClient {
         Ok(None)
     }
 
+    /// Locate the first AT-SPI2 object in `pid` matching any role number in
+    /// `target_roles` using strictly non-content `GetRole` metadata calls.
+    pub fn find_first_object_by_role_in_pid(
+        &self,
+        pid: u32,
+        target_roles: &[u32],
+        max_nodes: usize,
+    ) -> Result<Option<(String, String)>, String> {
+        let apps = self.find_apps_by_pid(pid)?;
+        if apps.is_empty() {
+            return Ok(None);
+        }
+        let limit = max_nodes.clamp(1, 5_000);
+        let mut visited = 0usize;
+        let mut queue = VecDeque::new();
+        for app in apps {
+            queue.push_back((app.bus_name, APP_ROOT_PATH.to_owned()));
+        }
+        while let Some((bus, path)) = queue.pop_front() {
+            if visited >= limit {
+                break;
+            }
+            visited += 1;
+            if let Some(role) = self.get_role(&bus, &path) {
+                if target_roles.contains(&role) {
+                    return Ok(Some((bus, path)));
+                }
+            }
+            for child in self.get_children(&bus, &path) {
+                queue.push_back(child);
+            }
+        }
+        Ok(None)
+    }
+
     /// Read a bounded AT-SPI2 subtree into an [`AtspiNode`] while enforcing
     /// pre-read privacy on EVERY node (password/unknown nodes never read Name,
     /// Description, Text, or Value), then convert to shared [`AomNode`].

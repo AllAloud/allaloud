@@ -424,10 +424,7 @@ impl IsolatedMonitorCapture {
         let mut non_silent_frames = 0u64;
         let mut first_non_silent_frame: Option<u64> = None;
         let mut energy_sum: f64 = 0.0;
-        for chunk in raw.chunks_exact(2) {
-            let (Some(&lo), Some(&hi)) = (chunk.first(), chunk.get(1)) else {
-                continue;
-            };
+        for &[lo, hi] in raw.as_chunks::<2>().0 {
             let sample = i16::from_le_bytes([lo, hi]);
             let abs = i32::from(sample).abs();
             if abs >= 64 {
@@ -977,6 +974,38 @@ mod tests {
         assert!(sink.cancel_calls >= 1);
         drop(sink);
         let _ = srv_handle.join();
+        Ok(())
+    }
+
+    #[test]
+    fn ssip_connection_rejects_malformed_reply_and_bounded_timeout() -> Result<(), String> {
+        // 1. Malformed reply must fail explicitly rather than hanging or panicking.
+        let (client_bad, mut server_bad) = UnixStream::pair().map_err(|e| e.to_string())?;
+        let bad_handle = thread::spawn(move || {
+            let mut reader = BufReader::new(match server_bad.try_clone() {
+                Ok(s) => s,
+                Err(_) => return,
+            });
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            let _ = server_bad.write_all(b"NOT_A_VALID_SSIP_CODE\r\n");
+            let _ = server_bad.flush();
+        });
+        let malformed_res = LinuxSpeechDispatcherSink::from_stream_for_test(
+            client_bad,
+            LinuxSpeechMode::SsipProtocolOnly,
+        );
+        assert!(malformed_res.is_err());
+        let _ = bad_handle.join();
+
+        // 2. Unresponsive server must hit the bounded SSIP_REPLY_TIMEOUT (2s) and return Err.
+        let (client_hang, server_hang) = UnixStream::pair().map_err(|e| e.to_string())?;
+        let mut conn = SsipConnection::from_stream(client_hang).map_err(|e| format!("{e:?}"))?;
+        let t0 = Instant::now();
+        let timeout_res = conn.command("SET SELF CLIENT_NAME allaloud:test:timeout");
+        assert_eq!(timeout_res, Err(SinkError::Unavailable));
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        drop(server_hang);
         Ok(())
     }
 }
