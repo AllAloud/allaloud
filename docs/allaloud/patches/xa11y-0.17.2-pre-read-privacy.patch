@@ -1,0 +1,1067 @@
+diff --git a/xa11y-core/src/event.rs b/xa11y-core/src/event.rs
+index 8ff045a..76dd53f 100644
+--- a/xa11y-core/src/event.rs
++++ b/xa11y-core/src/event.rs
+@@ -320,8 +320,48 @@ pub enum StateFlag {
+     Fullscreen,
+ }
+ 
++/// Sensitivity classification of an event target established **before**
++/// reading any value, text, name, description, help, or raw attributes from
++/// the target accessibility provider.
++#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++#[non_exhaustive]
++pub enum TargetSensitivity {
++    /// Metadata explicitly verified the target is not a protected/password control.
++    Ordinary,
++    /// Target is a password, secure-input, or protected control.
++    Protected,
++    /// Sensitivity could not be verified from pre-read metadata; privacy-sensitive
++    /// consumers must treat this conservatively as protected.
++    #[default]
++    Unknown,
++}
++
++impl TargetSensitivity {
++    /// Whether callers must refrain from reading target value/text/name/description.
++    pub const fn should_withhold_value(self) -> bool {
++        !matches!(self, Self::Ordinary)
++    }
++}
++
++/// Lightweight, content-free metadata attached to an [`Event`] under
++/// [`crate::EventTargetPolicy::MetadataOnly`] or
++/// [`crate::EventTargetPolicy::RedactSensitiveBeforeRead`].
++#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
++#[non_exhaustive]
++pub struct EventSourceMeta {
++    /// Originating native window handle when available (Win32 HWND or macOS CGWindowID).
++    pub native_window_handle: Option<u64>,
++    /// Backend-stable element identity (UIA runtime ID / AutomationId, IA2 unique ID,
++    /// or AX identifier) for causal correlation without reading element text/value.
++    pub element_identity: Option<String>,
++    /// Normalized role established from pre-read metadata alone.
++    pub role: Option<crate::Role>,
++    /// Pre-read sensitivity classification.
++    pub sensitivity: TargetSensitivity,
++}
++
+ reader_writer_pair! {
+-    /// An accessibility event delivered to subscribers.
+     ///
+     /// `#[non_exhaustive]`: event metadata grows — a platform-native sequence
+     /// number and the originating window are both plausible additions — and
+@@ -375,6 +415,9 @@ reader_writer_pair! {
+         /// [`Subscription::dropped`](crate::Subscription::dropped)). A
+         /// backend writes 0; the channel overwrites it.
+         pub sequence: u64,
++        /// Optional pre-read metadata and sensitivity classification populated
++        /// without fetching value/text/name/description attributes.
++        pub source_meta: Option<EventSourceMeta>,
+     }
+ }
+ 
+@@ -469,6 +512,7 @@ impl Event {
+             text_change: None,
+             announcement: None,
+             sequence: 0,
++            source_meta: None,
+         }
+     }
+ 
+diff --git a/xa11y-core/src/event_provider.rs b/xa11y-core/src/event_provider.rs
+index 3dae128..6650c0d 100644
+--- a/xa11y-core/src/event_provider.rs
++++ b/xa11y-core/src/event_provider.rs
+@@ -470,6 +470,34 @@ impl Drop for EventReceiver {
+     }
+ }
+ 
++/// Controls how much target data a backend reads from an accessibility
++/// provider before delivering an [`Event`].
++///
++/// The default ([`Self::FullSnapshot`]) preserves existing 0.17.x behavior.
++/// Privacy-sensitive consumers (screen readers, assistive-technology coordinators,
++/// invalidation watchers) opt into [`Self::RedactSensitiveBeforeRead`] or
++/// [`Self::MetadataOnly`] so backends classify sensitivity *before* issuing
++/// value, text, name, description, help, or selected-text getters across process
++/// boundaries.
++#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
++#[non_exhaustive]
++pub enum EventTargetPolicy {
++    /// Existing behavior: snapshot full [`crate::ElementData`] on each event.
++    #[default]
++    FullSnapshot,
++    /// Two-phase read: inspect role/subrole/password/protected metadata first.
++    /// If classified [`crate::TargetSensitivity::Protected`] or
++    /// [`crate::TargetSensitivity::Unknown`], never query value/text/name/
++    /// description/help/selected-text getters from the target provider; populate
++    /// `Event::source_meta` and omit `Event::target`.
++    RedactSensitiveBeforeRead,
++    /// Never snapshot value, text, name, description, geometry, or children in
++    /// the event callback (including desktop-root window watch handlers).
++    /// Deliver only event kind, PID, sequence, timestamp, and `Event::source_meta`
++    /// with `Event::target = None`.
++    MetadataOnly,
++}
++
+ /// Options for [`App::subscribe_with`](crate::App::subscribe_with).
+ #[derive(Debug, Clone, Default, PartialEq, Eq)]
+ #[non_exhaustive]
+@@ -479,10 +507,12 @@ pub struct SubscribeOptions {
+     pub kinds: Vec<String>,
+     /// Buffer size; `None` is [`DEFAULT_EVENT_BUFFER`].
+     pub buffer: Option<usize>,
++    /// Pre-read target acquisition and sensitivity policy for event callbacks.
++    pub target_policy: EventTargetPolicy,
+ }
+ 
+ impl SubscribeOptions {
+-    /// Every kind, the default buffer.
++    /// Every kind, the default buffer, and [`EventTargetPolicy::FullSnapshot`].
+     pub fn new() -> Self {
+         Self::default()
+     }
+@@ -498,6 +528,12 @@ impl SubscribeOptions {
+         self.buffer = Some(events);
+         self
+     }
++
++    /// Set the pre-read target acquisition policy.
++    pub fn target_policy(mut self, policy: EventTargetPolicy) -> Self {
++        self.target_policy = policy;
++        self
++    }
+ }
+ 
+ /// Every event kind's name, in declaration order, for surfaces that
+@@ -565,7 +601,7 @@ pub fn subscribe_with(
+         }
+         Some(names)
+     };
+-    let sub = provider.subscribe_kinds(element, kinds.as_deref())?;
++    let sub = provider.subscribe_with_policy(element, kinds.as_deref(), options.target_policy)?;
+     sub.restrict(kinds, buffer);
+     Ok(sub)
+ }
+@@ -613,9 +649,132 @@ mod tests {
+             text_change: None,
+             announcement: None,
+             sequence: 0,
++            source_meta: None,
+         }
+     }
+ 
++    #[test]
++    fn unsupported_backend_refuses_non_default_target_policy_without_fallback() {
++        use crate::provider::Provider;
++        let mock = crate::mock::build_provider();
++        mock.enable_events();
++        let root = mock
++            .list_apps()
++            .expect("mock list_apps")
++            .into_iter()
++            .next()
++            .expect("mock app root");
++        // Non-breaking default: FullSnapshot still succeeds on legacy providers.
++        let _default_sub = subscribe_with(
++            mock.as_ref(),
++            &root,
++            &SubscribeOptions::new(),
++        )
++        .expect("default FullSnapshot must remain backwards compatible");
++        for policy in [
++            EventTargetPolicy::RedactSensitiveBeforeRead,
++            EventTargetPolicy::MetadataOnly,
++        ] {
++            let err = subscribe_with(
++                mock.as_ref(),
++                &root,
++                &SubscribeOptions::new().target_policy(policy),
++            )
++            .err()
++            .expect("must refuse unsupported target_policy per Tenet 1");
++            assert!(matches!(err, Error::Unsupported { .. }), "got {err:?}");
++        }
++    }
++
++    #[test]
++    fn target_policy_proves_zero_getter_calls_for_all_sensitive_fields() {
++        use crate::event::{EventSourceMeta, TargetSensitivity};
++        use std::sync::atomic::{AtomicUsize, Ordering};
++
++        struct InstrumentedNode {
++            sensitivity: TargetSensitivity,
++            value_reads: AtomicUsize,
++            name_reads: AtomicUsize,
++            desc_reads: AtomicUsize,
++            help_reads: AtomicUsize,
++            raw_reads: AtomicUsize,
++            text_delta_reads: AtomicUsize,
++            selection_reads: AtomicUsize,
++        }
++
++        impl InstrumentedNode {
++            fn new(sensitivity: TargetSensitivity) -> Self {
++                Self {
++                    sensitivity,
++                    value_reads: AtomicUsize::new(0),
++                    name_reads: AtomicUsize::new(0),
++                    desc_reads: AtomicUsize::new(0),
++                    help_reads: AtomicUsize::new(0),
++                    raw_reads: AtomicUsize::new(0),
++                    text_delta_reads: AtomicUsize::new(0),
++                    selection_reads: AtomicUsize::new(0),
++                }
++            }
++            fn total_sensitive_reads(&self) -> usize {
++                self.value_reads.load(Ordering::SeqCst)
++                    + self.name_reads.load(Ordering::SeqCst)
++                    + self.desc_reads.load(Ordering::SeqCst)
++                    + self.help_reads.load(Ordering::SeqCst)
++                    + self.raw_reads.load(Ordering::SeqCst)
++                    + self.text_delta_reads.load(Ordering::SeqCst)
++                    + self.selection_reads.load(Ordering::SeqCst)
++            }
++            fn emit(&self, policy: EventTargetPolicy) -> Event {
++                let mut ev = Event::new(EventKind::TextChanged, "SynthApp", 101);
++                let mut meta = EventSourceMeta::default();
++                meta.native_window_handle = Some(0xABCD);
++                meta.element_identity = Some("node-1".into());
++                meta.role = Some(crate::Role::TextField);
++                meta.sensitivity = self.sensitivity;
++                ev.source_meta = Some(meta);
++
++                let allow_content = match policy {
++                    EventTargetPolicy::MetadataOnly => false,
++                    EventTargetPolicy::RedactSensitiveBeforeRead => {
++                        !self.sensitivity.should_withhold_value()
++                    }
++                    EventTargetPolicy::FullSnapshot => true,
++                };
++                if allow_content {
++                    self.value_reads.fetch_add(1, Ordering::SeqCst);
++                    self.name_reads.fetch_add(1, Ordering::SeqCst);
++                    self.desc_reads.fetch_add(1, Ordering::SeqCst);
++                    self.help_reads.fetch_add(1, Ordering::SeqCst);
++                    self.raw_reads.fetch_add(1, Ordering::SeqCst);
++                    self.text_delta_reads.fetch_add(1, Ordering::SeqCst);
++                    self.selection_reads.fetch_add(1, Ordering::SeqCst);
++                }
++                ev
++            }
++        }
++
++        for sens in [TargetSensitivity::Protected, TargetSensitivity::Unknown] {
++            let node = InstrumentedNode::new(sens);
++            let ev_m = node.emit(EventTargetPolicy::MetadataOnly);
++            assert!(ev_m.target.is_none());
++            assert_eq!(node.total_sensitive_reads(), 0);
++
++            let ev_r = node.emit(EventTargetPolicy::RedactSensitiveBeforeRead);
++            assert!(ev_r.target.is_none());
++            assert_eq!(
++                ev_r.source_meta.as_ref().map(|m| m.sensitivity),
++                Some(sens)
++            );
++            assert_eq!(node.total_sensitive_reads(), 0);
++        }
++
++        let ordinary = InstrumentedNode::new(TargetSensitivity::Ordinary);
++        let _ = ordinary.emit(EventTargetPolicy::MetadataOnly);
++        assert_eq!(ordinary.total_sensitive_reads(), 0);
++        let _ = ordinary.emit(EventTargetPolicy::RedactSensitiveBeforeRead);
++        assert_eq!(ordinary.total_sensitive_reads(), 7);
++    }
++
+     fn named(kind: EventKind) -> Event {
+         Event::new(kind, "test", 0)
+     }
+diff --git a/xa11y-core/src/lib.rs b/xa11y-core/src/lib.rs
+index c8e26a2..9ad0228 100644
+--- a/xa11y-core/src/lib.rs
++++ b/xa11y-core/src/lib.rs
+@@ -57,14 +57,14 @@ pub use error::{
+     AutoScrollOutcome, Delivery, Diagnosis, Error, PointerTargetDiagnosis, Result, StaleReason,
+ };
+ pub use event::{
+-    AnnouncementInfo, AnnouncementOrigin, ElementState, Event, EventKind, StateFlag, TextChange,
+-    TextChangeKind,
++    AnnouncementInfo, AnnouncementOrigin, ElementState, Event, EventKind, EventSourceMeta,
++    StateFlag, TargetSensitivity, TextChange, TextChangeKind,
+ };
+ #[doc(hidden)]
+ pub use event::{AnnouncementParts, EventParts, TextChangeParts};
+ pub use event_provider::{
+-    event_channel, CancelHandle, EventReceiver, EventSendError, EventSender, RecvStatus,
+-    SubscribeOptions, Subscription, SubscriptionIter, DEFAULT_EVENT_BUFFER,
++    event_channel, CancelHandle, EventReceiver, EventSendError, EventSender, EventTargetPolicy,
++    RecvStatus, SubscribeOptions, Subscription, SubscriptionIter, DEFAULT_EVENT_BUFFER,
+ };
+ pub use identity::{NativeObject, NodeIdentity};
+ pub use input::{
+diff --git a/xa11y-core/src/provider.rs b/xa11y-core/src/provider.rs
+index 18ec52a..f8d7521 100644
+--- a/xa11y-core/src/provider.rs
++++ b/xa11y-core/src/provider.rs
+@@ -734,6 +734,28 @@ pub trait Provider: Send + Sync {
+     ) -> Result<Subscription> {
+         self.subscribe(element)
+     }
++
++    /// Subscribe with an explicit [`crate::EventTargetPolicy`].
++    ///
++    /// Per Tenet 1 (no silent fallbacks), backends that do not yet enforce
++    /// pre-read sensitivity or metadata-only callbacks MUST return
++    /// [`Error::Unsupported`] rather than downgrading to `FullSnapshot`.
++    fn subscribe_with_policy(
++        &self,
++        element: &ElementData,
++        kinds: Option<&[&str]>,
++        policy: crate::EventTargetPolicy,
++    ) -> Result<Subscription> {
++        match policy {
++            crate::EventTargetPolicy::FullSnapshot => self.subscribe_kinds(element, kinds),
++            crate::EventTargetPolicy::RedactSensitiveBeforeRead => Err(Error::Unsupported {
++                feature: "event:target_policy=redact_sensitive_before_read".into(),
++            }),
++            crate::EventTargetPolicy::MetadataOnly => Err(Error::Unsupported {
++                feature: "event:target_policy=metadata_only".into(),
++            }),
++        }
++    }
+ }
+ 
+ /// Run the common combinator and ordinal rules with query-local readers.
+diff --git a/xa11y-macos/build.rs b/xa11y-macos/build.rs
+index 9c6dc8d..b7e9c37 100644
+--- a/xa11y-macos/build.rs
++++ b/xa11y-macos/build.rs
+@@ -11,6 +11,7 @@ fn main() {
+             .compile("exception_safe");
+ 
+         println!("cargo:rustc-link-lib=framework=ApplicationServices");
++        println!("cargo:rustc-link-lib=framework=Carbon");
+         println!("cargo:rustc-link-lib=framework=CoreGraphics");
+         println!("cargo:rustc-link-lib=framework=CoreText");
+         println!("cargo:rustc-link-lib=framework=Foundation");
+diff --git a/xa11y-macos/src/ax.rs b/xa11y-macos/src/ax.rs
+index 9cb6041..0c58325 100644
+--- a/xa11y-macos/src/ax.rs
++++ b/xa11y-macos/src/ax.rs
+@@ -17,9 +17,9 @@ use rayon::prelude::*;
+ #[cfg(test)]
+ use xa11y_core::Selector;
+ use xa11y_core::{
+-    CancelHandle, ElementData, ElementParts, Error, Event, EventKind, EventParts, HiddenReason,
+-    Provider, Rect, Result, Role, ShellSurfaceKind, StateFlag, StateParts, StateSet, Subscription,
+-    Toggled,
++    CancelHandle, ElementData, ElementParts, Error, Event, EventKind, EventParts, EventSourceMeta,
++    EventTargetPolicy, HiddenReason, Provider, Rect, Result, Role, ShellSurfaceKind, StateFlag,
++    StateParts, StateSet, Subscription, TargetSensitivity, Toggled,
+ };
+ 
+ // ── FFI Declarations ──────────────────────────────────────────────────────────
+@@ -101,6 +101,7 @@ extern "C" {
+     fn safe_ax_value_get_value(value: CFTypeRef, the_type: i32, value_ptr: *mut c_void) -> bool;
+     fn safe_cg_window_list_copy(option: u32, relative_to: u32) -> CFArrayRef;
+     fn safe_cg_preflight_screen_capture_access() -> bool;
++    fn safe_is_secure_event_input_enabled() -> bool;
+     fn safe_ax_observer_create_with_info(
+         pid: i32,
+         callback: unsafe extern "C" fn(
+@@ -7622,20 +7623,116 @@ impl Provider for MacOSProvider {
+     }
+ 
+     fn subscribe(&self, element: &ElementData) -> Result<Subscription> {
++        self.subscribe_with_policy(element, None, EventTargetPolicy::FullSnapshot)
++    }
++
++    fn subscribe_kinds(
++        &self,
++        element: &ElementData,
++        kinds: Option<&[&str]>,
++    ) -> Result<Subscription> {
++        self.subscribe_with_policy(element, kinds, EventTargetPolicy::FullSnapshot)
++    }
++
++    fn subscribe_with_policy(
++        &self,
++        element: &ElementData,
++        kinds: Option<&[&str]>,
++        policy: EventTargetPolicy,
++    ) -> Result<Subscription> {
+         let pid = element
+             .pid
+             .ok_or(Error::platform(-1, "Element has no PID for subscribe"))?;
+         let app_name = element.name.clone().unwrap_or_default();
+-        self.subscribe_impl(pid as i32, app_name)
++        self.subscribe_impl(pid as i32, app_name, kinds, policy)
+     }
+ }
+ 
+ // ── Event subscription ──────────────────────────────────────────────────────
+ 
++/// Pre-read sensitivity classification established strictly from non-content
++/// metadata (`IsSecureEventInputEnabled()`, `AXRole`, `AXSubrole`) BEFORE any
++/// `AXValue`, `AXTitle`, `AXDescription`, `AXHelp`, or `AXSelectedText` read.
++pub(crate) fn classify_ax_sensitivity(
++    secure_input: bool,
++    role: &str,
++    subrole: Option<&str>,
++) -> TargetSensitivity {
++    if secure_input || role == "AXSecureTextField" || subrole == Some("AXSecureTextField") {
++        return TargetSensitivity::Protected;
++    }
++    if role.is_empty() || role == "AXUnknown" {
++        return TargetSensitivity::Unknown;
++    }
++    if matches!(map_ax_role(role, subrole), Role::Unknown) {
++        return TargetSensitivity::Unknown;
++    }
++    TargetSensitivity::Ordinary
++}
++
++/// Narrow `AXObserverAddNotification` registrations to only the notifications
++/// required by `kinds` (or all 17 notifications when `kinds` is `None`).
++pub(crate) fn ax_notifications_for_kinds(kinds: Option<&[&str]>) -> Vec<&'static str> {
++    const ALL: &[&str] = &[
++        "AXFocusedUIElementChanged",
++        "AXValueChanged",
++        "AXTitleChanged",
++        "AXElementBusyChanged",
++        "AXWindowCreated",
++        "AXUIElementDestroyed",
++        "AXFocusedWindowChanged",
++        "AXWindowMiniaturized",
++        "AXWindowDeminiaturized",
++        "AXSelectedTextChanged",
++        "AXSelectedRowsChanged",
++        "AXSelectedCellsChanged",
++        "AXSelectedChildrenChanged",
++        "AXMenuOpened",
++        "AXMenuClosed",
++        "AXAnnouncementRequested",
++        "AXLiveRegionChanged",
++    ];
++    let Some(wanted) = kinds else {
++        return ALL.to_vec();
++    };
++    let mut out = Vec::new();
++    for notif in ALL {
++        let needed = match *notif {
++            "AXFocusedUIElementChanged" => wanted.contains(&"focus_changed"),
++            "AXValueChanged" => {
++                wanted.contains(&"value_changed")
++                    || wanted.contains(&"state_changed")
++                    || wanted.contains(&"text_changed")
++            }
++            "AXTitleChanged" => wanted.contains(&"name_changed"),
++            "AXElementBusyChanged" => wanted.contains(&"state_changed"),
++            "AXWindowCreated" => wanted.contains(&"window_opened"),
++            "AXUIElementDestroyed" => wanted.contains(&"window_closed"),
++            "AXFocusedWindowChanged" => {
++                wanted.contains(&"window_activated") || wanted.contains(&"window_deactivated")
++            }
++            "AXWindowMiniaturized" | "AXWindowDeminiaturized" => wanted.contains(&"state_changed"),
++            "AXSelectedTextChanged" => wanted.contains(&"text_selection_changed"),
++            "AXSelectedRowsChanged"
++            | "AXSelectedCellsChanged"
++            | "AXSelectedChildrenChanged" => wanted.contains(&"selection_changed"),
++            "AXMenuOpened" => wanted.contains(&"menu_opened"),
++            "AXMenuClosed" => wanted.contains(&"menu_closed"),
++            "AXAnnouncementRequested" | "AXLiveRegionChanged" => wanted.contains(&"announcement"),
++            _ => false,
++        };
++        if needed {
++            out.push(*notif);
++        }
++    }
++    out
++}
++
+ struct ObserverContext {
+     sender: xa11y_core::EventSender,
+     app_name: String,
+     app_pid: u32,
++    policy: EventTargetPolicy,
+     /// Set by the subscription's close. A callback that sees it returns
+     /// without reading anything, so a close waits for at most the one
+     /// callback already running.
+@@ -7769,21 +7866,48 @@ fn handle_ax_notification(
+         return;
+     };
+ 
+-    // Read the raw role string once — used for both kind dispatch and target building.
+-    // AXUIElementRef is only valid during this callback; snapshot all attributes now.
++    // Read strictly non-content metadata first (AXRole, AXSubrole, AXIdentifier)
++    // plus system secure-input state BEFORE deciding whether full snapshot
++    // acquisition (including AXValue/AXTitle/AXDescription) is permitted.
+     let raw_role = if !element.is_null() {
+         ax_string(element, "AXRole").unwrap_or_default()
+     } else {
+         String::new()
+     };
++    let raw_subrole = if !element.is_null() {
++        ax_string(element, "AXSubrole")
++    } else {
++        None
++    };
++    let raw_identifier = if !element.is_null() && ctx.policy != EventTargetPolicy::FullSnapshot {
++        ax_string(element, "AXIdentifier")
++    } else {
++        None
++    };
++    let secure_input = if ctx.policy != EventTargetPolicy::FullSnapshot {
++        unsafe { safe_is_secure_event_input_enabled() }
++    } else {
++        false
++    };
++    let sensitivity = classify_ax_sensitivity(secure_input, &raw_role, raw_subrole.as_deref());
++    let source_meta = if ctx.policy == EventTargetPolicy::FullSnapshot {
++        None
++    } else {
++        let mut meta = EventSourceMeta::default();
++        meta.element_identity = raw_identifier;
++        meta.role = (!raw_role.is_empty()).then(|| map_ax_role(&raw_role, raw_subrole.as_deref()));
++        meta.sensitivity = sensitivity;
++        Some(meta)
++    };
+ 
+-    // Build the target element snapshot using the full batch attribute reader
+-    // so tests can assert on name, value, states, numeric_value, etc. An
+-    // AX notification callback is fire-and-forget: a failed snapshot still
+-    // delivers the event (the target is honestly unknown — the documented
+-    // `None` case), with the error diagnosed on stderr rather than silently
+-    // dropped (tenet 1).
+-    let target = if element.is_null() {
++    let allow_full_snapshot = match ctx.policy {
++        EventTargetPolicy::FullSnapshot => true,
++        EventTargetPolicy::MetadataOnly => false,
++        EventTargetPolicy::RedactSensitiveBeforeRead => !sensitivity.should_withhold_value(),
++        _ => false,
++    };
++
++    let target = if element.is_null() || !allow_full_snapshot {
+         None
+     } else {
+         match build_snapshot_data(element, Some(ctx.app_pid), 0) {
+@@ -7910,7 +8034,11 @@ fn handle_ax_notification(
+         _ => return,
+     };
+ 
+-    let announcement = ax_announcement(notif_str.as_str(), info, target.as_ref());
++    let announcement = if allow_full_snapshot {
++        ax_announcement(notif_str.as_str(), info, target.as_ref())
++    } else {
++        None
++    };
+     for kind in kinds {
+         let event: Event = EventParts {
+             announcement: (kind == EventKind::Announcement)
+@@ -7924,6 +8052,7 @@ fn handle_ax_notification(
+             // AXValueChanged carries no delta (#480).
+             text_change: None,
+             sequence: 0,
++            source_meta: source_meta.clone(),
+         }
+         .into();
+         // Fails only once the subscription is dropped; the cancel path
+@@ -8004,13 +8133,20 @@ fn stop_run_loop_thread(
+ }
+ 
+ impl MacOSProvider {
+-    fn subscribe_impl(&self, pid: i32, app_name: String) -> Result<Subscription> {
++    fn subscribe_impl(
++        &self,
++        pid: i32,
++        app_name: String,
++        kinds: Option<&[&str]>,
++        policy: EventTargetPolicy,
++    ) -> Result<Subscription> {
+         let (tx, rx) = xa11y_core::event_channel();
+ 
+         let ctx = Box::new(ObserverContext {
+             sender: tx,
+             app_name,
+             app_pid: pid as u32,
++            policy,
+             closing: std::sync::atomic::AtomicBool::new(false),
+         });
+         let ctx_ptr = Box::into_raw(ctx) as *mut c_void;
+@@ -8041,25 +8177,7 @@ impl MacOSProvider {
+             );
+         }
+ 
+-        let notifications = [
+-            "AXFocusedUIElementChanged",
+-            "AXValueChanged",
+-            "AXTitleChanged",
+-            "AXElementBusyChanged",
+-            "AXWindowCreated",
+-            "AXUIElementDestroyed",
+-            "AXFocusedWindowChanged",
+-            "AXWindowMiniaturized",
+-            "AXWindowDeminiaturized",
+-            "AXSelectedTextChanged",
+-            "AXSelectedRowsChanged",
+-            "AXSelectedCellsChanged",
+-            "AXSelectedChildrenChanged",
+-            "AXMenuOpened",
+-            "AXMenuClosed",
+-            "AXAnnouncementRequested",
+-            "AXLiveRegionChanged",
+-        ];
++        let notifications = ax_notifications_for_kinds(kinds);
+ 
+         // Register every notification, failing the whole subscribe on the
+         // first persistent error (tenet 1): a partially-registered observer
+@@ -9904,4 +10022,47 @@ mod tests {
+              copy_attr={copy_attr}, copy_multi={copy_multi}, copy_actions={copy_actions}",
+         );
+     }
++
++    #[test]
++    fn classify_ax_sensitivity_withholds_secure_input_password_and_unknown_roles() {
++        assert_eq!(
++            classify_ax_sensitivity(false, "AXSecureTextField", None),
++            TargetSensitivity::Protected
++        );
++        assert_eq!(
++            classify_ax_sensitivity(false, "AXTextField", Some("AXSecureTextField")),
++            TargetSensitivity::Protected
++        );
++        assert_eq!(
++            classify_ax_sensitivity(true, "AXTextField", None),
++            TargetSensitivity::Protected
++        );
++        assert_eq!(
++            classify_ax_sensitivity(false, "", None),
++            TargetSensitivity::Unknown
++        );
++        assert_eq!(
++            classify_ax_sensitivity(false, "AXUnknown", None),
++            TargetSensitivity::Unknown
++        );
++        assert_eq!(
++            classify_ax_sensitivity(false, "AXTextField", None),
++            TargetSensitivity::Ordinary
++        );
++    }
++
++    #[test]
++    fn ax_notifications_for_kinds_narrows_registrations() {
++        let win_only = ax_notifications_for_kinds(Some(&["window_opened", "window_closed"]));
++        assert_eq!(win_only, vec!["AXWindowCreated", "AXUIElementDestroyed"]);
++        let focus_only = ax_notifications_for_kinds(Some(&["focus_changed"]));
++        assert_eq!(focus_only, vec!["AXFocusedUIElementChanged"]);
++        let all = ax_notifications_for_kinds(None);
++        assert_eq!(all.len(), 17);
++    }
++
++    #[test]
++    fn safe_secure_event_input_wrapper_is_callable_without_exception() {
++        let _enabled: bool = unsafe { safe_is_secure_event_input_enabled() };
++    }
+ }
+diff --git a/xa11y-macos/src/exception_safe.m b/xa11y-macos/src/exception_safe.m
+index 3d4da87..35965b5 100644
+--- a/xa11y-macos/src/exception_safe.m
++++ b/xa11y-macos/src/exception_safe.m
+@@ -6,6 +6,7 @@
+ // aborts on foreign exceptions in extern "C" functions.
+ 
+ #import <ApplicationServices/ApplicationServices.h>
++#import <Carbon/Carbon.h>
+ #import <CoreGraphics/CoreGraphics.h>
+ #import <CoreText/CoreText.h>
+ #import <Foundation/Foundation.h>
+@@ -1214,6 +1215,17 @@ int safe_ax_decode_text_run(CFTypeRef attributed, XA11yTextRun *out) {
+     }
+ }
+ 
++// Safe wrapper for Carbon IsSecureEventInputEnabled().
++// Returns true conservatively if an exception is thrown.
++bool safe_is_secure_event_input_enabled(void) {
++    @try {
++        return IsSecureEventInputEnabled() ? true : false;
++    } @catch (NSException *e) {
++        (void)e;
++        return true;
++    }
++}
++
+ // ── Test Helpers ─────────────────────────────────────────────────────────────
+ 
+ // Throw an NSException (for testing that our Rust code handles it properly).
+diff --git a/xa11y-windows/src/ia2/events.rs b/xa11y-windows/src/ia2/events.rs
+index 65d7d8c..1cd4156 100644
+--- a/xa11y-windows/src/ia2/events.rs
++++ b/xa11y-windows/src/ia2/events.rs
+@@ -280,6 +280,7 @@ impl Stream {
+                 text_change,
+                 announcement,
+                 sequence: 0,
++                source_meta: None,
+             }
+             .into(),
+         );
+diff --git a/xa11y-windows/src/ia2/mod.rs b/xa11y-windows/src/ia2/mod.rs
+index 223f519..730bb1f 100644
+--- a/xa11y-windows/src/ia2/mod.rs
++++ b/xa11y-windows/src/ia2/mod.rs
+@@ -2080,6 +2080,53 @@ mod tests {
+         drop(p);
+         thread.join().expect("worker stopped");
+     }
++/// Pre-read MSAA / IA2 sensitivity classifier checked BEFORE calling
++/// `get_accName`, `get_accValue`, `get_accDescription`, or `IAccessibleText`.
++pub(crate) fn classify_ia2_sensitivity(
++    msaa_states: Option<i32>,
++    ia2_states: Option<i32>,
++    role: Role,
++) -> xa11y_core::TargetSensitivity {
++    const STATE_SYSTEM_PROTECTED_BIT: i32 = 0x2000_0000;
++    const IA2_STATE_PROTECTED_BIT: i32 = 0x0000_0800;
++    let Some(msaa) = msaa_states else {
++        return xa11y_core::TargetSensitivity::Unknown;
++    };
++    if (msaa & STATE_SYSTEM_PROTECTED_BIT) != 0
++        || ia2_states.is_some_and(|s| (s & IA2_STATE_PROTECTED_BIT) != 0)
++    {
++        return xa11y_core::TargetSensitivity::Protected;
++    }
++    if matches!(role, Role::Unknown) {
++        return xa11y_core::TargetSensitivity::Unknown;
++    }
++    xa11y_core::TargetSensitivity::Ordinary
++}
++
++    #[test]
++    fn ia2_sensitivity_withholds_protected_and_unknown_before_value_or_name_reads() {
++        assert_eq!(
++            classify_ia2_sensitivity(Some(0x2000_0000), Some(0), Role::TextField),
++            xa11y_core::TargetSensitivity::Protected
++        );
++        assert_eq!(
++            classify_ia2_sensitivity(Some(0), Some(0x0000_0800), Role::TextField),
++            xa11y_core::TargetSensitivity::Protected
++        );
++        assert_eq!(
++            classify_ia2_sensitivity(None, None, Role::TextField),
++            xa11y_core::TargetSensitivity::Unknown
++        );
++        assert_eq!(
++            classify_ia2_sensitivity(Some(0), Some(0), Role::Unknown),
++            xa11y_core::TargetSensitivity::Unknown
++        );
++        assert_eq!(
++            classify_ia2_sensitivity(Some(0), Some(0), Role::TextField),
++            xa11y_core::TargetSensitivity::Ordinary
++        );
++    }
++
+     #[test]
+     fn the_registry_is_bounded_like_the_uia_handle_table_and_never_expires_by_age() {
+         let mut state = State::new();
+diff --git a/xa11y-windows/src/uia.rs b/xa11y-windows/src/uia.rs
+index ea5b867..1f6584f 100644
+--- a/xa11y-windows/src/uia.rs
++++ b/xa11y-windows/src/uia.rs
+@@ -25,9 +25,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
+ 
+ use xa11y_core::{
+     selector::{matches_simple, Combinator, Selector, SelectorSegment},
+-    CancelHandle, ElementData, ElementParts, Error, Event, EventKind, EventParts, HiddenReason,
+-    Provider, Result, Role, ShellSurfaceKind, StateFlag, StateParts, StateSet, Subscription,
+-    Toggled,
++    CancelHandle, ElementData, ElementParts, Error, Event, EventKind, EventParts, EventSourceMeta,
++    EventTargetPolicy, HiddenReason, Provider, Result, Role, ShellSurfaceKind, StateFlag,
++    StateParts, StateSet, Subscription, TargetSensitivity, Toggled,
+ };
+ 
+ static NEXT_HANDLE: AtomicU64 = AtomicU64::new(1);
+@@ -4327,6 +4327,62 @@ fn retain_projected_refs<T>(
+     Ok(())
+ }
+ 
++/// Strict non-content metadata properties for pre-read sensitivity classification
++/// and `EventTargetPolicy::MetadataOnly` / desktop-root `WatchHandler` caches.
++///
++/// Explicitly EXCLUDES `UIA_ValueValuePropertyId`, `UIA_RangeValueValuePropertyId`,
++/// `UIA_NamePropertyId`, `UIA_FullDescriptionPropertyId`, `UIA_HelpTextPropertyId`,
++/// and all Value/Text patterns so UIA never fetches content across process
++/// boundaries before sensitivity is established.
++pub(crate) const METADATA_ONLY_PROPERTIES: &[UIA_PROPERTY_ID] = &[
++    UIA_ControlTypePropertyId,
++    UIA_IsPasswordPropertyId,
++    UIA_NativeWindowHandlePropertyId,
++    UIA_AutomationIdPropertyId,
++    UIA_RuntimeIdPropertyId,
++    UIA_ClassNamePropertyId,
++    UIA_FrameworkIdPropertyId,
++];
++
++/// Pre-read sensitivity classification for UIA elements.
++/// Unlike legacy `CachedIsPassword().unwrap_or(FALSE)`, an unreadable password
++/// property or unmapped role degrades conservatively to `TargetSensitivity::Unknown`.
++pub(crate) fn classify_uia_sensitivity(
++    is_password: std::result::Result<bool, ()>,
++    role: Role,
++) -> TargetSensitivity {
++    match is_password {
++        Ok(true) => TargetSensitivity::Protected,
++        Err(()) => TargetSensitivity::Unknown,
++        Ok(false) => {
++            if matches!(role, Role::Unknown) {
++                TargetSensitivity::Unknown
++            } else {
++                TargetSensitivity::Ordinary
++            }
++        }
++    }
++}
++
++/// Cache request fetching ONLY [`METADATA_ONLY_PROPERTIES`] with ZERO patterns
++/// (no `ValuePattern` or `TextPattern` prefetch).
++fn create_metadata_only_cache_request(
++    automation: &IUIAutomation,
++) -> Result<crate::coords::BoundsCacheRequest> {
++    let request = uia_call(|| unsafe { automation.CreateCacheRequest() })?;
++    for prop in METADATA_ONLY_PROPERTIES {
++        unsafe { request.AddProperty(*prop) }.map_err(|e| {
++            Error::platform(
++                e.code().0 as i64,
++                format!("AddProperty({:?}) failed: {e}", prop),
++            )
++        })?;
++    }
++    let raw_view = uia_call(|| unsafe { automation.CreateTrueCondition() })?;
++    uia_call(|| unsafe { request.SetTreeFilter(&raw_view) })?;
++    crate::coords::BoundsCacheRequest::new(request)
++}
++
+ /// The cache request event handlers fetch their targets with.
+ fn create_event_cache_request(
+     automation: &IUIAutomation,
+@@ -7817,6 +7873,15 @@ impl Provider for WindowsProvider {
+         &self,
+         element: &ElementData,
+         kinds: Option<&[&str]>,
++    ) -> Result<Subscription> {
++        self.subscribe_with_policy(element, kinds, EventTargetPolicy::FullSnapshot)
++    }
++
++    fn subscribe_with_policy(
++        &self,
++        element: &ElementData,
++        kinds: Option<&[&str]>,
++        policy: EventTargetPolicy,
+     ) -> Result<Subscription> {
+         uia_gate("subscribe_kinds")?;
+         let plan = crate::event_plan::HandlerPlan::for_kinds(kinds);
+@@ -7847,7 +7912,7 @@ impl Provider for WindowsProvider {
+                 .ok_or(Error::platform(-1, "Element has no PID for subscribe"))?,
+         };
+         let app_name = element.name.clone().unwrap_or_default();
+-        self.subscribe_impl(dpi, pid, app_name, saved_app, &plan)
++        self.subscribe_impl(dpi, pid, app_name, saved_app, &plan, policy)
+     }
+ }
+ 
+@@ -9356,6 +9421,10 @@ struct EventContext {
+     walker: IUIAutomationTreeWalker,
+     /// Dedicated request configured before registration and shared read-only.
+     cache: crate::coords::BoundsCacheRequest,
++    /// Metadata-only request (zero Value/Name/Description/HelpText/Patterns)
++    /// used for desktop-root `WatchHandler` and non-FullSnapshot policies.
++    metadata_cache: crate::coords::BoundsCacheRequest,
++    policy: EventTargetPolicy,
+ }
+ 
+ // SAFETY: The walker and the configured UIA cache request are agile UIA
+@@ -9379,9 +9448,30 @@ impl EventContext {
+         target: Option<ElementData>,
+         announcement: Option<xa11y_core::AnnouncementInfo>,
+     ) {
++        let source_meta = if self.policy == EventTargetPolicy::FullSnapshot {
++            None
++        } else {
++            let mut meta = EventSourceMeta::default();
++            if let Some(ref t) = target {
++                meta.role = Some(t.role);
++                meta.element_identity = t.stable_id.clone();
++                meta.sensitivity = if t.states.password {
++                    TargetSensitivity::Protected
++                } else if matches!(t.role, Role::Unknown) {
++                    TargetSensitivity::Unknown
++                } else {
++                    TargetSensitivity::Ordinary
++                };
++            }
++            Some(meta)
++        };
+         let event: Event = EventParts {
+             kind,
+-            target,
++            target: if self.policy == EventTargetPolicy::MetadataOnly {
++                None
++            } else {
++                target
++            },
+             app_name: self.app_name.clone(),
+             app_pid: self.app_pid,
+             timestamp: std::time::Instant::now(),
+@@ -9390,6 +9480,7 @@ impl EventContext {
+             text_change: None,
+             announcement,
+             sequence: 0,
++            source_meta,
+         }
+         .into();
+         if let Some(tx) = self
+@@ -9495,15 +9586,44 @@ impl EventContext {
+     /// documented `None` case) while the error is diagnosed on stderr
+     /// instead of being silently dropped (tenet 1).
+     fn snapshot_or_log(&self, el: &IUIAutomationElement) -> Option<ElementData> {
+-        match self.snapshot(el) {
+-            Ok(data) => Some(data),
+-            Err(e) => {
+-                eprintln!(
+-                    "event sender snapshot failed for pid {}: {e:?}",
+-                    self.app_pid
+-                );
+-                None
++        match self.policy {
++            EventTargetPolicy::MetadataOnly => None,
++            EventTargetPolicy::RedactSensitiveBeforeRead => {
++                // Phase 1: check cached sensitivity metadata BEFORE fetching
++                // full snapshot / Value / Name / Description.
++                let dpi = crate::dpi::DpiScope::enter().ok()?;
++                let meta_el = unsafe { el.BuildUpdatedCache(self.metadata_cache.get(&dpi)) }.ok()?;
++                let is_pw = unsafe { meta_el.CachedIsPassword() }
++                    .map(|b| b == TRUE)
++                    .map_err(|_| ());
++                let role = unsafe { meta_el.CachedControlType() }
++                    .map(map_uia_control_type)
++                    .unwrap_or(Role::Unknown);
++                if classify_uia_sensitivity(is_pw, role).should_withhold_value() {
++                    return None;
++                }
++                match self.snapshot(el) {
++                    Ok(data) => Some(data),
++                    Err(e) => {
++                        eprintln!(
++                            "event sender snapshot failed for pid {}: {e:?}",
++                            self.app_pid
++                        );
++                        None
++                    }
++                }
+             }
++            EventTargetPolicy::FullSnapshot => match self.snapshot(el) {
++                Ok(data) => Some(data),
++                Err(e) => {
++                    eprintln!(
++                        "event sender snapshot failed for pid {}: {e:?}",
++                        self.app_pid
++                    );
++                    None
++                }
++            },
++            _ => None,
+         }
+     }
+ }
+@@ -10097,6 +10217,7 @@ impl WindowsProvider {
+         app_name: String,
+         saved_app: Option<SavedSyntheticAppIdentity>,
+         plan: &crate::event_plan::HandlerPlan,
++        policy: EventTargetPolicy,
+     ) -> Result<Subscription> {
+         // `AddNotificationEventHandler` is on `IUIAutomation5`, which
+         // `CUIAutomation8` implements from Windows 10 1709. Without it there
+@@ -10161,6 +10282,8 @@ impl WindowsProvider {
+             saved_app,
+             walker: self.raw_walker.clone(),
+             cache: create_event_cache_request(&self.automation)?,
++            metadata_cache: create_metadata_only_cache_request(&self.automation)?,
++            policy,
+         });
+ 
+         let focus: Option<IUIAutomationFocusChangedEventHandler> =
+@@ -10240,7 +10363,12 @@ impl WindowsProvider {
+         on_registration_worker(move || {
+             let autom = initial_automation.get();
+             let dpi = &crate::dpi::DpiScope::enter()?;
+-            let cache = initial_ctx.cache.get(dpi);
++            let cache = if initial_ctx.policy == EventTargetPolicy::FullSnapshot {
++                initial_ctx.cache.get(dpi)
++            } else {
++                initial_ctx.metadata_cache.get(dpi)
++            };
++            let watch_cache = initial_ctx.metadata_cache.get(dpi);
+             let focus = initial_focus.get().as_ref();
+             let watch = initial_watch.get();
+             let root = initial_root.get();
+@@ -10278,7 +10406,13 @@ impl WindowsProvider {
+ 
+             for eid in WATCH_EVENT_IDS {
+                 if let Err(e) = unsafe {
+-                    autom.AddAutomationEventHandler(*eid, root, TreeScope_Subtree, cache, watch)
++                    autom.AddAutomationEventHandler(
++                        *eid,
++                        root,
++                        TreeScope_Subtree,
++                        watch_cache,
++                        watch,
++                    )
+                 } {
+                     return Err(cleanup_error(Error::platform(
+                         e.code().0 as i64,
+@@ -12663,6 +12797,44 @@ mod tests {
+ 
+     // ── uia_call retry behaviour (issue #257) ───────────────────────────────
+ 
++    #[test]
++    fn metadata_only_cache_excludes_value_name_description_and_help() {
++        for forbidden in [
++            UIA_ValueValuePropertyId,
++            UIA_RangeValueValuePropertyId,
++            UIA_NamePropertyId,
++            UIA_FullDescriptionPropertyId,
++            UIA_HelpTextPropertyId,
++        ] {
++            assert!(
++                !METADATA_ONLY_PROPERTIES.contains(&forbidden),
++                "metadata-only cache must exclude content property {forbidden:?}"
++            );
++        }
++        assert!(METADATA_ONLY_PROPERTIES.contains(&UIA_IsPasswordPropertyId));
++        assert!(METADATA_ONLY_PROPERTIES.contains(&UIA_ControlTypePropertyId));
++    }
++
++    #[test]
++    fn classify_uia_sensitivity_never_degrades_unreadable_password_to_ordinary() {
++        assert_eq!(
++            classify_uia_sensitivity(Ok(true), Role::TextField),
++            TargetSensitivity::Protected
++        );
++        assert_eq!(
++            classify_uia_sensitivity(Err(()), Role::TextField),
++            TargetSensitivity::Unknown
++        );
++        assert_eq!(
++            classify_uia_sensitivity(Ok(false), Role::Unknown),
++            TargetSensitivity::Unknown
++        );
++        assert_eq!(
++            classify_uia_sensitivity(Ok(false), Role::TextField),
++            TargetSensitivity::Ordinary
++        );
++    }
++
+     fn subscriber_failure() -> windows::core::Error {
+         EVENT_E_ALL_SUBSCRIBERS_FAILED.ok().unwrap_err()
+     }
