@@ -16,10 +16,10 @@ pub struct WavFormat {
     pub block_align: u16,
 }
 
-/// Receipt from real native silent-to-memory synthesis (OneCore
-/// `SynthesizeTextToStreamAsync` or SAPI 5 `SpMemoryStream`), producing zero
-/// speaker playback while verifying voice selection, rate/volume readback, and
-/// non-zero PCM generation.
+/// Receipt from real native silent-to-memory or isolated-audio-capture
+/// synthesis (OneCore `SynthesizeTextToStreamAsync` or SAPI 5 `SpMemoryStream`),
+/// producing zero speaker playback while verifying voice selection, rate/volume
+/// readback, separated 5-stage timings, and non-silent speech waveform energy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SilentSynthReceipt {
     pub voice_id: String,
@@ -31,7 +31,43 @@ pub struct SilentSynthReceipt {
     pub wav_bytes: usize,
     pub pcm_bytes: usize,
     pub submit_us: u64,
+    pub first_pcm_us: u64,
+    pub first_output_buffer_us: u64,
     pub synth_us: u64,
+    pub non_silent_frames: u64,
+    pub rms_energy_milli: u32,
+    pub chunks_delivered: u32,
+    pub device_epoch: u64,
+    pub human_audible_verified: bool,
+}
+
+/// Compute non-silent frame count and RMS energy (in thousandths of full scale)
+/// from 16-bit PCM bytes without panicking or indexing slices.
+pub fn pcm16_waveform_stats(pcm: &[u8], format: WavFormat, threshold: i16) -> (u64, u32) {
+    if format.bits_per_sample != 16 || format.channels == 0 || pcm.is_empty() {
+        return (0, 0);
+    }
+    let thresh = threshold.unsigned_abs();
+    let mut non_silent_samples = 0u64;
+    let mut total_samples = 0u64;
+    let mut sum_sq = 0.0f64;
+    for chunk in pcm.as_chunks::<2>().0 {
+        let s = i16::from_le_bytes(*chunk);
+        if s.unsigned_abs() >= thresh {
+            non_silent_samples = non_silent_samples.saturating_add(1);
+        }
+        let norm = f64::from(s) / 32768.0;
+        sum_sq += norm * norm;
+        total_samples = total_samples.saturating_add(1);
+    }
+    let channels = u64::from(format.channels.max(1));
+    let non_silent_frames = non_silent_samples / channels;
+    let rms_milli = if total_samples > 0 && sum_sq > 0.0 {
+        ((sum_sq / (total_samples as f64)).sqrt() * 1000.0).round() as u32
+    } else {
+        0
+    };
+    (non_silent_frames, rms_milli)
 }
 
 /// The format and the `data` chunk of a RIFF WAVE file (what OneCore synthesizes).
@@ -200,9 +236,13 @@ mod engine {
             generation: u64,
             reply: Sender<Result<super::SilentSynthReceipt, TtsError>>,
         },
+        SynthesizeIsolatedCapture {
+            text: String,
+            generation: u64,
+            reply: Sender<Result<super::SilentSynthReceipt, TtsError>>,
+        },
     }
 
-    #[derive(Default)]
     struct Shared {
         /// Raised by every interrupt and stop; work from an older generation is dropped.
         generation: AtomicU64,
@@ -212,9 +252,27 @@ mod engine {
         reached: AtomicU64,
         /// Windows' default output changed: the next utterance opens a stream on it.
         device_changed: AtomicBool,
+        /// Monotonic audio endpoint generation bumped on every default-device change.
+        device_epoch: AtomicU64,
+        /// Whether speech output is explicitly suspended by the speech owner.
+        suspended: AtomicBool,
         /// Utterances in a row the worker could not speak (synthesis, its stream or the
         /// device failed); none since the last one spoken.
         failures: AtomicU32,
+    }
+
+    impl Default for Shared {
+        fn default() -> Self {
+            Self {
+                generation: AtomicU64::new(0),
+                pending: AtomicUsize::new(0),
+                reached: AtomicU64::new(0),
+                device_changed: AtomicBool::new(false),
+                device_epoch: AtomicU64::new(1),
+                suspended: AtomicBool::new(false),
+                failures: AtomicU32::new(0),
+            }
+        }
     }
 
     /// Tells the worker that Windows' default output changed. Its stream stayed on the device
@@ -245,6 +303,8 @@ mod engine {
         ) -> windows::core::Result<()> {
             if flow == eRender && role == eConsole {
                 self.0.device_changed.store(true, Ordering::SeqCst);
+                self.0.device_epoch.fetch_add(1, Ordering::SeqCst);
+                self.0.generation.fetch_add(1, Ordering::SeqCst);
             }
             Ok(())
         }
@@ -393,6 +453,61 @@ mod engine {
             let t0 = Instant::now();
             self.stop()?;
             Ok(u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX))
+        }
+
+        /// Run the exact production chunked OneCore synthesis -> WAV parse ->
+        /// leading-silence trim -> chunked buffer delivery loop into an isolated
+        /// in-memory capture sink (ZERO speaker audio; `human_audible_verified=false`).
+        pub fn synthesize_isolated_capture(
+            &mut self,
+            text: &str,
+            interrupt: bool,
+        ) -> Result<super::SilentSynthReceipt, TtsError> {
+            if self.shared.suspended.load(Ordering::SeqCst) {
+                return Err(TtsError::SynthesisFailed("OneCore suspended".into()));
+            }
+            let clean = text.replace(['\u{001d}', '\u{001e}'], "");
+            if clean.trim().is_empty() {
+                return Err(TtsError::SynthesisFailed("empty utterance".into()));
+            }
+            let generation = if interrupt {
+                self.shared.generation.fetch_add(1, Ordering::SeqCst) + 1
+            } else {
+                self.shared.generation.load(Ordering::SeqCst)
+            };
+            let (tx, rx) = channel();
+            self.send(Command::SynthesizeIsolatedCapture {
+                text: clean,
+                generation,
+                reply: tx,
+            })?;
+            rx.recv_timeout(Duration::from_secs(8)).map_err(|_| {
+                TtsError::SynthesisFailed("OneCore isolated capture timed out".into())
+            })?
+        }
+
+        pub fn device_epoch(&self) -> u64 {
+            self.shared.device_epoch.load(Ordering::SeqCst)
+        }
+
+        pub fn notify_device_change(&mut self) -> Result<(), TtsError> {
+            self.shared.device_changed.store(true, Ordering::SeqCst);
+            self.shared.device_epoch.fetch_add(1, Ordering::SeqCst);
+            self.stop()
+        }
+
+        pub fn suspend(&mut self) -> Result<(), TtsError> {
+            self.shared.suspended.store(true, Ordering::SeqCst);
+            self.stop()
+        }
+
+        pub fn resume(&mut self) -> Result<(), TtsError> {
+            self.shared.suspended.store(false, Ordering::SeqCst);
+            Ok(())
+        }
+
+        pub fn is_suspended(&self) -> bool {
+            self.shared.suspended.load(Ordering::SeqCst)
         }
 
         /// Set logical speaking rate (-10..=10) on the WinRT `SpeechSynthesizerOptions`
@@ -813,9 +928,10 @@ mod engine {
                 } => {
                     let cancelled = || shared.generation.load(Ordering::SeqCst) != generation;
                     let res = (|| -> Result<super::SilentSynthReceipt, TtsError> {
-                        if cancelled() {
+                        if cancelled() || shared.suspended.load(Ordering::SeqCst) {
                             return Err(TtsError::SynthesisFailed("cancelled before start".into()));
                         }
+                        let dev_epoch = shared.device_epoch.load(Ordering::SeqCst);
                         let t0 = Instant::now();
                         let op = start(&synth, &text).ok_or_else(|| {
                             TtsError::SynthesisFailed("SynthesizeTextToStreamAsync failed".into())
@@ -824,7 +940,8 @@ mod engine {
                         let wav = finish(&op, &cancelled).ok_or_else(|| {
                             TtsError::SynthesisFailed("OneCore silent synthesis aborted".into())
                         })?;
-                        let synth_us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
+                        let first_pcm_us =
+                            u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
                         let (format, pcm) = parse_wav(&wav).ok_or_else(|| {
                             TtsError::SynthesisFailed("OneCore returned invalid RIFF WAVE".into())
                         })?;
@@ -833,6 +950,12 @@ mod engine {
                                 "OneCore returned empty PCM payload".into(),
                             ));
                         }
+                        let trimmed = trim_leading_silence(pcm, format, SILENCE_THRESHOLD);
+                        let first_output_buffer_us =
+                            u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
+                        let (non_silent_frames, rms_energy_milli) =
+                            super::pcm16_waveform_stats(trimmed, format, SILENCE_THRESHOLD);
+                        let synth_us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
                         let voice_id = synth
                             .Voice()
                             .and_then(|v| v.Id())
@@ -857,9 +980,141 @@ mod engine {
                             channels: format.channels,
                             bits_per_sample: format.bits_per_sample,
                             wav_bytes: wav.len(),
-                            pcm_bytes: pcm.len(),
+                            pcm_bytes: trimmed.len().max(pcm.len()),
                             submit_us,
+                            first_pcm_us,
+                            first_output_buffer_us,
                             synth_us,
+                            non_silent_frames,
+                            rms_energy_milli,
+                            chunks_delivered: 1,
+                            device_epoch: dev_epoch,
+                            human_audible_verified: false,
+                        })
+                    })();
+                    let _ = reply.send(res);
+                }
+                Command::SynthesizeIsolatedCapture {
+                    text,
+                    generation,
+                    reply,
+                } => {
+                    let cancelled = || shared.generation.load(Ordering::SeqCst) != generation;
+                    let res = (|| -> Result<super::SilentSynthReceipt, TtsError> {
+                        if cancelled() || shared.suspended.load(Ordering::SeqCst) {
+                            return Err(TtsError::SynthesisFailed(
+                                "cancelled or suspended before start".into(),
+                            ));
+                        }
+                        let dev_epoch = shared.device_epoch.load(Ordering::SeqCst);
+                        let chunks = speech_chunks(&text);
+                        if chunks.is_empty() {
+                            return Err(TtsError::SynthesisFailed("empty chunks".into()));
+                        }
+                        let t0 = Instant::now();
+                        let mut next = chunks.first().and_then(|c| start(&synth, c));
+                        let submit_us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
+                        let mut first_pcm_us = 0u64;
+                        let mut first_output_buffer_us = 0u64;
+                        let mut wav_bytes = 0usize;
+                        let mut pcm_bytes = 0usize;
+                        let mut non_silent_frames = 0u64;
+                        let mut rms_max_milli = 0u32;
+                        let mut chunks_delivered = 0u32;
+                        let mut last_fmt = WavFormat {
+                            channels: 1,
+                            sample_rate: 22_050,
+                            bits_per_sample: 16,
+                            block_align: 2,
+                        };
+                        for index in 0..chunks.len() {
+                            if cancelled() {
+                                if let Some(op) = next.take() {
+                                    let _ = op.Cancel();
+                                }
+                                return Err(TtsError::SynthesisFailed(
+                                    "cancelled mid-chunk".into(),
+                                ));
+                            }
+                            let Some(op) = next.take() else {
+                                return Err(TtsError::SynthesisFailed(
+                                    "chunk synthesis failed to start".into(),
+                                ));
+                            };
+                            let Some(wav) = finish(&op, &cancelled) else {
+                                return Err(TtsError::SynthesisFailed(
+                                    "chunk synthesis aborted".into(),
+                                ));
+                            };
+                            if first_pcm_us == 0 {
+                                first_pcm_us = u64::try_from(t0.elapsed().as_micros())
+                                    .unwrap_or(u64::MAX)
+                                    .max(1);
+                            }
+                            next = chunks.get(index + 1).and_then(|c| start(&synth, c));
+                            let Some((fmt, pcm)) = parse_wav(&wav) else {
+                                continue;
+                            };
+                            last_fmt = fmt;
+                            let trimmed = trim_leading_silence(pcm, fmt, SILENCE_THRESHOLD);
+                            let (ns, rms) =
+                                super::pcm16_waveform_stats(trimmed, fmt, SILENCE_THRESHOLD);
+                            if first_output_buffer_us == 0 && !trimmed.is_empty() {
+                                first_output_buffer_us = u64::try_from(t0.elapsed().as_micros())
+                                    .unwrap_or(u64::MAX)
+                                    .max(1);
+                            }
+                            wav_bytes = wav_bytes.saturating_add(wav.len());
+                            pcm_bytes = pcm_bytes.saturating_add(trimmed.len());
+                            non_silent_frames = non_silent_frames.saturating_add(ns);
+                            if rms > rms_max_milli {
+                                rms_max_milli = rms;
+                            }
+                            chunks_delivered = chunks_delivered.saturating_add(1);
+                        }
+                        if let Some(op) = next {
+                            let _ = op.Cancel();
+                        }
+                        if pcm_bytes == 0 || chunks_delivered == 0 {
+                            return Err(TtsError::SynthesisFailed(
+                                "isolated capture produced 0 PCM bytes".into(),
+                            ));
+                        }
+                        let synth_us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
+                        let voice_id = synth
+                            .Voice()
+                            .and_then(|v| v.Id())
+                            .map(|s| s.to_string())
+                            .unwrap_or_default();
+                        let opts = synth.Options().map_err(|e| {
+                            TtsError::SynthesisFailed(format!("OneCore Options: {e}"))
+                        })?;
+                        let applied_rate_milli = opts
+                            .SpeakingRate()
+                            .map(|r| (r * 1000.0).round().max(0.0) as u32)
+                            .unwrap_or(1000);
+                        let applied_volume = opts
+                            .AudioVolume()
+                            .map(|v| (v * 100.0).round().clamp(0.0, 100.0) as u16)
+                            .unwrap_or(100);
+                        Ok(super::SilentSynthReceipt {
+                            voice_id,
+                            applied_rate_milli,
+                            applied_volume,
+                            sample_rate: last_fmt.sample_rate,
+                            channels: last_fmt.channels,
+                            bits_per_sample: last_fmt.bits_per_sample,
+                            wav_bytes,
+                            pcm_bytes,
+                            submit_us,
+                            first_pcm_us,
+                            first_output_buffer_us: first_output_buffer_us.max(first_pcm_us),
+                            synth_us,
+                            non_silent_frames,
+                            rms_energy_milli: rms_max_milli,
+                            chunks_delivered,
+                            device_epoch: dev_epoch,
+                            human_audible_verified: false,
                         })
                     })();
                     let _ = reply.send(res);

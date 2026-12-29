@@ -638,6 +638,11 @@ pub enum WindowsSpeechMode {
     /// voice selection, COM/WinRT rate/volume readback, non-zero PCM output,
     /// and cancellation without emitting audible sound.
     SilentMemorySynthesis,
+    /// Production isolated audio-capture output sink: runs the exact chunked
+    /// `speech_chunks` -> OneCore synthesis -> WAV parse -> silence trim ->
+    /// chunk-by-chunk capture delivery loop + RMS waveform verification +
+    /// device-change/suspend/resume/recovery lifecycle (`human_audible_verified=false`).
+    IsolatedAudioCapture,
     /// Real native OneCore WASAPI / SAPI 5 speaker audio output.
     /// Requires explicit owner authorization.
     LiveAudible,
@@ -655,7 +660,14 @@ pub struct WindowsNativeSpeechSample {
     pub sample_rate: u32,
     pub pcm_bytes: usize,
     pub submit_us: u64,
+    pub first_pcm_us: u64,
+    pub first_output_buffer_us: u64,
     pub synth_us: u64,
+    pub non_silent_frames: u64,
+    pub rms_energy_milli: u32,
+    pub chunks_delivered: u32,
+    pub device_epoch: u64,
+    pub human_audible_verified: bool,
 }
 
 enum RealWindowsEngine {
@@ -809,11 +821,18 @@ impl NativeSpeechSink for WindowsNativeSpeechSink {
         self.next_stream_id = self.next_stream_id.saturating_add(1).max(1);
 
         match self.mode {
-            WindowsSpeechMode::SilentMemorySynthesis => {
+            WindowsSpeechMode::SilentMemorySynthesis | WindowsSpeechMode::IsolatedAudioCapture => {
+                let use_capture = self.mode == WindowsSpeechMode::IsolatedAudioCapture;
                 let receipt = match &mut self.engine {
-                    RealWindowsEngine::OneCore(oc) => oc
-                        .synthesize_silent(text, interrupt)
-                        .map_err(|_| SinkError::SubmitFailed)?,
+                    RealWindowsEngine::OneCore(oc) => {
+                        if use_capture {
+                            oc.synthesize_isolated_capture(text, interrupt)
+                                .map_err(|_| SinkError::SubmitFailed)?
+                        } else {
+                            oc.synthesize_silent(text, interrupt)
+                                .map_err(|_| SinkError::SubmitFailed)?
+                        }
+                    }
                     RealWindowsEngine::Sapi5(s5) => s5
                         .synthesize_silent_pcm(text)
                         .map_err(|_| SinkError::SubmitFailed)?,
@@ -830,7 +849,14 @@ impl NativeSpeechSink for WindowsNativeSpeechSink {
                     sample_rate: receipt.sample_rate,
                     pcm_bytes: receipt.pcm_bytes,
                     submit_us: receipt.submit_us,
+                    first_pcm_us: receipt.first_pcm_us,
+                    first_output_buffer_us: receipt.first_output_buffer_us,
                     synth_us: receipt.synth_us,
+                    non_silent_frames: receipt.non_silent_frames,
+                    rms_energy_milli: receipt.rms_energy_milli,
+                    chunks_delivered: receipt.chunks_delivered,
+                    device_epoch: receipt.device_epoch,
+                    human_audible_verified: false,
                 });
                 self.pending_callbacks.push_back(NativeCallback {
                     stream_id,
@@ -862,6 +888,7 @@ impl NativeSpeechSink for WindowsNativeSpeechSink {
                 };
                 res.map_err(|_| SinkError::SubmitFailed)?;
                 let submit_us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
+                let dev_epoch = self.device_epoch();
                 self.samples.push(WindowsNativeSpeechSample {
                     stream_id,
                     output_epoch,
@@ -871,7 +898,14 @@ impl NativeSpeechSink for WindowsNativeSpeechSink {
                     sample_rate: 0,
                     pcm_bytes: 0,
                     submit_us,
+                    first_pcm_us: 0,
+                    first_output_buffer_us: 0,
                     synth_us: 0,
+                    non_silent_frames: 0,
+                    rms_energy_milli: 0,
+                    chunks_delivered: 0,
+                    device_epoch: dev_epoch,
+                    human_audible_verified: false,
                 });
             }
         }
@@ -905,11 +939,59 @@ impl NativeSpeechSink for WindowsNativeSpeechSink {
 
     fn is_busy(&self) -> bool {
         match self.mode {
-            WindowsSpeechMode::SilentMemorySynthesis => !self.pending_callbacks.is_empty(),
+            WindowsSpeechMode::SilentMemorySynthesis | WindowsSpeechMode::IsolatedAudioCapture => {
+                !self.pending_callbacks.is_empty()
+            }
             WindowsSpeechMode::LiveAudible => match &self.engine {
                 RealWindowsEngine::OneCore(oc) => oc.is_speaking(),
                 RealWindowsEngine::Sapi5(s5) => s5.is_speaking(),
             },
+        }
+    }
+
+    fn suspend(&mut self) -> Result<(), SinkError> {
+        self.pending_callbacks.clear();
+        match &mut self.engine {
+            RealWindowsEngine::OneCore(oc) => oc.suspend().map_err(|_| SinkError::CancelFailed),
+            RealWindowsEngine::Sapi5(s5) => s5.stop().map_err(|_| SinkError::CancelFailed),
+        }
+    }
+
+    fn resume(&mut self) -> Result<(), SinkError> {
+        match &mut self.engine {
+            RealWindowsEngine::OneCore(oc) => oc.resume().map_err(|_| SinkError::Unavailable),
+            RealWindowsEngine::Sapi5(_) => Ok(()),
+        }
+    }
+
+    fn on_audio_device_change(&mut self) -> Result<(), SinkError> {
+        self.pending_callbacks.clear();
+        match &mut self.engine {
+            RealWindowsEngine::OneCore(oc) => oc
+                .notify_device_change()
+                .map_err(|_| SinkError::CancelFailed),
+            RealWindowsEngine::Sapi5(s5) => s5.stop().map_err(|_| SinkError::CancelFailed),
+        }
+    }
+
+    fn recover(&mut self) -> Result<(), SinkError> {
+        self.pending_callbacks.clear();
+        self.engine = match self.provider {
+            Provider::WindowsOneCore => RealWindowsEngine::OneCore(
+                OneCoreEngine::new().map_err(|_| SinkError::Unavailable)?,
+            ),
+            Provider::WindowsSapi5 => {
+                RealWindowsEngine::Sapi5(Sapi5Engine::new().map_err(|_| SinkError::Unavailable)?)
+            }
+            Provider::MacAvSpeech => return Err(SinkError::Unavailable),
+        };
+        Ok(())
+    }
+
+    fn device_epoch(&self) -> u64 {
+        match &self.engine {
+            RealWindowsEngine::OneCore(oc) => oc.device_epoch(),
+            RealWindowsEngine::Sapi5(_) => 1,
         }
     }
 }

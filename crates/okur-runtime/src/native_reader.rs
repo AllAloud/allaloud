@@ -280,6 +280,15 @@ impl SemanticDeduplicator {
     }
 }
 
+/// Decision returned by [`NativeReaderRuntime::handle_key_command_with_decision`]
+/// pairing the lifecycle event disposition with whether the native hook/tap
+/// should consume the key or pass it straight through to the application.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyCommandOutcome {
+    pub disposition: EventDisposition,
+    pub consumed: bool,
+}
+
 /// Content-free runtime metrics combining lifecycle, semantic engine, Say All,
 /// and speech-owner outcomes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -649,6 +658,82 @@ where
     }
 
     /// Execute a verified, generation-stamped keyboard command through
+    /// `ScreenReaderEngine`, returning both the lifecycle disposition and
+    /// whether the key should be consumed (`consumed=true`) or passed straight
+    /// through to the focused application (`consumed=false`).
+    pub fn handle_key_command_with_decision(
+        &mut self,
+        app_epoch: u64,
+        target_generation: u64,
+        target_fingerprint: u64,
+        caret_witness: u64,
+        key: &KeyEvent,
+    ) -> KeyCommandOutcome {
+        self.sync_app_epoch();
+        let Some(att) = self.active_attachment().cloned() else {
+            self.metrics.stale_inputs_rejected =
+                self.metrics.stale_inputs_rejected.saturating_add(1);
+            return KeyCommandOutcome {
+                disposition: EventDisposition::DroppedInactiveState,
+                consumed: false,
+            };
+        };
+        if app_epoch != att.app_epoch || target_generation != att.target_generation {
+            self.metrics.stale_inputs_rejected =
+                self.metrics.stale_inputs_rejected.saturating_add(1);
+            return KeyCommandOutcome {
+                disposition: EventDisposition::DroppedStaleEpoch,
+                consumed: false,
+            };
+        }
+
+        // Control always interrupts speech and cancels active Say All immediately,
+        // while passing Control through so OS/app shortcuts remain intact.
+        if key.key == okur_core::input::Key::Control && key.is_down {
+            self.say_all.cancel();
+            let _ = self.lifecycle.speech_mut().cancel_all();
+            self.metrics.keys_handled = self.metrics.keys_handled.saturating_add(1);
+            return KeyCommandOutcome {
+                disposition: EventDisposition::ProcessedMetadataOnly,
+                consumed: false,
+            };
+        }
+
+        // Screen-reader Say All chord (Insert/SR + Down) routes through the
+        // bounded epoch-fenced SayAllCursor.
+        if key.is_down && key.modifiers.insert && key.key == okur_core::input::Key::DownArrow {
+            let disp = self.start_say_all(app_epoch, None);
+            self.metrics.keys_handled = self.metrics.keys_handled.saturating_add(1);
+            return KeyCommandOutcome {
+                disposition: disp,
+                consumed: true,
+            };
+        }
+
+        // Any explicit navigation/command cancels an active Say All cursor.
+        if self.say_all.is_active() {
+            self.say_all.cancel();
+        }
+        self.metrics.keys_handled = self.metrics.keys_handled.saturating_add(1);
+        let action = self.engine.handle_key_event(key);
+        let consumed = matches!(action, okur_core::input::KeyAction::Consume)
+            && !self.lifecycle.input_safety().is_fail_open();
+        let disposition = self.flush_engine_speech(
+            SpeechKind::KeyboardFeedback,
+            app_epoch,
+            target_fingerprint,
+            caret_witness,
+            key.time_ms,
+            &[],
+            &[],
+        );
+        KeyCommandOutcome {
+            disposition,
+            consumed,
+        }
+    }
+
+    /// Execute a verified, generation-stamped keyboard command through
     /// `ScreenReaderEngine`, routing every resulting announcement or silence
     /// interrupt through the single `MultilingualSpeechPipeline`.
     pub fn handle_key_command(
@@ -659,41 +744,14 @@ where
         caret_witness: u64,
         key: &KeyEvent,
     ) -> EventDisposition {
-        self.sync_app_epoch();
-        let Some(att) = self.active_attachment().cloned() else {
-            self.metrics.stale_inputs_rejected =
-                self.metrics.stale_inputs_rejected.saturating_add(1);
-            return EventDisposition::DroppedInactiveState;
-        };
-        if app_epoch != att.app_epoch || target_generation != att.target_generation {
-            self.metrics.stale_inputs_rejected =
-                self.metrics.stale_inputs_rejected.saturating_add(1);
-            return EventDisposition::DroppedStaleEpoch;
-        }
-
-        // Control interrupts speech and cancels active Say All immediately.
-        if key.key == okur_core::input::Key::Control && key.is_down {
-            self.say_all.cancel();
-            let _ = self.lifecycle.speech_mut().cancel_all();
-            self.metrics.keys_handled = self.metrics.keys_handled.saturating_add(1);
-            return EventDisposition::ProcessedMetadataOnly;
-        }
-
-        // Any explicit navigation/command cancels an active Say All cursor.
-        if self.say_all.is_active() {
-            self.say_all.cancel();
-        }
-        self.metrics.keys_handled = self.metrics.keys_handled.saturating_add(1);
-        self.engine.handle_key_event(key);
-        self.flush_engine_speech(
-            SpeechKind::KeyboardFeedback,
+        self.handle_key_command_with_decision(
             app_epoch,
+            target_generation,
             target_fingerprint,
             caret_witness,
-            key.time_ms,
-            &[],
-            &[],
+            key,
         )
+        .disposition
     }
 
     /// Start bounded, interruptible Say All over the active virtual buffer
@@ -814,6 +872,27 @@ where
     ) -> Result<Vec<VoiceFallbackNotice>, LifecycleError> {
         self.say_all.cancel();
         self.lifecycle.reload_profile(settings)
+    }
+
+    pub fn suspend_speech(&mut self) -> Result<(), crate::speech::multilingual::PipelineError> {
+        self.say_all.cancel();
+        self.lifecycle.speech_mut().suspend()
+    }
+
+    pub fn resume_speech(&mut self) -> Result<(), crate::speech::multilingual::PipelineError> {
+        self.lifecycle.speech_mut().resume()
+    }
+
+    pub fn on_audio_device_change(
+        &mut self,
+    ) -> Result<(), crate::speech::multilingual::PipelineError> {
+        self.say_all.cancel();
+        self.lifecycle.speech_mut().on_audio_device_change()
+    }
+
+    pub fn recover_speech(&mut self) -> Result<(), crate::speech::multilingual::PipelineError> {
+        self.say_all.cancel();
+        self.lifecycle.speech_mut().recover_sink()
     }
 
     pub fn stop_normal(&mut self) -> Result<(), LifecycleError> {

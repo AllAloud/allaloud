@@ -292,14 +292,19 @@ pub enum MacAvSpeechMode {
     /// memory buffers: verifies real voice selection, rate/volume readback,
     /// non-zero PCM rendering, and cancellation without emitting audible sound.
     SilentBufferQualification,
+    /// Production isolated audio-capture output sink: runs the full native
+    /// `AVSpeechSynthesizer` synthesis -> silence-trimmed PCM buffer delivery ->
+    /// RMS waveform verification -> device-change/suspend/resume/recovery
+    /// pipeline without emitting speaker audio (`human_audible_verified=false`).
+    IsolatedAudioCapture,
     /// Real native `AVSpeechSynthesizer -speakUtterance:` audio output.
     /// Requires explicit owner authorization.
     LiveAudible,
 }
 
-/// Measured real native `AVSpeechSynthesizer` submission/synthesis/buffer sample
-/// (strictly distinguished from in-process pipeline latency and human-confirmed
-/// acoustic speech onset).
+/// Measured real native `AVSpeechSynthesizer` submission/first-PCM/first-output/
+/// synthesis/buffer sample (strictly distinguished from in-process pipeline
+/// latency and human-confirmed acoustic speech onset).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MacNativeSpeechSample {
     pub stream_id: u64,
@@ -311,7 +316,14 @@ pub struct MacNativeSpeechSample {
     pub pcm_frames: u64,
     pub pcm_bytes: u64,
     pub submit_us: u64,
+    pub first_pcm_us: u64,
+    pub first_output_buffer_us: u64,
     pub synth_us: u64,
+    pub non_silent_frames: u64,
+    pub rms_energy_milli: u32,
+    pub chunks_delivered: u32,
+    pub device_epoch: u64,
+    pub human_audible_verified: bool,
 }
 
 /// Real production macOS [`NativeSpeechSink`] backed by a persistent native
@@ -354,7 +366,48 @@ impl MacAvSpeechSink {
 
     /// Pop the next native lifecycle callback produced by real AVSpeech execution.
     pub fn pop_callback(&mut self) -> Option<NativeCallback> {
-        self.pending_callbacks.pop_front()
+        if let Some(cb) = self.pending_callbacks.pop_front() {
+            return Some(cb);
+        }
+        if self.mode == MacAvSpeechMode::LiveAudible {
+            if let Some((kind, output_epoch, stream_id)) = self.driver.pop_live_event() {
+                match kind {
+                    1 => {
+                        return Some(NativeCallback {
+                            stream_id,
+                            output_epoch,
+                            kind: NativeCallbackKind::Started,
+                        });
+                    }
+                    2 => {
+                        self.pending_callbacks.push_back(NativeCallback {
+                            stream_id,
+                            output_epoch,
+                            kind: NativeCallbackKind::BackingReleased,
+                        });
+                        return Some(NativeCallback {
+                            stream_id,
+                            output_epoch,
+                            kind: NativeCallbackKind::Finished,
+                        });
+                    }
+                    3 => {
+                        self.pending_callbacks.push_back(NativeCallback {
+                            stream_id,
+                            output_epoch,
+                            kind: NativeCallbackKind::BackingReleased,
+                        });
+                        return Some(NativeCallback {
+                            stream_id,
+                            output_epoch,
+                            kind: NativeCallbackKind::Cancelled,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        None
     }
 
     pub fn last_stream(&self) -> Option<(u64, u64)> {
@@ -427,7 +480,7 @@ impl NativeSpeechSink for MacAvSpeechSink {
         self.next_stream_id = self.next_stream_id.saturating_add(1).max(1);
 
         match self.mode {
-            MacAvSpeechMode::SilentBufferQualification => {
+            MacAvSpeechMode::SilentBufferQualification | MacAvSpeechMode::IsolatedAudioCapture => {
                 let receipt = self
                     .driver
                     .synthesize_silent_buffer(text, voice_id, rate, volume, interrupt, 4000)
@@ -446,7 +499,14 @@ impl NativeSpeechSink for MacAvSpeechSink {
                     pcm_frames: receipt.pcm_frames,
                     pcm_bytes: receipt.pcm_bytes,
                     submit_us: receipt.submit_us,
+                    first_pcm_us: receipt.first_pcm_us,
+                    first_output_buffer_us: receipt.first_output_buffer_us,
                     synth_us: receipt.synth_us,
+                    non_silent_frames: receipt.non_silent_frames,
+                    rms_energy_milli: receipt.rms_energy_milli,
+                    chunks_delivered: receipt.chunks_delivered,
+                    device_epoch: receipt.device_epoch,
+                    human_audible_verified: false,
                 });
                 self.pending_callbacks.push_back(NativeCallback {
                     stream_id,
@@ -466,27 +526,41 @@ impl NativeSpeechSink for MacAvSpeechSink {
             }
             MacAvSpeechMode::LiveAudible => {
                 let t0 = Instant::now();
-                let vol_u8 = u8::try_from(volume.min(100)).unwrap_or(100);
-                self.driver.set_tuning(SpeechTuning {
-                    rate,
-                    volume: vol_u8,
-                });
-                if !self.driver.speak(text, interrupt) {
-                    return Err(SinkError::SubmitFailed);
-                }
+                let (applied_rate_milli, applied_volume_milli) = self
+                    .driver
+                    .speak_direct_with_voice(
+                        text,
+                        voice_id,
+                        rate,
+                        volume,
+                        interrupt,
+                        output_epoch,
+                        stream_id,
+                    )
+                    .map_err(|e| match e {
+                        ReaderError::InvalidVoice => SinkError::VoiceNotFound,
+                        ReaderError::Malformed => SinkError::TuningRejected,
+                        _ => SinkError::SubmitFailed,
+                    })?;
                 let submit_us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
-                let metrics = self.driver.metrics();
                 self.samples.push(MacNativeSpeechSample {
                     stream_id,
                     output_epoch,
                     voice_id: voice_id.to_owned(),
-                    applied_rate_milli: metrics.applied_rate_milli.unwrap_or(0),
-                    applied_volume_milli: metrics.applied_volume_milli.unwrap_or(0),
+                    applied_rate_milli,
+                    applied_volume_milli,
                     sample_rate: 0,
                     pcm_frames: 0,
                     pcm_bytes: 0,
                     submit_us,
+                    first_pcm_us: 0,
+                    first_output_buffer_us: 0,
                     synth_us: 0,
+                    non_silent_frames: 0,
+                    rms_energy_milli: 0,
+                    chunks_delivered: 0,
+                    device_epoch: self.driver.device_epoch(),
+                    human_audible_verified: false,
                 });
             }
         }
@@ -516,9 +590,36 @@ impl NativeSpeechSink for MacAvSpeechSink {
 
     fn is_busy(&self) -> bool {
         match self.mode {
-            MacAvSpeechMode::SilentBufferQualification => !self.pending_callbacks.is_empty(),
+            MacAvSpeechMode::SilentBufferQualification | MacAvSpeechMode::IsolatedAudioCapture => {
+                !self.pending_callbacks.is_empty()
+            }
             MacAvSpeechMode::LiveAudible => self.driver.has_pending_or_active(),
         }
+    }
+
+    fn suspend(&mut self) -> Result<(), SinkError> {
+        self.pending_callbacks.clear();
+        self.driver.suspend().map_err(|_| SinkError::CancelFailed)
+    }
+
+    fn resume(&mut self) -> Result<(), SinkError> {
+        self.driver.resume().map_err(|_| SinkError::Unavailable)
+    }
+
+    fn on_audio_device_change(&mut self) -> Result<(), SinkError> {
+        self.pending_callbacks.clear();
+        self.driver
+            .notify_device_change()
+            .map_err(|_| SinkError::CancelFailed)
+    }
+
+    fn recover(&mut self) -> Result<(), SinkError> {
+        self.pending_callbacks.clear();
+        self.driver.recover().map_err(|_| SinkError::Unavailable)
+    }
+
+    fn device_epoch(&self) -> u64 {
+        self.driver.device_epoch()
     }
 }
 
@@ -701,9 +802,17 @@ mod tests {
             sink.select_and_verify(&en.opaque_id, 0, 150),
             Err(SinkError::TuningRejected)
         );
-        // Valid local voice selects cleanly with verified rate/volume mapping and real cancel ack.
+        // Valid local voice selects cleanly with verified rate/volume mapping,
+        // CoreAudio device-epoch tracking, suspend/resume, recovery, and cancel ack.
         let tuned = sink.select_and_verify(&en.opaque_id, 2, 75);
         assert!(tuned.is_ok());
+        let epoch0 = sink.device_epoch();
+        assert!(epoch0 >= 1);
+        assert!(sink.on_audio_device_change().is_ok());
+        assert!(sink.device_epoch() > epoch0);
+        assert!(sink.suspend().is_ok());
+        assert!(sink.resume().is_ok());
+        assert!(sink.recover().is_ok());
         assert!(sink.cancel_active().is_ok());
         assert_eq!(sink.cancel_ack_samples_us.len(), 1);
         assert!(sink.shutdown());

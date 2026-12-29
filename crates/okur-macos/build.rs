@@ -12,6 +12,7 @@ fn main() {
             .compile("allaloud_macos_fixture");
         for framework in [
             "ApplicationServices",
+            "CoreAudio",
             "CoreGraphics",
             "Foundation",
             "AppKit",

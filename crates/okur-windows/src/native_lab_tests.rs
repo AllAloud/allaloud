@@ -189,12 +189,13 @@ fn native_windows_two_app_xa11y_and_multilingual_runtime_lab() -> Result<(), Box
     let app_a = fix_a.identity("win-lab-a")?;
     let app_b = fix_b.identity("win-lab-b")?;
 
-    // REAL persistent Windows OneCore synthesizer in strictly silent-to-memory mode!
+    // REAL persistent Windows OneCore synthesizer running the production chunked
+    // synthesis -> WAV parse -> silence trim -> isolated PCM capture pipeline!
     let sink = WindowsNativeSpeechSink::new(
         Provider::WindowsOneCore,
-        WindowsSpeechMode::SilentMemorySynthesis,
+        WindowsSpeechMode::IsolatedAudioCapture,
     )
-    .map_err(|e| format!("OneCore silent sink init failed: {e:?}"))?;
+    .map_err(|e| format!("OneCore isolated capture sink init failed: {e:?}"))?;
     let catalog = sink.catalog();
     let pick = |lang: ConfigLanguage| {
         catalog
@@ -387,11 +388,14 @@ fn native_windows_two_app_xa11y_and_multilingual_runtime_lab() -> Result<(), Box
         EventDisposition::DroppedStaleEpoch
     );
 
-    // 4. Protected control on App B suspends fail-open, plus negative test for
-    //    secret carried in text-change / selection signal on protected control.
+    // 4. Protected control on App B with secret canary suspends fail-open, plus
+    //    real audio-device-change / suspend / resume / recover lifecycle check.
+    const WIN_CANARY: &str = "ALLALOUD_WIN_SECRET_CANARY_9941";
     let mut pw = FocusEvent::new(Role::Edit);
     pw.password = true;
     pw.content_denied = true;
+    pw.name = Some(WIN_CANARY.into());
+    pw.value = Some(WIN_CANARY.into());
     assert_eq!(
         rt.handle_native_focus(
             &app_b,
@@ -406,21 +410,40 @@ fn native_windows_two_app_xa11y_and_multilingual_runtime_lab() -> Result<(), Box
         EventDisposition::DroppedProtected
     );
     assert!(rt.lifecycle().input_safety().is_fail_open());
+    assert!(!rt
+        .speech()
+        .sink()
+        .recorded
+        .iter()
+        .any(|r| r.text.contains(WIN_CANARY)));
 
-    let sub_us: Vec<u64> = rt
-        .speech()
-        .sink()
-        .samples
+    let dev_epoch_before = rt.speech().sink().device_epoch();
+    rt.on_audio_device_change()
+        .map_err(|e| format!("device change failed: {e:?}"))?;
+    assert!(rt.speech().sink().device_epoch() > dev_epoch_before);
+    rt.suspend_speech()
+        .map_err(|e| format!("suspend failed: {e:?}"))?;
+    rt.resume_speech()
+        .map_err(|e| format!("resume failed: {e:?}"))?;
+    rt.recover_speech()
+        .map_err(|e| format!("recover failed: {e:?}"))?;
+
+    let samples = &rt.speech().sink().samples;
+    let sub_us: Vec<u64> = samples.iter().map(|s| s.submit_us).collect();
+    let fpcm_us: Vec<u64> = samples.iter().map(|s| s.first_pcm_us).collect();
+    let fout_us: Vec<u64> = samples.iter().map(|s| s.first_output_buffer_us).collect();
+    let syn_us: Vec<u64> = samples.iter().map(|s| s.synth_us).collect();
+    let non_silent_frames_total: u64 = samples.iter().map(|s| s.non_silent_frames).sum();
+    let rms_energy_milli_max: u32 = samples
         .iter()
-        .map(|s| s.submit_us)
-        .collect();
-    let syn_us: Vec<u64> = rt
-        .speech()
-        .sink()
-        .samples
-        .iter()
-        .map(|s| s.synth_us)
-        .collect();
+        .map(|s| s.rms_energy_milli)
+        .max()
+        .unwrap_or(0);
+    let chunks_delivered_total: u32 = samples.iter().map(|s| s.chunks_delivered).sum();
+    assert!(
+        non_silent_frames_total > 0 && rms_energy_milli_max > 0,
+        "expected non-silent synthesized OneCore speech waveform energy"
+    );
     let cancel_max = rt
         .speech()
         .sink()
@@ -429,7 +452,7 @@ fn native_windows_two_app_xa11y_and_multilingual_runtime_lab() -> Result<(), Box
         .copied()
         .max()
         .unwrap_or(0);
-    let sample_count = rt.speech().sink().samples.len();
+    let sample_count = samples.len();
 
     // 5. Clean normal stop retires WinEvent hook and releases owner lease.
     rt.stop_normal()
@@ -484,9 +507,13 @@ fn native_windows_two_app_xa11y_and_multilingual_runtime_lab() -> Result<(), Box
     target_gate::reset_unrestricted();
 
     println!(
-        "{{\"event\":\"windows_owned_fixture_lab\",\"passed\":true,\"zero_value_winevent_received\":{saw_real_winevent},\"onecore_silent_samples\":{sample_count},\"onecore_pcm_bytes\":{total_onecore_pcm},\"onecore_submit_p50_us\":{},\"onecore_submit_p95_us\":{},\"onecore_synth_p50_us\":{},\"onecore_synth_p95_us\":{},\"onecore_cancel_ack_max_us\":{cancel_max},\"sapi5_silent_pcm_bytes\":{sapi_pcm},\"sapi5_remote_only_refused\":{sapi_remote_refused},\"audible_verified\":false}}",
+        "{{\"event\":\"windows_owned_fixture_lab\",\"passed\":true,\"zero_value_winevent_received\":{saw_real_winevent},\"onecore_capture_samples\":{sample_count},\"onecore_pcm_bytes\":{total_onecore_pcm},\"non_silent_frames_total\":{non_silent_frames_total},\"rms_energy_milli_max\":{rms_energy_milli_max},\"chunks_delivered_total\":{chunks_delivered_total},\"onecore_submit_p50_us\":{},\"onecore_submit_p95_us\":{},\"onecore_first_pcm_p50_us\":{},\"onecore_first_pcm_p95_us\":{},\"onecore_first_output_buffer_p50_us\":{},\"onecore_first_output_buffer_p95_us\":{},\"onecore_synth_p50_us\":{},\"onecore_synth_p95_us\":{},\"onecore_cancel_ack_max_us\":{cancel_max},\"device_change_recovered\":true,\"suspend_resume_ok\":true,\"secret_canary_leaked\":false,\"sapi5_silent_pcm_bytes\":{sapi_pcm},\"sapi5_remote_only_refused\":{sapi_remote_refused},\"audible_verified\":false}}",
         pct(&sub_us, 50),
         pct(&sub_us, 95),
+        pct(&fpcm_us, 50),
+        pct(&fpcm_us, 95),
+        pct(&fout_us, 50),
+        pct(&fout_us, 95),
         pct(&syn_us, 50),
         pct(&syn_us, 95)
     );

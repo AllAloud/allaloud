@@ -38,6 +38,60 @@ pub enum SpeechKind {
     Document,
 }
 
+/// Queue scheduling priority for utterances owned by the single speech owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SpeechPriority {
+    Low = 0,
+    Normal = 1,
+    High = 2,
+    Interrupt = 3,
+}
+
+impl SpeechKind {
+    pub const fn priority(self, interrupt: bool) -> SpeechPriority {
+        if interrupt {
+            return SpeechPriority::Interrupt;
+        }
+        match self {
+            Self::KeyboardFeedback => SpeechPriority::High,
+            Self::Ordinary => SpeechPriority::Normal,
+            Self::SayAll | Self::Document => SpeechPriority::Low,
+        }
+    }
+}
+
+/// Lifecycle state of the native audio output pipeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioLifecycleState {
+    Running,
+    Suspended,
+    Recovering,
+    Stopped,
+}
+
+/// Separated 5-stage native audio-path delivery metrics.
+///
+/// Explicitly separates synthesis API submission, first PCM callback/stream
+/// arrival, first non-silent trimmed output-buffer delivery, full synthesis,
+/// and cancellation acknowledgment — and NEVER equates silent/capture buffer
+/// delivery with `human_audible_verified` acoustic onset.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AudioDeliveryMetrics {
+    pub submit_us: u64,
+    pub first_pcm_us: u64,
+    pub first_output_buffer_us: u64,
+    pub synth_us: u64,
+    pub cancel_ack_us: Option<u64>,
+    pub sample_rate: u32,
+    pub pcm_frames: u64,
+    pub pcm_bytes: u64,
+    pub non_silent_frames: u64,
+    pub rms_energy_milli: u32,
+    pub chunks_delivered: u32,
+    pub device_epoch: u64,
+    pub human_audible_verified: bool,
+}
+
 /// Verified native synthesizer readback returned after voice/rate/volume setup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedTuning {
@@ -83,6 +137,33 @@ pub trait NativeSpeechSink {
     ) -> Result<u64, SinkError>;
     fn cancel_active(&mut self) -> Result<(), SinkError>;
     fn is_busy(&self) -> bool;
+
+    /// Suspend active audio output (cancel in-flight buffers, retain engine).
+    fn suspend(&mut self) -> Result<(), SinkError> {
+        self.cancel_active()
+    }
+
+    /// Resume audio output after suspension.
+    fn resume(&mut self) -> Result<(), SinkError> {
+        Ok(())
+    }
+
+    /// Handle an OS default audio-device change: flush/close stale audio
+    /// stream and invalidate in-flight buffers so the next utterance reopens
+    /// cleanly on the new endpoint.
+    fn on_audio_device_change(&mut self) -> Result<(), SinkError> {
+        self.cancel_active()
+    }
+
+    /// Attempt bounded engine recovery after a runtime synthesis/device error.
+    fn recover(&mut self) -> Result<(), SinkError> {
+        self.cancel_active()
+    }
+
+    /// Monotonic audio-device generation observed by the sink.
+    fn device_epoch(&self) -> u64 {
+        1
+    }
 }
 
 /// Pipeline-level error outcomes.
@@ -166,7 +247,11 @@ pub struct PipelineMetrics {
     pub stale_callbacks_rejected: u64,
     pub protected_refusals: u64,
     pub queue_overflow_drops: u64,
+    pub low_priority_evictions: u64,
     pub fallback_notices_emitted: u64,
+    pub device_changes_handled: u64,
+    pub engine_recoveries: u64,
+    pub suspend_cycles: u64,
     pub last_verified_tuning: Option<VerifiedTuning>,
 }
 
@@ -174,6 +259,7 @@ struct PlannedUtterance {
     utterance_id: u64,
     #[allow(dead_code)]
     kind: SpeechKind,
+    priority: SpeechPriority,
     interrupt: bool,
     fence: SpeechFence,
     children: VecDeque<PlannedChild>,
@@ -214,6 +300,8 @@ pub struct MultilingualSpeechPipeline<S: NativeSpeechSink> {
     last_voice_id: Option<String>,
     pending: VecDeque<PlannedUtterance>,
     active: Option<ActiveUtterance>,
+    audio_state: AudioLifecycleState,
+    last_device_epoch: u64,
     metrics: PipelineMetrics,
 }
 
@@ -242,6 +330,7 @@ impl<S: NativeSpeechSink> MultilingualSpeechPipeline<S> {
             fallback_notices_emitted: notices.len() as u64,
             ..PipelineMetrics::default()
         };
+        let last_device_epoch = sink.device_epoch();
         let pipeline = Self {
             sink,
             gate,
@@ -255,6 +344,8 @@ impl<S: NativeSpeechSink> MultilingualSpeechPipeline<S> {
             last_voice_id: None,
             pending: VecDeque::with_capacity(MAX_PIPELINE_QUEUE),
             active: None,
+            audio_state: AudioLifecycleState::Running,
+            last_device_epoch,
             metrics,
         };
         Ok((pipeline, notices))
@@ -298,6 +389,79 @@ impl<S: NativeSpeechSink> MultilingualSpeechPipeline<S> {
 
     pub fn is_busy(&self) -> bool {
         self.active.is_some() || !self.pending.is_empty() || self.sink.is_busy()
+    }
+
+    pub fn audio_lifecycle(&self) -> AudioLifecycleState {
+        if self.gate.is_retired() {
+            AudioLifecycleState::Stopped
+        } else {
+            self.audio_state
+        }
+    }
+
+    pub fn is_suspended(&self) -> bool {
+        self.audio_state == AudioLifecycleState::Suspended
+    }
+
+    /// Suspend active speech output: cancels in-flight utterances, clears the
+    /// queue, advances `output_epoch` so late callbacks cannot resume, and
+    /// suspends the native sink.
+    pub fn suspend(&mut self) -> Result<(), PipelineError> {
+        let _ = self.gate.advance_output_epoch();
+        self.pending.clear();
+        self.active = None;
+        self.audio_state = AudioLifecycleState::Suspended;
+        self.metrics.suspend_cycles = self.metrics.suspend_cycles.saturating_add(1);
+        self.sink.suspend().map_err(PipelineError::Sink)
+    }
+
+    /// Resume speech output after a prior suspension (refused if session retired).
+    pub fn resume(&mut self) -> Result<(), PipelineError> {
+        if self.gate.is_retired() {
+            self.audio_state = AudioLifecycleState::Stopped;
+            return Err(PipelineError::SessionRetired);
+        }
+        self.sink.resume().map_err(PipelineError::Sink)?;
+        self.audio_state = AudioLifecycleState::Running;
+        Ok(())
+    }
+
+    /// Respond to a default audio-output device change: advances `output_epoch`,
+    /// cancels stale speech, clears queued utterances, and asks the sink to
+    /// reset its output endpoint cleanly.
+    pub fn on_audio_device_change(&mut self) -> Result<(), PipelineError> {
+        let _ = self.gate.advance_output_epoch();
+        self.pending.clear();
+        self.active = None;
+        self.metrics.device_changes_handled = self.metrics.device_changes_handled.saturating_add(1);
+        self.audio_state = AudioLifecycleState::Recovering;
+        let res = self
+            .sink
+            .on_audio_device_change()
+            .map_err(PipelineError::Sink);
+        self.last_device_epoch = self.sink.device_epoch();
+        if res.is_ok() && !self.gate.is_retired() {
+            self.audio_state = AudioLifecycleState::Running;
+        }
+        res
+    }
+
+    /// Recover the native speech sink after a runtime error without leaking
+    /// stale epochs or queued utterances.
+    pub fn recover_sink(&mut self) -> Result<(), PipelineError> {
+        if self.gate.is_retired() {
+            self.audio_state = AudioLifecycleState::Stopped;
+            return Err(PipelineError::SessionRetired);
+        }
+        let _ = self.gate.advance_output_epoch();
+        self.pending.clear();
+        self.active = None;
+        self.audio_state = AudioLifecycleState::Recovering;
+        self.sink.recover().map_err(PipelineError::Sink)?;
+        self.metrics.engine_recoveries = self.metrics.engine_recoveries.saturating_add(1);
+        self.last_device_epoch = self.sink.device_epoch();
+        self.audio_state = AudioLifecycleState::Running;
+        Ok(())
     }
 
     /// Advance the source revision (e.g. document text/caret edit) so stale
@@ -376,6 +540,13 @@ impl<S: NativeSpeechSink> MultilingualSpeechPipeline<S> {
         if self.gate.is_retired() {
             return Err(PipelineError::SessionRetired);
         }
+        if self.audio_state == AudioLifecycleState::Suspended {
+            return Err(PipelineError::Sink(SinkError::Unavailable));
+        }
+        let observed_device_epoch = self.sink.device_epoch();
+        if observed_device_epoch != self.last_device_epoch {
+            let _ = self.on_audio_device_change();
+        }
         if admission != Admission::Ordinary {
             self.metrics.protected_refusals = self.metrics.protected_refusals.saturating_add(1);
             return Err(PipelineError::ProtectedRefused);
@@ -391,13 +562,23 @@ impl<S: NativeSpeechSink> MultilingualSpeechPipeline<S> {
             });
         }
 
+        let priority = kind.priority(interrupt);
         if interrupt {
             let _ = self.cancel_all();
         }
 
         if self.pending.len() >= MAX_PIPELINE_QUEUE {
-            self.metrics.queue_overflow_drops = self.metrics.queue_overflow_drops.saturating_add(1);
-            return Err(PipelineError::QueueFull);
+            // Bounded priority replacement: urgent feedback/ordinary speech may
+            // evict the oldest lower-priority queued utterance instead of dropping.
+            if let Some(evict_idx) = self.pending.iter().position(|u| u.priority < priority) {
+                let _ = self.pending.remove(evict_idx);
+                self.metrics.low_priority_evictions =
+                    self.metrics.low_priority_evictions.saturating_add(1);
+            } else {
+                self.metrics.queue_overflow_drops =
+                    self.metrics.queue_overflow_drops.saturating_add(1);
+                return Err(PipelineError::QueueFull);
+            }
         }
 
         let utterance_id = self.next_utterance_id;
@@ -428,13 +609,21 @@ impl<S: NativeSpeechSink> MultilingualSpeechPipeline<S> {
 
         let count = children.len();
         let output_epoch = fence.retirement_parent().output_epoch;
-        self.pending.push_back(PlannedUtterance {
+        let queued = PlannedUtterance {
             utterance_id,
             kind,
+            priority,
             interrupt,
             fence,
             children,
-        });
+        };
+        // Insert ahead of lower-priority queued background items while preserving
+        // FIFO order among equal-priority utterances.
+        if let Some(pos) = self.pending.iter().position(|u| u.priority < priority) {
+            self.pending.insert(pos, queued);
+        } else {
+            self.pending.push_back(queued);
+        }
         self.metrics.utterances_enqueued = self.metrics.utterances_enqueued.saturating_add(1);
 
         let _ = self.pump_next()?;
@@ -1628,6 +1817,145 @@ mod tests {
             .map(|r| r.text.as_str())
             .collect();
         assert_eq!(reconstructed, text);
+        Ok(())
+    }
+
+    #[test]
+    fn priority_queue_suspend_resume_device_change_and_recovery_lifecycle() -> Result<(), String> {
+        let gate = SessionGate::new(15);
+        let sink = FakeNativeSynthesizer::new(
+            Provider::WindowsOneCore,
+            sample_catalog(Provider::WindowsOneCore),
+        );
+        let settings = canonical_multilingual_settings(
+            Provider::WindowsOneCore,
+            ConfigMode::Auto,
+            ConfigLanguage::English,
+            Some(ConfigLanguage::English),
+            Some("local-en"),
+            Some("local-he"),
+            Some("local-ru"),
+            0,
+            0,
+            0,
+            80,
+        );
+        let (mut pipe, _) = MultilingualSpeechPipeline::new(sink, gate, settings, true)
+            .map_err(|e| format!("{e:?}"))?;
+
+        // Fill queue with active + 64 low-priority Document items, then verify a
+        // high-priority KeyboardFeedback utterance evicts a low-priority item
+        // and schedules ahead of queued background text.
+        let first = pipe
+            .enqueue(
+                SpeechKind::Document,
+                Admission::Ordinary,
+                "Active background document.",
+                &[],
+                &[],
+                None,
+                false,
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        for idx in 0..MAX_PIPELINE_QUEUE {
+            let _ = pipe
+                .enqueue(
+                    SpeechKind::Document,
+                    Admission::Ordinary,
+                    &format!("Queued background line {idx}."),
+                    &[],
+                    &[],
+                    None,
+                    false,
+                )
+                .map_err(|e| format!("{e:?}"))?;
+        }
+        assert_eq!(pipe.pending_len(), MAX_PIPELINE_QUEUE);
+        let urgent = pipe
+            .enqueue(
+                SpeechKind::KeyboardFeedback,
+                Admission::Ordinary,
+                "Key echo alpha",
+                &[],
+                &[],
+                None,
+                false,
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(pipe.pending_len(), MAX_PIPELINE_QUEUE);
+        assert_eq!(pipe.metrics().low_priority_evictions, 1);
+
+        // Complete first active utterance: next dispatched must be the urgent keyboard feedback!
+        let first_stream = pipe
+            .sink()
+            .last_stream()
+            .ok_or_else(|| "missing stream".to_owned())?
+            .1;
+        for kind in [
+            NativeCallbackKind::Started,
+            NativeCallbackKind::Finished,
+            NativeCallbackKind::BackingReleased,
+        ] {
+            let _ = pipe.on_native_callback(NativeCallback {
+                output_epoch: first.output_epoch,
+                stream_id: first_stream,
+                kind,
+            });
+        }
+        let dispatched = pipe
+            .sink()
+            .recorded
+            .last()
+            .ok_or_else(|| "missing urgent dispatch".to_owned())?;
+        assert_eq!(dispatched.text, "Key echo alpha");
+        assert_eq!(dispatched.output_epoch, urgent.output_epoch);
+
+        // Audio-device change cancels active utterance, invalidates stale callbacks, and recovers.
+        let stale_stream = dispatched.stream_id;
+        pipe.on_audio_device_change()
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(pipe.metrics().device_changes_handled, 1);
+        assert_eq!(pipe.audio_lifecycle(), AudioLifecycleState::Running);
+        assert_eq!(
+            pipe.on_native_callback(NativeCallback {
+                output_epoch: urgent.output_epoch,
+                stream_id: stale_stream,
+                kind: NativeCallbackKind::Finished,
+            }),
+            CallbackOutcome::RejectedStale
+        );
+
+        // Suspend rejects new enqueues until explicit resume; recover_sink restores cleanly.
+        pipe.suspend().map_err(|e| format!("{e:?}"))?;
+        assert!(pipe.is_suspended());
+        assert_eq!(
+            pipe.enqueue(
+                SpeechKind::Ordinary,
+                Admission::Ordinary,
+                "Should not speak while suspended",
+                &[],
+                &[],
+                None,
+                true,
+            ),
+            Err(PipelineError::Sink(SinkError::Unavailable))
+        );
+        pipe.resume().map_err(|e| format!("{e:?}"))?;
+        assert_eq!(pipe.audio_lifecycle(), AudioLifecycleState::Running);
+        pipe.recover_sink().map_err(|e| format!("{e:?}"))?;
+        assert_eq!(pipe.metrics().engine_recoveries, 1);
+        let after = pipe
+            .enqueue(
+                SpeechKind::Ordinary,
+                Admission::Ordinary,
+                "Recovered speech",
+                &[],
+                &[],
+                None,
+                true,
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(after.output_epoch > urgent.output_epoch);
         Ok(())
     }
 }

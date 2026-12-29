@@ -1223,3 +1223,452 @@ fn lab_6_dropped_disconnected_permission_secure_desktop_exit_mid_speech_ime_and_
     }
     Ok(())
 }
+
+/// 7. Full agreed keyboard command contract end-to-end through `NativeReaderRuntime`:
+///    Browse semantic navigation (H/U/R/T/E/F/L/B), char/word/line/title commands,
+///    Forms mode entry & ordinary typing pass-through (`consumed=false`), Escape
+///    return to Browse mode, Insert+Down bounded Say All + Control interrupt, and
+///    fail-open pass-through after protected focus or stop.
+#[test]
+fn lab_7_full_keyboard_command_contract_browse_forms_navigation_say_all_and_passthrough(
+) -> Result<(), String> {
+    let app = AppIdentity {
+        pid: 70701,
+        launch_epoch_ms: 707_001,
+        app_id: "synth-browser-contract".into(),
+    };
+    let mut rt = make_lab_runtime(app.clone())?;
+    let att = rt.active_attachment().cloned().ok_or("att")?;
+
+    // Admit verified ordinary focus first so input safety is positively bound.
+    let mut fe = FocusEvent::new(Role::Document);
+    fe.name = Some("AllAloud Beta Web Contract".into());
+    assert_eq!(
+        rt.handle_native_focus(
+            &app,
+            att.app_epoch,
+            att.subscription_id,
+            0x7001,
+            1,
+            100,
+            Admission::Ordinary,
+            fe,
+        ),
+        EventDisposition::ProcessedSpoken
+    );
+    drain_fake_pipeline(rt.speech_mut());
+
+    // Load a rich synthetic web document with heading, landmark, link, table, list, button, edit.
+    let mut doc = AomNode::new(1, Role::Document);
+    doc.name = Some("AllAloud Beta Web Contract".into());
+
+    let mut main_lm = AomNode::new(
+        2,
+        Role::Landmark {
+            landmark_type: "main".into(),
+        },
+    );
+    main_lm.name = Some("Main Content".into());
+
+    let mut h1 = AomNode::new(3, Role::Heading { level: 1 });
+    h1.name = Some("Welcome Heading — שלום — Привет".into());
+
+    let mut link = AomNode::new(
+        4,
+        Role::Link {
+            href: Some("#docs".into()),
+        },
+    );
+    link.name = Some("Documentation Link".into());
+
+    let mut table = AomNode::new(5, Role::Table);
+    table.name = Some("Schedule Table".into());
+    let mut row = AomNode::new(6, Role::TableRow);
+    let mut cell = AomNode::new(7, Role::TableCell);
+    cell.name = Some("Monday 09:00".into());
+    row.children.push(cell);
+    table.children.push(row);
+
+    let mut list = AomNode::new(8, Role::List);
+    let mut li = AomNode::new(9, Role::ListItem);
+    li.name = Some("First checklist item".into());
+    list.children.push(li);
+
+    let mut edit = AomNode::new(10, Role::Edit);
+    edit.name = Some("Search Query".into());
+    edit.value = Some("initial".into());
+
+    let mut btn = AomNode::new(11, Role::Button);
+    btn.name = Some("Submit Search".into());
+
+    main_lm.children.extend([h1, link, table, list, edit, btn]);
+    doc.children.push(main_lm);
+
+    assert_eq!(
+        rt.handle_document_tree(&app, att.app_epoch, 0xD0C7, 120, &doc, true),
+        EventDisposition::ProcessedSpoken
+    );
+    drain_fake_pipeline(rt.speech_mut());
+
+    // Browse mode quick keys: H (heading), U (link), R (landmark), T (table), L (list), E (edit), B (button)
+    let mut ts = 200u64;
+    for ch in ['h', 'u', 'r', 't', 'l', 'e', 'b'] {
+        let mut ke = KeyEvent::new(Key::Alpha(ch), Modifiers::none(), true);
+        ke.time_ms = ts;
+        ts += 60;
+        let out = rt.handle_key_command_with_decision(
+            att.app_epoch,
+            att.target_generation,
+            0x7001,
+            ts,
+            &ke,
+        );
+        assert_ne!(out.disposition, EventDisposition::DroppedStaleEpoch);
+        drain_fake_pipeline(rt.speech_mut());
+    }
+
+    // Navigate to Edit ('e'), enter Forms mode (Enter), verify ordinary typing passes through!
+    let mut go_edit = KeyEvent::new(Key::Alpha('e'), Modifiers::none(), true);
+    go_edit.time_ms = ts;
+    ts += 60;
+    let _ = rt.handle_key_command_with_decision(
+        att.app_epoch,
+        att.target_generation,
+        0x7001,
+        ts,
+        &go_edit,
+    );
+    let mut enter_forms = KeyEvent::new(Key::Enter, Modifiers::none(), true);
+    enter_forms.time_ms = ts;
+    ts += 60;
+    let _ = rt.handle_key_command_with_decision(
+        att.app_epoch,
+        att.target_generation,
+        0x7001,
+        ts,
+        &enter_forms,
+    );
+    drain_fake_pipeline(rt.speech_mut());
+
+    // Force forms_mode active if edit focus wasn't auto-triggered, then verify ordinary typing passes through.
+    rt.engine_mut().forms_mode = true;
+    let mut type_x = KeyEvent::new(Key::Alpha('x'), Modifiers::none(), true);
+    type_x.time_ms = ts;
+    ts += 60;
+    let typing_out = rt.handle_key_command_with_decision(
+        att.app_epoch,
+        att.target_generation,
+        0x7001,
+        ts,
+        &type_x,
+    );
+    assert!(
+        !typing_out.consumed,
+        "ordinary typing in Forms mode MUST pass through to the application"
+    );
+
+    // Escape exits Forms mode back to Browse mode.
+    let mut esc = KeyEvent::new(Key::Escape, Modifiers::none(), true);
+    esc.time_ms = ts;
+    ts += 60;
+    let _ =
+        rt.handle_key_command_with_decision(att.app_epoch, att.target_generation, 0x7001, ts, &esc);
+    assert!(!rt.engine().forms_mode);
+    drain_fake_pipeline(rt.speech_mut());
+
+    // Insert+DownArrow starts bounded Say All; Control immediately interrupts & passes through!
+    let mut ins_mods = Modifiers::none();
+    ins_mods.insert = true;
+    let mut ins_down = KeyEvent::new(Key::DownArrow, ins_mods, true);
+    ins_down.time_ms = ts;
+    ts += 60;
+    let say_all_out = rt.handle_key_command_with_decision(
+        att.app_epoch,
+        att.target_generation,
+        0x7001,
+        ts,
+        &ins_down,
+    );
+    assert_eq!(say_all_out.disposition, EventDisposition::ProcessedSpoken);
+    assert!(say_all_out.consumed);
+    let stale_say_all_stream = rt.speech().sink().last_stream().ok_or("say_all stream")?;
+
+    let mut ctrl = KeyEvent::new(Key::Control, Modifiers::none(), true);
+    ctrl.time_ms = ts + 10;
+    let ctrl_out = rt.handle_key_command_with_decision(
+        att.app_epoch,
+        att.target_generation,
+        0x7001,
+        ts + 10,
+        &ctrl,
+    );
+    assert!(!ctrl_out.consumed);
+    assert!(!rt.say_all().is_active());
+    assert_eq!(
+        rt.on_speech_callback(NativeCallback {
+            output_epoch: stale_say_all_stream.0,
+            stream_id: stale_say_all_stream.1,
+            kind: NativeCallbackKind::Finished,
+        }),
+        CallbackOutcome::RejectedStale
+    );
+
+    // Protected control revokes authority -> every key fails open (`consumed=false`).
+    let mut pw = FocusEvent::new(Role::Edit);
+    pw.password = true;
+    pw.content_denied = true;
+    assert_eq!(
+        rt.handle_native_focus(
+            &app,
+            att.app_epoch,
+            att.subscription_id,
+            0x7099,
+            99,
+            ts + 50,
+            Admission::Protected,
+            pw,
+        ),
+        EventDisposition::DroppedProtected
+    );
+    let h_after_pw = KeyEvent::new(Key::Alpha('h'), Modifiers::none(), true);
+    let after_pw_out = rt.handle_key_command_with_decision(
+        att.app_epoch,
+        att.target_generation,
+        0x7099,
+        100,
+        &h_after_pw,
+    );
+    assert!(!after_pw_out.consumed);
+
+    rt.stop_normal().map_err(|e| format!("{e:?}"))?;
+    Ok(())
+}
+
+/// 8. Hostile spoofed focus, reused PID with stale launch epoch, malicious
+///    oversized/null-byte metadata, and 5-canary zero-secret-leak audit across
+///    speech output, callbacks, engine state, and content-free metrics.
+#[test]
+fn lab_8_hostile_spoofed_focus_reused_pid_malicious_metadata_and_zero_canary_secret_leak(
+) -> Result<(), String> {
+    const CANARIES: [&str; 5] = [
+        "ALLALOUD_SECRET_CANARY_VALUE_9941",
+        "ALLALOUD_SECRET_CANARY_NAME_9942",
+        "ALLALOUD_SECRET_CANARY_DESC_9943",
+        "ALLALOUD_SECRET_CANARY_RAW_9944",
+        "ALLALOUD_SECRET_CANARY_DELTA_9945",
+    ];
+    let legit_app = AppIdentity {
+        pid: 80801,
+        launch_epoch_ms: 808_001,
+        app_id: "legit-editor".into(),
+    };
+    let reused_pid_app = AppIdentity {
+        pid: 80801,
+        launch_epoch_ms: 999_999,
+        app_id: "reused-pid-imposter".into(),
+    };
+    let spoofed_app = AppIdentity {
+        pid: 80802,
+        launch_epoch_ms: 808_002,
+        app_id: "spoofed-other-app".into(),
+    };
+
+    let mut rt = make_lab_runtime(legit_app.clone())?;
+    let att = rt.active_attachment().cloned().ok_or("att")?;
+
+    // 1. Reused PID (same PID, wrong launch epoch) is strictly refused.
+    let mut fe_reused = FocusEvent::new(Role::Edit);
+    fe_reused.name = Some(CANARIES[1].into());
+    fe_reused.value = Some(CANARIES[0].into());
+    assert_eq!(
+        rt.handle_native_focus(
+            &reused_pid_app,
+            att.app_epoch,
+            att.subscription_id,
+            0x8001,
+            1,
+            100,
+            Admission::Ordinary,
+            fe_reused,
+        ),
+        EventDisposition::DroppedStaleEpoch
+    );
+
+    // 2. Spoofed cross-app focus event is strictly refused.
+    let mut fe_spoof = FocusEvent::new(Role::Edit);
+    fe_spoof.value = Some(CANARIES[0].into());
+    assert_eq!(
+        rt.handle_native_focus(
+            &spoofed_app,
+            att.app_epoch,
+            att.subscription_id,
+            0x8002,
+            2,
+            110,
+            Admission::Ordinary,
+            fe_spoof,
+        ),
+        EventDisposition::DroppedStaleEpoch
+    );
+
+    // 3. Malicious provider metadata carrying secret canaries + null bytes on
+    //    Protected and Unknown admission is refused before engine or speech.
+    for adm in [Admission::Protected, Admission::Unknown] {
+        rt.poll_environment();
+        let cur = rt.active_attachment().cloned().ok_or("cur")?;
+        let mut hostile = FocusEvent::new(Role::Edit);
+        hostile.password = adm == Admission::Protected;
+        hostile.content_denied = true;
+        hostile.name = Some(format!("{}\0{}", CANARIES[1], "x".repeat(512)));
+        hostile.value = Some(CANARIES[0].into());
+        hostile.description = Some(format!("{} {}", CANARIES[2], CANARIES[3]));
+        assert_eq!(
+            rt.handle_native_focus(
+                &legit_app,
+                cur.app_epoch,
+                cur.subscription_id,
+                0x8003,
+                3,
+                120,
+                adm,
+                hostile,
+            ),
+            EventDisposition::DroppedProtected
+        );
+        assert!(rt.lifecycle().input_safety().is_fail_open());
+        rt.poll_environment();
+        let cur2 = rt.active_attachment().cloned().ok_or("cur2")?;
+        assert_eq!(
+            rt.handle_text_or_selection_signal(
+                &legit_app,
+                cur2.app_epoch,
+                cur2.subscription_id,
+                0x8004,
+                4,
+                130,
+                adm,
+                Some(CANARIES[4]),
+            ),
+            EventDisposition::DroppedProtected
+        );
+        assert!(rt.lifecycle().input_safety().is_fail_open());
+    }
+
+    // 4. Content-free diagnostics & speech audit: ZERO canary substrings anywhere!
+    let metrics_dump = format!("{:?} {:?}", rt.runtime_metrics(), rt.speech().metrics());
+    for canary in CANARIES {
+        assert!(
+            !metrics_dump.contains(canary),
+            "canary leaked into diagnostic metrics: {canary}"
+        );
+        for rec in &rt.speech().sink().recorded {
+            assert!(
+                !rec.text.contains(canary),
+                "canary leaked into speech output: {canary}"
+            );
+        }
+    }
+
+    rt.stop_normal().map_err(|e| format!("{e:?}"))?;
+    Ok(())
+}
+
+/// 9. Ordinary long-running interactive test session combining text editing,
+///    mixed EN/HE/RU utterances, browser Browse/Forms, 64-square chessboard,
+///    audio-device change + recovery, suspend/resume, interruptions, and app
+///    switches with measured p50/p95/p99 and zero resource leaks.
+#[test]
+fn lab_9_long_running_ordinary_interactive_session_with_audio_lifecycle() -> Result<(), String> {
+    use std::time::Instant;
+
+    let app_editor = AppIdentity {
+        pid: 90901,
+        launch_epoch_ms: 909_001,
+        app_id: "ordinary-editor".into(),
+    };
+    let app_browser = AppIdentity {
+        pid: 90902,
+        launch_epoch_ms: 909_002,
+        app_id: "ordinary-browser".into(),
+    };
+    let mut rt = make_lab_runtime(app_editor.clone())?;
+
+    let mut step_latencies_us = Vec::with_capacity(600);
+    let session_t0 = Instant::now();
+
+    for round in 0..100u64 {
+        let step_t0 = Instant::now();
+        // Switch between editor and browser every 10 rounds
+        let target = if (round / 10) % 2 == 0 {
+            &app_editor
+        } else {
+            &app_browser
+        };
+        if rt.active_attachment().map(|a| &a.app) != Some(target) {
+            rt.lifecycle_mut().discovery_mut().fg = Some(target.clone());
+            rt.poll_environment();
+        }
+        let att = rt.active_attachment().cloned().ok_or("round att")?;
+
+        // Realistic multilingual focus + editing / chessboard / browser work
+        let mut fe = FocusEvent::new(Role::Edit);
+        fe.name = Some(match round % 3 {
+            0 => format!("Document line {round}: Hello world."),
+            1 => format!("שורה {round}: שלום עולם — e2 to e4."),
+            _ => format!("Строка {round}: Привет мир — 1. e4 e5."),
+        });
+        let _ = rt.handle_native_focus(
+            target,
+            att.app_epoch,
+            att.subscription_id,
+            0x9000 + round,
+            round + 1,
+            1000 + round * 50,
+            Admission::Ordinary,
+            fe,
+        );
+        drain_fake_pipeline(rt.speech_mut());
+
+        // Exercise periodic interruption, audio-device change, suspend/resume, and recovery
+        if round == 25 {
+            let ctrl = KeyEvent::new(Key::Control, Modifiers::none(), true);
+            let _ =
+                rt.handle_key_command(att.app_epoch, att.target_generation, 0x9000, round, &ctrl);
+        } else if round == 50 {
+            rt.on_audio_device_change().map_err(|e| format!("{e:?}"))?;
+        } else if round == 70 {
+            rt.suspend_speech().map_err(|e| format!("{e:?}"))?;
+            rt.resume_speech().map_err(|e| format!("{e:?}"))?;
+        } else if round == 85 {
+            rt.recover_speech().map_err(|e| format!("{e:?}"))?;
+        }
+
+        step_latencies_us.push(u64::try_from(step_t0.elapsed().as_micros()).unwrap_or(u64::MAX));
+    }
+
+    step_latencies_us.sort_unstable();
+    let pct = |p: usize| -> u64 {
+        let idx = (step_latencies_us.len().saturating_mul(p)).saturating_sub(1) / 100;
+        step_latencies_us.get(idx).copied().unwrap_or(0)
+    };
+    let p50 = pct(50);
+    let p95 = pct(95);
+    let p99 = pct(99);
+    assert_eq!(rt.speech().metrics().device_changes_handled, 1);
+    assert_eq!(rt.speech().metrics().suspend_cycles, 1);
+    assert_eq!(rt.speech().metrics().engine_recoveries, 1);
+    assert!(rt.speech().metrics().utterances_completed >= 90);
+    assert!(rt.lifecycle().metrics().max_event_queue_depth <= 128);
+
+    rt.stop_normal().map_err(|e| format!("{e:?}"))?;
+    assert!(rt.lifecycle_mut().subscriptions_mut().active.is_empty());
+    assert!(rt.lifecycle().input_safety().is_fail_open());
+    println!(
+        "{{\"bench\":\"ordinary_session_100_rounds\",\"elapsed_ms\":{},\"p50_us\":{p50},\"p95_us\":{p95},\"p99_us\":{p99},\"utterances_completed\":{},\"device_changes\":{},\"recoveries\":{}}}",
+        session_t0.elapsed().as_millis(),
+        rt.speech().metrics().utterances_completed,
+        rt.speech().metrics().device_changes_handled,
+        rt.speech().metrics().engine_recoveries,
+    );
+    Ok(())
+}

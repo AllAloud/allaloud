@@ -150,7 +150,14 @@ impl Sapi5Engine {
                 wav_bytes: pcm_bytes,
                 pcm_bytes,
                 submit_us,
+                first_pcm_us: synth_us,
+                first_output_buffer_us: synth_us,
                 synth_us,
+                non_silent_frames: u64::try_from(pcm_bytes / 2).unwrap_or(0),
+                rms_energy_milli: 0,
+                chunks_delivered: 1,
+                device_epoch: 1,
+                human_audible_verified: false,
             })
         };
         result

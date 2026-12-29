@@ -222,14 +222,21 @@ struct RawBufferSynthResult {
     pcm_frames: u64,
     pcm_bytes: u64,
     submit_us: u64,
+    first_pcm_us: u64,
+    first_output_buffer_us: u64,
     synth_us: u64,
+    non_silent_frames: u64,
+    rms_energy_milli: u32,
+    chunks_delivered: u32,
+    device_epoch: u64,
     completed: bool,
     cancelled: bool,
 }
 
-/// Native macOS `AVSpeechSynthesizer` silent-to-memory synthesis receipt
-/// (`-writeUtterance:toBufferCallback:`). Proves real voice rendering and
-/// rate/volume readback without emitting audible sound.
+/// Native macOS `AVSpeechSynthesizer` silent-to-memory / isolated-capture
+/// synthesis receipt (`-writeUtterance:toBufferCallback:`). Proves real voice
+/// rendering, rate/volume readback, separated 5-stage timing, and non-silent
+/// waveform energy without emitting audible sound.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SilentBufferReceipt {
     pub voice_id: String,
@@ -239,7 +246,13 @@ pub struct SilentBufferReceipt {
     pub pcm_frames: u64,
     pub pcm_bytes: u64,
     pub submit_us: u64,
+    pub first_pcm_us: u64,
+    pub first_output_buffer_us: u64,
     pub synth_us: u64,
+    pub non_silent_frames: u64,
+    pub rms_energy_milli: u32,
+    pub chunks_delivered: u32,
+    pub device_epoch: u64,
 }
 
 extern "C" {
@@ -283,6 +296,11 @@ extern "C" {
         out_applied_volume: *mut f32,
     ) -> bool;
     fn aa_macos_speech_stop(handle: *mut c_void) -> bool;
+    fn aa_macos_speech_device_epoch(handle: *mut c_void) -> u64;
+    fn aa_macos_speech_notify_device_change(handle: *mut c_void) -> bool;
+    fn aa_macos_speech_suspend(handle: *mut c_void) -> bool;
+    fn aa_macos_speech_resume(handle: *mut c_void) -> bool;
+    fn aa_macos_speech_recover(handle: *mut c_void) -> bool;
     fn aa_macos_speech_synthesize_buffer(
         handle: *mut c_void,
         text_utf8: *const u8,
@@ -809,6 +827,7 @@ struct SpeechShared {
     queue: Mutex<Queue>,
     busy: AtomicBool,
     metrics: Mutex<SpeechMetrics>,
+    live_events: Mutex<std::collections::VecDeque<(u32, u64, u64)>>,
 }
 
 /// Verified local voice IDs for opt-in script-based EN/HE/RU switching.
@@ -897,6 +916,7 @@ impl NativeSpeechDriver {
             queue: Mutex::new(Queue::default()),
             busy: AtomicBool::new(false),
             metrics: Mutex::new(SpeechMetrics::default()),
+            live_events: Mutex::new(std::collections::VecDeque::with_capacity(64)),
         });
         let ctx = Box::into_raw(Box::new(Arc::clone(&shared)));
         extern "C" fn on_speech_event(
@@ -911,6 +931,11 @@ impl NativeSpeechDriver {
             }
             // SAFETY: ctx outlives the AVSpeechSynthesizer delegate.
             let shared = unsafe { &*(ctx as *const Arc<SpeechShared>) };
+            if let Ok(mut evs) = shared.live_events.lock() {
+                if evs.len() < 256 {
+                    evs.push_back((kind, generation, mark));
+                }
+            }
             let current_gen = shared.queue.lock().map(|q| q.generation()).unwrap_or(0);
             let is_current = generation == current_gen;
             if let Ok(mut m) = shared.metrics.lock() {
@@ -1207,6 +1232,121 @@ impl NativeSpeechDriver {
         }
     }
 
+    /// Monotonic audio-output device generation tracked by the CoreAudio listener.
+    pub fn device_epoch(&self) -> u64 {
+        // SAFETY: handle is valid for Self's lifetime.
+        unsafe { aa_macos_speech_device_epoch(self.handle) }
+    }
+
+    /// Handle an audio-device change by bumping `device_epoch` and stopping stale speech.
+    pub fn notify_device_change(&mut self) -> Result<(), ReaderError> {
+        self.shared.busy.store(false, Ordering::Release);
+        // SAFETY: handle is valid for Self's lifetime.
+        if unsafe { aa_macos_speech_notify_device_change(self.handle) } {
+            Ok(())
+        } else {
+            self.record_error();
+            Err(ReaderError::Unavailable)
+        }
+    }
+
+    pub fn suspend(&mut self) -> Result<(), ReaderError> {
+        self.shared.busy.store(false, Ordering::Release);
+        // SAFETY: handle is valid for Self's lifetime.
+        if unsafe { aa_macos_speech_suspend(self.handle) } {
+            Ok(())
+        } else {
+            self.record_error();
+            Err(ReaderError::Unavailable)
+        }
+    }
+
+    pub fn resume(&mut self) -> Result<(), ReaderError> {
+        // SAFETY: handle is valid for Self's lifetime.
+        if unsafe { aa_macos_speech_resume(self.handle) } {
+            Ok(())
+        } else {
+            self.record_error();
+            Err(ReaderError::Unavailable)
+        }
+    }
+
+    /// Recreate the underlying `AVSpeechSynthesizer` cleanly after a runtime/device fault.
+    pub fn recover(&mut self) -> Result<(), ReaderError> {
+        self.shared.busy.store(false, Ordering::Release);
+        // SAFETY: handle is valid for Self's lifetime.
+        if unsafe { aa_macos_speech_recover(self.handle) } {
+            Ok(())
+        } else {
+            self.record_error();
+            Err(ReaderError::Unavailable)
+        }
+    }
+
+    /// Speak one utterance directly with an exact verified local voice ID and
+    /// caller-supplied `(output_epoch, stream_id)` tags so delegate callbacks
+    /// bridge cleanly back into `MultilingualSpeechPipeline`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn speak_direct_with_voice(
+        &mut self,
+        text: &str,
+        voice_id: &str,
+        logical_rate: i16,
+        logical_volume: u16,
+        interrupt: bool,
+        output_epoch: u64,
+        stream_id: u64,
+    ) -> Result<(u32, u32), ReaderError> {
+        if !(-10..=10).contains(&logical_rate) || logical_volume > 100 {
+            return Err(ReaderError::Malformed);
+        }
+        let clean = text.replace(['\u{001d}', '\u{001e}'], "");
+        if clean.trim().is_empty() {
+            return Err(ReaderError::Malformed);
+        }
+        if !voice_exists(voice_id) {
+            return Err(ReaderError::InvalidVoice);
+        }
+        let av_rate = map_logical_rate_to_avspeech(logical_rate);
+        let av_vol = map_logical_volume_to_avspeech(u8::try_from(logical_volume).unwrap_or(100));
+        let mut applied_rate = 0.0f32;
+        let mut applied_volume = 0.0f32;
+        // SAFETY: valid UTF-8 slices and out pointers live through the synchronous call.
+        let ok = unsafe {
+            aa_macos_speech_speak(
+                self.handle,
+                clean.as_ptr(),
+                clean.len(),
+                voice_id.as_ptr(),
+                voice_id.len(),
+                av_rate,
+                av_vol,
+                self.pitch,
+                interrupt,
+                output_epoch,
+                stream_id,
+                &mut applied_rate,
+                &mut applied_volume,
+            )
+        };
+        if !ok {
+            self.record_error();
+            return Err(ReaderError::Unavailable);
+        }
+        let rate_milli = (applied_rate * 1000.0).round().max(0.0) as u32;
+        let vol_milli = (applied_volume * 1000.0).round().max(0.0) as u32;
+        if let Ok(mut m) = self.shared.metrics.lock() {
+            m.applied_rate_milli = Some(rate_milli);
+            m.applied_volume_milli = Some(vol_milli);
+        }
+        Ok((rate_milli, vol_milli))
+    }
+
+    /// Pop the next live `AVSpeechSynthesizerDelegate` event `(kind, output_epoch, stream_id)`.
+    pub fn pop_live_event(&self) -> Option<(u32, u64, u64)> {
+        self.shared.live_events.lock().ok()?.pop_front()
+    }
+
     /// Synthesize one utterance strictly into memory PCM buffers using Apple's
     /// native `AVSpeechSynthesizer -writeUtterance:toBufferCallback:`. Produces
     /// ZERO audible output while verifying real voice selection, rate/volume
@@ -1269,7 +1409,13 @@ impl NativeSpeechDriver {
             pcm_frames: raw.pcm_frames,
             pcm_bytes: raw.pcm_bytes,
             submit_us: raw.submit_us,
+            first_pcm_us: raw.first_pcm_us,
+            first_output_buffer_us: raw.first_output_buffer_us,
             synth_us: raw.synth_us,
+            non_silent_frames: raw.non_silent_frames,
+            rms_energy_milli: raw.rms_energy_milli,
+            chunks_delivered: raw.chunks_delivered,
+            device_epoch: raw.device_epoch,
         })
     }
 

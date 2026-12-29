@@ -14,10 +14,11 @@ pub use okur_language::{
     Hint, Language, Literal, Mode as LanguageMode, Profile, Provenance, Voice,
 };
 pub use pipeline::{
-    canonical_multilingual_settings, drain_fake_pipeline, CallbackOutcome, EnqueueReceipt,
-    FakeNativeSynthesizer, MultilingualSpeechPipeline, NativeCallback, NativeCallbackKind,
-    NativeSpeechSink, PipelineError, PipelineMetrics, PlannedChild, RecordedSpeech, SinkError,
-    SpeechKind, VerifiedTuning, MAX_CHILDREN_PER_UTTERANCE, MAX_PIPELINE_QUEUE,
+    canonical_multilingual_settings, drain_fake_pipeline, AudioDeliveryMetrics,
+    AudioLifecycleState, CallbackOutcome, EnqueueReceipt, FakeNativeSynthesizer,
+    MultilingualSpeechPipeline, NativeCallback, NativeCallbackKind, NativeSpeechSink,
+    PipelineError, PipelineMetrics, PlannedChild, RecordedSpeech, SinkError, SpeechKind,
+    SpeechPriority, VerifiedTuning, MAX_CHILDREN_PER_UTTERANCE, MAX_PIPELINE_QUEUE,
 };
 pub use profile::{
     classify_macos_avspeech_availability, classify_windows_onecore_availability,

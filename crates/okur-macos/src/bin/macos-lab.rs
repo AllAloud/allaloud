@@ -181,7 +181,7 @@ fn run() -> i32 {
                 app_id: "mac-beta-fixture-b".into(),
             };
 
-            let Ok(sink) = MacAvSpeechSink::new(MacAvSpeechMode::SilentBufferQualification) else {
+            let Ok(sink) = MacAvSpeechSink::new(MacAvSpeechMode::IsolatedAudioCapture) else {
                 println!(
                     "{{\"event\":\"macos_owned_fixture_lab\",\"passed\":false,\"reason\":\"avspeech-init-failed\"}}"
                 );
@@ -335,10 +335,13 @@ fn run() -> i32 {
             ) == EventDisposition::DroppedStaleEpoch;
             let ax_b_ok = scoped_read(pid_b, epoch_b, false).is_ok();
 
-            // Protected control check on App B suspends fail-open.
+            // Protected control check on App B with secret canary suspends fail-open.
+            const MAC_CANARY: &str = "ALLALOUD_MAC_SECRET_CANARY_9941";
             let mut pw_ev = okur_core::event::FocusEvent::new(okur_core::aom::Role::Edit);
             pw_ev.password = true;
             pw_ev.content_denied = true;
+            pw_ev.name = Some(MAC_CANARY.into());
+            pw_ev.value = Some(MAC_CANARY.into());
             let protected_refused = rt.handle_native_focus(
                 &app_b,
                 att_b.app_epoch,
@@ -351,23 +354,37 @@ fn run() -> i32 {
             ) == EventDisposition::DroppedProtected
                 && rt.lifecycle().input_safety().is_fail_open();
 
-            // Collect real AVSpeech submission/synthesis/cancel latency stats before teardown.
-            let mut sub_us: Vec<u64> = rt
+            // Exercise real CoreAudio device-change recovery + suspend/resume lifecycle.
+            let dev_epoch_before = rt.speech().sink().device_epoch();
+            let device_change_recovered = rt.on_audio_device_change().is_ok()
+                && rt.speech().sink().device_epoch() > dev_epoch_before;
+            let suspend_resume_ok = rt.suspend_speech().is_ok()
+                && rt.resume_speech().is_ok()
+                && rt.recover_speech().is_ok();
+            let secret_canary_leaked = rt
                 .speech()
                 .sink()
-                .samples
+                .recorded
                 .iter()
-                .map(|s| s.submit_us)
-                .collect();
-            let mut syn_us: Vec<u64> = rt
-                .speech()
-                .sink()
-                .samples
+                .any(|r| r.text.contains(MAC_CANARY));
+
+            // Collect separated 5-stage native AVSpeech telemetry before teardown.
+            let samples = &rt.speech().sink().samples;
+            let mut sub_us: Vec<u64> = samples.iter().map(|s| s.submit_us).collect();
+            let mut fpcm_us: Vec<u64> = samples.iter().map(|s| s.first_pcm_us).collect();
+            let mut fout_us: Vec<u64> = samples.iter().map(|s| s.first_output_buffer_us).collect();
+            let mut syn_us: Vec<u64> = samples.iter().map(|s| s.synth_us).collect();
+            let non_silent_frames_total: u64 = samples.iter().map(|s| s.non_silent_frames).sum();
+            let rms_energy_milli_max: u32 = samples
                 .iter()
-                .map(|s| s.synth_us)
-                .collect();
+                .map(|s| s.rms_energy_milli)
+                .max()
+                .unwrap_or(0);
+            let chunks_delivered_total: u32 = samples.iter().map(|s| s.chunks_delivered).sum();
             let cancel_acks = rt.speech().sink().cancel_ack_samples_us.clone();
             sub_us.sort_unstable();
+            fpcm_us.sort_unstable();
+            fout_us.sort_unstable();
             syn_us.sort_unstable();
             let pct = |v: &[u64], p: usize| -> u64 {
                 if v.is_empty() {
@@ -378,6 +395,10 @@ fn run() -> i32 {
             };
             let submit_p50_us = pct(&sub_us, 50);
             let submit_p95_us = pct(&sub_us, 95);
+            let first_pcm_p50_us = pct(&fpcm_us, 50);
+            let first_pcm_p95_us = pct(&fpcm_us, 95);
+            let first_output_buffer_p50_us = pct(&fout_us, 50);
+            let first_output_buffer_p95_us = pct(&fout_us, 95);
             let synth_p50_us = pct(&syn_us, 50);
             let synth_p95_us = pct(&syn_us, 95);
             let cancel_ack_max_us = cancel_acks.iter().copied().max().unwrap_or(0);
@@ -394,13 +415,18 @@ fn run() -> i32 {
                 && spoke_en_he_ru
                 && real_synth_samples >= 3
                 && total_pcm_bytes > 0
+                && non_silent_frames_total > 0
+                && rms_energy_milli_max > 0
                 && switched_to_b
                 && stale_a_rejected
                 && ax_b_ok
                 && protected_refused
+                && device_change_recovered
+                && suspend_resume_ok
+                && !secret_canary_leaked
                 && stopped_cleanly;
             println!(
-                "{{\"event\":\"macos_owned_fixture_lab\",\"passed\":{passed},\"observer_a_attached\":{observer_a_attached},\"fail_open_before_focus\":{fail_open_before_focus},\"ax_a_ok\":{ax_a_ok},\"admitted_on_verified_focus\":{admitted_on_verified_focus},\"spoke_en_he_ru\":{spoke_en_he_ru},\"real_avspeech_silent_buffers\":{real_synth_samples},\"total_pcm_bytes\":{total_pcm_bytes},\"submit_p50_us\":{submit_p50_us},\"submit_p95_us\":{submit_p95_us},\"synth_p50_us\":{synth_p50_us},\"synth_p95_us\":{synth_p95_us},\"cancel_ack_max_us\":{cancel_ack_max_us},\"switched_to_b\":{switched_to_b},\"stale_a_rejected\":{stale_a_rejected},\"ax_b_ok\":{ax_b_ok},\"protected_refused\":{protected_refused},\"stopped_cleanly\":{stopped_cleanly},\"audible_verified\":false}}"
+                "{{\"event\":\"macos_owned_fixture_lab\",\"passed\":{passed},\"observer_a_attached\":{observer_a_attached},\"fail_open_before_focus\":{fail_open_before_focus},\"ax_a_ok\":{ax_a_ok},\"admitted_on_verified_focus\":{admitted_on_verified_focus},\"spoke_en_he_ru\":{spoke_en_he_ru},\"real_avspeech_capture_buffers\":{real_synth_samples},\"total_pcm_bytes\":{total_pcm_bytes},\"non_silent_frames_total\":{non_silent_frames_total},\"rms_energy_milli_max\":{rms_energy_milli_max},\"chunks_delivered_total\":{chunks_delivered_total},\"submit_p50_us\":{submit_p50_us},\"submit_p95_us\":{submit_p95_us},\"first_pcm_p50_us\":{first_pcm_p50_us},\"first_pcm_p95_us\":{first_pcm_p95_us},\"first_output_buffer_p50_us\":{first_output_buffer_p50_us},\"first_output_buffer_p95_us\":{first_output_buffer_p95_us},\"synth_p50_us\":{synth_p50_us},\"synth_p95_us\":{synth_p95_us},\"cancel_ack_max_us\":{cancel_ack_max_us},\"device_change_recovered\":{device_change_recovered},\"suspend_resume_ok\":{suspend_resume_ok},\"secret_canary_leaked\":{secret_canary_leaked},\"switched_to_b\":{switched_to_b},\"stale_a_rejected\":{stale_a_rejected},\"ax_b_ok\":{ax_b_ok},\"protected_refused\":{protected_refused},\"stopped_cleanly\":{stopped_cleanly},\"audible_verified\":false}}"
             );
             if passed {
                 0
