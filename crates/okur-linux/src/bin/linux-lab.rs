@@ -677,7 +677,7 @@ fn run_qualify_fixture(pid_a: u32, pid_b: Option<u32>, x11_keys: bool) -> i32 {
                 Admission::Ordinary,
                 okur_core::event::FocusEvent::new(okur_core::aom::Role::Button),
             );
-            switch_ok = active_b && rt.lifecycle().subscriptions().active_count() == 1;
+            switch_ok = active_b && rt.lifecycle_mut().subscriptions_mut().active_count() == 1;
             stale_rejected_ok = stale_disp == EventDisposition::DroppedStaleEpoch;
         }
     }
@@ -791,7 +791,7 @@ fn run_qualify_fixture(pid_a: u32, pid_b: Option<u32>, x11_keys: bool) -> i32 {
 
     rt.emergency_retire(EmergencyReason::OwnerRequested);
     let clean_teardown =
-        rt.lifecycle().subscriptions().active_count() == 0 && authority.is_fail_open();
+        rt.lifecycle_mut().subscriptions_mut().active_count() == 0 && authority.is_fail_open();
 
     let passed = dbus_reconnect_ok
         && xa11y_probe.target_app_found
@@ -1106,8 +1106,9 @@ fn run_runtime_session(duration_ms: u64, scope_pid: Option<u32>) -> i32 {
     let stop_t0 = Instant::now();
     let stop_ok = rt.stop_normal().is_ok();
     let stop_us = u64::try_from(stop_t0.elapsed().as_micros()).unwrap_or(u64::MAX);
-    let clean =
-        stop_ok && rt.lifecycle().subscriptions().active_count() == 0 && authority.is_fail_open();
+    let clean = stop_ok
+        && rt.lifecycle_mut().subscriptions_mut().active_count() == 0
+        && authority.is_fail_open();
     println!(
         "{{\"passed\":{clean},\"wall_ms\":{},\"polls\":{polls},\"focus_events\":{focus_events},\"stop_us\":{stop_us}}}",
         started.elapsed().as_millis()
