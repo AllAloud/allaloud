@@ -227,11 +227,20 @@ static bool aa_emit(NSDictionary *event) {
         NSString *kind = aa_text(kindData[@"kind"]);
         BOOL enabled = [entry[@"enabled"] boolValue];
         if (!identifier.length || self.controls[identifier]) return NO;
-        if ([kind isEqualToString:@"button"]) {
+        BOOL isFooterButton = [identifier isEqualToString:@"reset_defaults"] ||
+                              [identifier isEqualToString:@"apply"] ||
+                              [identifier isEqualToString:@"cancel"] ||
+                              [identifier isEqualToString:@"ok"];
+        if ([kind isEqualToString:@"button"] && isFooterButton) {
             [buttons addObject:entry];
             continue;
         }
-        if ([kind isEqualToString:@"group"]) {
+        if ([kind isEqualToString:@"button"]) {
+            NSButton *actionBtn = [NSButton buttonWithTitle:label target:self action:@selector(pressed:)];
+            actionBtn.bezelStyle = NSBezelStyleRounded;
+            [self remember:actionBtn identifier:identifier kind:kind label:label enabled:enabled focusable:YES];
+            [form addArrangedSubview:actionBtn];
+        } else if ([kind isEqualToString:@"group"]) {
             NSTextField *group = aa_label(label, 14, NSFontWeightSemibold);
             [self remember:group identifier:identifier kind:kind label:label enabled:YES focusable:NO];
             [self addFullWidth:group to:form];

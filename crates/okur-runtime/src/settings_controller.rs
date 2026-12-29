@@ -9,6 +9,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use okur_core::settings::multilingual::{
     Language as ConfigLanguage, LanguageVoices, Mode as ConfigMode, MultilingualSettings, Provider,
@@ -19,10 +20,12 @@ use okur_core::settings::{Settings, SettingsStore};
 use okur_core::settings_layers::SettingsLayers;
 use okur_ui_model::{Control, ControlKind, DialogSpec, FromUi, ToUi, Value};
 
+use crate::lifecycle::{SessionOwnerLease, SessionOwnerRegistry};
 use crate::settings_file::SettingsFolder;
 use crate::speech::multilingual::{
     resolve_with_safe_fallback, Availability, FallbackAction, OwnedCatalogVoice, VoiceStatus,
 };
+use crate::SessionGate;
 
 pub const ISOLATED_MARKER: &str = ".allaloud-isolated-preview";
 pub const ISOLATED_MARKER_CONTENT: &str = "allaloud-isolated-settings-preview-v1\n";
@@ -54,6 +57,147 @@ const CTRL_READINESS_MODE: &str = "readiness.mode";
 const CTRL_READINESS_PERMS: &str = "readiness.permissions";
 const CTRL_READINESS_RECOVERY: &str = "readiness.recovery";
 const CTRL_READINESS_UNSUPPORTED: &str = "readiness.unsupported";
+const CTRL_SESSION_STATE: &str = "runtime.session_state";
+const CTRL_SESSION_DURATION: &str = "runtime.session_duration";
+const CTRL_SESSION_START: &str = "runtime.start_test_session";
+const CTRL_SESSION_STOP: &str = "runtime.stop_session";
+const CTRL_SESSION_EMERGENCY: &str = "runtime.emergency_stop";
+
+/// Live state reported by the single opt-in runtime session controller wired
+/// into the native macOS AppKit / Windows Win32 Control & Settings UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuntimeSessionControlState {
+    /// Default state: opt-in is OFF; no reader, hook, or speech is active.
+    Inactive,
+    /// Explicitly activated bounded test session (never unattended global hook).
+    TestSessionActive { duration_secs: u64, scope: String },
+    /// Bounded session retired normally with all subscriptions/leases released.
+    StoppedCleanly,
+    /// Independent emergency stop retired all subscriptions, hooks, and speech.
+    EmergencyStopped,
+}
+
+impl RuntimeSessionControlState {
+    pub fn is_active(&self) -> bool {
+        matches!(self, Self::TestSessionActive { .. })
+    }
+
+    pub fn summary_text(&self) -> String {
+        match self {
+            Self::Inactive => {
+                "Inactive (opt-in OFF by default; no live reader, audio, or global hook).".into()
+            }
+            Self::TestSessionActive {
+                duration_secs,
+                scope,
+            } => format!("Active bounded test session ({duration_secs}s limit; {scope})."),
+            Self::StoppedCleanly => {
+                "Stopped cleanly (0 active subscriptions; owner lease released).".into()
+            }
+            Self::EmergencyStopped => {
+                "Emergency stopped (fail-open input; all speech/subscriptions retired).".into()
+            }
+        }
+    }
+}
+
+/// Optional control bridge wiring the native Settings UI directly to the ONE
+/// runtime owner for explicit opt-in bounded test sessions and emergency stop.
+pub trait RuntimeSessionControlPort {
+    fn status(&self) -> RuntimeSessionControlState;
+    fn start_bounded_test_session(&mut self, duration_secs: u64) -> Result<String, String>;
+    fn stop_session(&mut self) -> Result<String, String>;
+    fn emergency_stop(&mut self) -> String;
+}
+
+/// Single-owner, opt-in bounded test session controller backed directly by
+/// [`SessionOwnerRegistry`] and [`SessionGate`]. Starts strictly `Inactive`
+/// (never activates global keyboard hooks, unsolicited audio, or permission
+/// prompts unattended).
+pub struct SingleOwnerTestSessionControl {
+    scope_label: String,
+    registry: Arc<SessionOwnerRegistry>,
+    lease: Option<SessionOwnerLease>,
+    gate: Option<Arc<SessionGate>>,
+    state: RuntimeSessionControlState,
+    next_session_id: u64,
+}
+
+impl SingleOwnerTestSessionControl {
+    pub fn new(scope_label: impl Into<String>, registry: Arc<SessionOwnerRegistry>) -> Self {
+        Self {
+            scope_label: scope_label.into(),
+            registry,
+            lease: None,
+            gate: None,
+            state: RuntimeSessionControlState::Inactive,
+            next_session_id: 1,
+        }
+    }
+
+    pub fn registry(&self) -> &Arc<SessionOwnerRegistry> {
+        &self.registry
+    }
+}
+
+impl Drop for SingleOwnerTestSessionControl {
+    fn drop(&mut self) {
+        if let Some(gate) = self.gate.take() {
+            gate.retire();
+        }
+        self.lease = None;
+    }
+}
+
+impl RuntimeSessionControlPort for SingleOwnerTestSessionControl {
+    fn status(&self) -> RuntimeSessionControlState {
+        self.state.clone()
+    }
+
+    fn start_bounded_test_session(&mut self, duration_secs: u64) -> Result<String, String> {
+        if !(1..=60).contains(&duration_secs) {
+            return Err("Refused: bounded test session duration must be 1–60 seconds.".into());
+        }
+        if self.state.is_active() || self.lease.is_some() {
+            return Err("A bounded test session is already active.".into());
+        }
+        let Ok(lease) = self.registry.try_claim() else {
+            return Err(
+                "Refused: another runtime owner already holds the single session lease.".into(),
+            );
+        };
+        let sid = self.next_session_id;
+        self.next_session_id = self.next_session_id.saturating_add(1).max(1);
+        self.gate = Some(SessionGate::new(sid));
+        self.lease = Some(lease);
+        self.state = RuntimeSessionControlState::TestSessionActive {
+            duration_secs,
+            scope: self.scope_label.clone(),
+        };
+        Ok(format!(
+            "Started bounded opt-in test session ({duration_secs}s limit; {}; no global hook).",
+            self.scope_label
+        ))
+    }
+
+    fn stop_session(&mut self) -> Result<String, String> {
+        if let Some(gate) = self.gate.take() {
+            gate.retire();
+        }
+        self.lease = None;
+        self.state = RuntimeSessionControlState::StoppedCleanly;
+        Ok("Bounded test session stopped cleanly; owner lease released.".into())
+    }
+
+    fn emergency_stop(&mut self) -> String {
+        if let Some(gate) = self.gate.take() {
+            gate.retire();
+        }
+        self.lease = None;
+        self.state = RuntimeSessionControlState::EmergencyStopped;
+        "Emergency stop completed: fail-open input restored and owner lease released.".into()
+    }
+}
 
 /// Concise, platform-supplied runtime & safety overview shown at the top of the
 /// native Control & Settings dialog on macOS (AppKit) and Windows (Win32 `#32770`).
@@ -289,6 +433,8 @@ pub struct CanonicalSettingsController {
     provider: Provider,
     catalog: Vec<OwnedCatalogVoice>,
     readiness: Option<RuntimeReadinessSummary>,
+    runtime_control: Option<Box<dyn RuntimeSessionControlPort>>,
+    selected_duration_idx: usize,
     committed: Settings,
     draft: Settings,
     profile: Option<CanonicalIsolatedProfile>,
@@ -308,7 +454,7 @@ impl CanonicalSettingsController {
         catalog: Vec<OwnedCatalogVoice>,
         profile: Option<CanonicalIsolatedProfile>,
     ) -> Self {
-        Self::with_readiness(provider, catalog, profile, None)
+        Self::with_readiness_and_control(provider, catalog, profile, None, None)
     }
 
     pub fn with_readiness(
@@ -316,6 +462,16 @@ impl CanonicalSettingsController {
         catalog: Vec<OwnedCatalogVoice>,
         profile: Option<CanonicalIsolatedProfile>,
         readiness: Option<RuntimeReadinessSummary>,
+    ) -> Self {
+        Self::with_readiness_and_control(provider, catalog, profile, readiness, None)
+    }
+
+    pub fn with_readiness_and_control(
+        provider: Provider,
+        catalog: Vec<OwnedCatalogVoice>,
+        profile: Option<CanonicalIsolatedProfile>,
+        readiness: Option<RuntimeReadinessSummary>,
+        runtime_control: Option<Box<dyn RuntimeSessionControlPort>>,
     ) -> Self {
         let (settings, load_status) = match profile.as_ref() {
             Some(p) => p
@@ -327,6 +483,8 @@ impl CanonicalSettingsController {
             provider,
             catalog,
             readiness,
+            runtime_control,
+            selected_duration_idx: 0,
             committed: settings.clone(),
             draft: settings,
             profile,
@@ -341,6 +499,18 @@ impl CanonicalSettingsController {
         };
         ctrl.rebuild_voice_options();
         ctrl
+    }
+
+    pub fn runtime_state(&self) -> Option<RuntimeSessionControlState> {
+        self.runtime_control.as_ref().map(|c| c.status())
+    }
+
+    fn selected_duration_secs(&self) -> u64 {
+        match self.selected_duration_idx {
+            1 => 30,
+            2 => 60,
+            _ => 15,
+        }
     }
 
     pub fn committed(&self) -> &Settings {
@@ -588,6 +758,56 @@ impl CanonicalSettingsController {
             ));
         }
 
+        if let Some(ref rt_ctrl) = self.runtime_control {
+            let st = rt_ctrl.status();
+            let active = st.is_active();
+            controls.push(control(
+                "session_control",
+                "Runtime Control (Opt-In Bounded Test Session)",
+                ControlKind::Group,
+                true,
+            ));
+            controls.push(control(
+                CTRL_SESSION_STATE,
+                "Runtime status",
+                ControlKind::Text {
+                    text: st.summary_text(),
+                },
+                true,
+            ));
+            controls.push(control(
+                CTRL_SESSION_DURATION,
+                "Bounded test duration",
+                ControlKind::Choice {
+                    options: vec![
+                        "15 seconds (bounded)".into(),
+                        "30 seconds (bounded)".into(),
+                        "60 seconds (bounded)".into(),
+                    ],
+                    selected: self.selected_duration_idx,
+                },
+                !active,
+            ));
+            controls.push(control(
+                CTRL_SESSION_START,
+                "Start Bounded Test Session",
+                ControlKind::Button { default: false },
+                !active,
+            ));
+            controls.push(control(
+                CTRL_SESSION_STOP,
+                "Stop Session",
+                ControlKind::Button { default: false },
+                active,
+            ));
+            controls.push(control(
+                CTRL_SESSION_EMERGENCY,
+                "Emergency Stop",
+                ControlKind::Button { default: false },
+                true,
+            ));
+        }
+
         // Speech group
         controls.push(control("speech", "Speech", ControlKind::Group, true));
         controls.push(control(
@@ -818,7 +1038,7 @@ impl CanonicalSettingsController {
     }
 
     fn status_messages(&self, id: u32) -> Vec<ToUi> {
-        vec![
+        let mut msgs = vec![
             ToUi::DialogSet {
                 id,
                 control: CTRL_ML_AVAILABILITY.into(),
@@ -834,7 +1054,32 @@ impl CanonicalSettingsController {
                 control: "apply".into(),
                 enabled: self.dirty(),
             },
-        ]
+        ];
+        if let Some(ref rt_ctrl) = self.runtime_control {
+            let st = rt_ctrl.status();
+            let active = st.is_active();
+            msgs.push(ToUi::DialogSet {
+                id,
+                control: CTRL_SESSION_STATE.into(),
+                value: Value::Text(st.summary_text()),
+            });
+            msgs.push(ToUi::DialogEnable {
+                id,
+                control: CTRL_SESSION_DURATION.into(),
+                enabled: !active,
+            });
+            msgs.push(ToUi::DialogEnable {
+                id,
+                control: CTRL_SESSION_START.into(),
+                enabled: !active,
+            });
+            msgs.push(ToUi::DialogEnable {
+                id,
+                control: CTRL_SESSION_STOP.into(),
+                enabled: active,
+            });
+        }
+        msgs
     }
 
     fn sync_all_controls(&self, id: u32) -> Vec<ToUi> {
@@ -1008,6 +1253,14 @@ impl CanonicalSettingsController {
                 self.open().into_iter().collect()
             }
             FromUi::DialogChanged { id, control, value } if self.active == Some(*id) => {
+                if control == CTRL_SESSION_DURATION {
+                    if let Value::Selected(idx) = value {
+                        if *idx <= 2 {
+                            self.selected_duration_idx = *idx;
+                        }
+                    }
+                    return self.status_messages(*id);
+                }
                 let mut changed = false;
                 if let Value::Selected(idx) = value {
                     changed = self.apply_voice_selection(control, *idx);
@@ -1028,6 +1281,35 @@ impl CanonicalSettingsController {
                     } else {
                         "No unapplied preview changes.".into()
                     };
+                }
+                self.status_messages(*id)
+            }
+            FromUi::DialogPressed { id, control }
+                if self.active == Some(*id) && control == CTRL_SESSION_START =>
+            {
+                let secs = self.selected_duration_secs();
+                if let Some(ref mut rt_ctrl) = self.runtime_control {
+                    self.status = match rt_ctrl.start_bounded_test_session(secs) {
+                        Ok(msg) | Err(msg) => msg,
+                    };
+                }
+                self.status_messages(*id)
+            }
+            FromUi::DialogPressed { id, control }
+                if self.active == Some(*id) && control == CTRL_SESSION_STOP =>
+            {
+                if let Some(ref mut rt_ctrl) = self.runtime_control {
+                    self.status = match rt_ctrl.stop_session() {
+                        Ok(msg) | Err(msg) => msg,
+                    };
+                }
+                self.status_messages(*id)
+            }
+            FromUi::DialogPressed { id, control }
+                if self.active == Some(*id) && control == CTRL_SESSION_EMERGENCY =>
+            {
+                if let Some(ref mut rt_ctrl) = self.runtime_control {
+                    self.status = rt_ctrl.emergency_stop();
                 }
                 self.status_messages(*id)
             }
@@ -1486,5 +1768,58 @@ mod tests {
             "[voice\nrate = ???"
         );
         Ok(())
+    }
+
+    #[test]
+    fn runtime_session_control_starts_off_enforces_single_owner_and_emergency_stops() {
+        let reg = SessionOwnerRegistry::new();
+        let control =
+            SingleOwnerTestSessionControl::new("silent-isolated-preview", Arc::clone(&reg));
+        let mut ctrl = CanonicalSettingsController::with_readiness_and_control(
+            Provider::MacAvSpeech,
+            sample_catalog(Provider::MacAvSpeech),
+            None,
+            None,
+            Some(Box::new(control)),
+        );
+        // Opt-in MUST start strictly OFF.
+        assert_eq!(
+            ctrl.runtime_state(),
+            Some(RuntimeSessionControlState::Inactive)
+        );
+        assert!(!reg.is_owned());
+        assert!(ctrl.open().is_some());
+
+        // Select 30s bounded duration and start opt-in test session.
+        ctrl.event(&change(1, CTRL_SESSION_DURATION, Value::Selected(1)));
+        ctrl.event(&press(1, CTRL_SESSION_START));
+        assert_eq!(
+            ctrl.runtime_state(),
+            Some(RuntimeSessionControlState::TestSessionActive {
+                duration_secs: 30,
+                scope: "silent-isolated-preview".into(),
+            })
+        );
+        assert!(reg.is_owned());
+        // Duplicate owner attempt MUST be refused while active.
+        assert!(reg.try_claim().is_err());
+
+        // Normal stop releases the single owner lease cleanly.
+        ctrl.event(&press(1, CTRL_SESSION_STOP));
+        assert_eq!(
+            ctrl.runtime_state(),
+            Some(RuntimeSessionControlState::StoppedCleanly)
+        );
+        assert!(!reg.is_owned());
+
+        // Restart and trigger independent Emergency Stop.
+        ctrl.event(&press(1, CTRL_SESSION_START));
+        assert!(reg.is_owned());
+        ctrl.event(&press(1, CTRL_SESSION_EMERGENCY));
+        assert_eq!(
+            ctrl.runtime_state(),
+            Some(RuntimeSessionControlState::EmergencyStopped)
+        );
+        assert!(!reg.is_owned());
     }
 }

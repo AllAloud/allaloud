@@ -7,8 +7,10 @@
 //! live screen reader, and strictly refuses unmarked profile directories.
 
 use okur_core::settings::multilingual::{Language as ConfigLanguage, Provider};
+use okur_runtime::lifecycle::SessionOwnerRegistry;
 use okur_runtime::settings_controller::{
     CanonicalIsolatedProfile, CanonicalSettingsController, RuntimeReadinessSummary,
+    RuntimeSessionControlState, SingleOwnerTestSessionControl,
 };
 use okur_runtime::speech::multilingual::{Availability, OwnedCatalogVoice};
 use okur_ui_model::{decode, encode, FromUi, ToUi, Value};
@@ -115,8 +117,15 @@ pub(crate) fn run_interactive(isolated_new: Option<&str>, isolated_reopen: Optio
         .filter(|v| v.availability == Availability::RemoteOnly)
         .count();
     let readiness = build_windows_readiness(provider, &catalog, remote_blocked, profile.is_some());
-    let mut ctrl =
-        CanonicalSettingsController::with_readiness(provider, catalog, profile, Some(readiness));
+    let owner_reg = SessionOwnerRegistry::new();
+    let rt_ctrl = SingleOwnerTestSessionControl::new("Windows isolated preview", owner_reg);
+    let mut ctrl = CanonicalSettingsController::with_readiness_and_control(
+        provider,
+        catalog,
+        profile,
+        Some(readiness),
+        Some(Box::new(rt_ctrl)),
+    );
     let Some(initial_show) = ctrl.open() else {
         return 1;
     };
@@ -220,6 +229,7 @@ pub(crate) fn run_headless_check() -> i32 {
 
     let mut wire_ok = false;
     let mut readiness_ok = false;
+    let mut runtime_control_ok = false;
     let mut persist_ok = false;
     let mut cancel_ok = false;
     let mut reset_ok = false;
@@ -235,18 +245,54 @@ pub(crate) fn run_headless_check() -> i32 {
 
     if let Ok(profile) = CanonicalIsolatedProfile::create(&dir) {
         simultaneous_refused = CanonicalIsolatedProfile::reopen(&dir).is_err();
-        let mut ctrl = CanonicalSettingsController::with_readiness(
+        let owner_reg = SessionOwnerRegistry::new();
+        let rt_ctrl =
+            SingleOwnerTestSessionControl::new("Windows headless check", owner_reg.clone());
+        let mut ctrl = CanonicalSettingsController::with_readiness_and_control(
             provider,
             catalog.clone(),
             Some(profile),
             Some(readiness),
+            Some(Box::new(rt_ctrl)),
         );
         if let Some(show) = ctrl.open() {
             if let ToUi::DialogShow { dialog } = &show {
                 readiness_ok = dialog.controls.iter().any(|c| c.id == "readiness.mode")
-                    && dialog.controls.iter().any(|c| c.id == "readiness.recovery");
+                    && dialog.controls.iter().any(|c| c.id == "readiness.recovery")
+                    && dialog
+                        .controls
+                        .iter()
+                        .any(|c| c.id == "runtime.emergency_stop");
             }
             wire_ok = encode(&show).is_ok();
+            let starts_off = ctrl.runtime_state() == Some(RuntimeSessionControlState::Inactive)
+                && !owner_reg.is_owned();
+            let _ = ctrl.event(&FromUi::DialogPressed {
+                id: 1,
+                control: "runtime.start_test_session".into(),
+            });
+            let active_owned =
+                ctrl.runtime_state().is_some_and(|s| s.is_active()) && owner_reg.is_owned();
+            let _ = ctrl.event(&FromUi::DialogPressed {
+                id: 1,
+                control: "runtime.stop_session".into(),
+            });
+            let stopped_released = ctrl.runtime_state()
+                == Some(RuntimeSessionControlState::StoppedCleanly)
+                && !owner_reg.is_owned();
+            let _ = ctrl.event(&FromUi::DialogPressed {
+                id: 1,
+                control: "runtime.start_test_session".into(),
+            });
+            let _ = ctrl.event(&FromUi::DialogPressed {
+                id: 1,
+                control: "runtime.emergency_stop".into(),
+            });
+            let emergency_released = ctrl.runtime_state()
+                == Some(RuntimeSessionControlState::EmergencyStopped)
+                && !owner_reg.is_owned();
+            runtime_control_ok =
+                starts_off && active_owned && stopped_released && emergency_released;
             let _ = ctrl.event(&FromUi::DialogChanged {
                 id: 1,
                 control: "voice.rate".into(),
@@ -323,6 +369,7 @@ pub(crate) fn run_headless_check() -> i32 {
     let passed = local_count > 0
         && wire_ok
         && readiness_ok
+        && runtime_control_ok
         && persist_ok
         && cancel_ok
         && reset_ok
@@ -330,7 +377,7 @@ pub(crate) fn run_headless_check() -> i32 {
         && unmarked_refused
         && corrupt_preserved;
     println!(
-        r#"{{"event":"windows_settings_headless_check","passed":{passed},"provider":"{}","local_voices":{local_count},"sapi5_remote_only_blocked":{remote_blocked},"wire_ok":{wire_ok},"readiness_ok":{readiness_ok},"persist_ok":{persist_ok},"cancel_ok":{cancel_ok},"reset_ok":{reset_ok},"simultaneous_refused":{simultaneous_refused},"unmarked_refused":{unmarked_refused},"corrupt_preserved":{corrupt_preserved}}}"#,
+        r#"{{"event":"windows_settings_headless_check","passed":{passed},"provider":"{}","local_voices":{local_count},"sapi5_remote_only_blocked":{remote_blocked},"wire_ok":{wire_ok},"readiness_ok":{readiness_ok},"runtime_control_ok":{runtime_control_ok},"persist_ok":{persist_ok},"cancel_ok":{cancel_ok},"reset_ok":{reset_ok},"simultaneous_refused":{simultaneous_refused},"unmarked_refused":{unmarked_refused},"corrupt_preserved":{corrupt_preserved}}}"#,
         provider.key()
     );
     if passed {

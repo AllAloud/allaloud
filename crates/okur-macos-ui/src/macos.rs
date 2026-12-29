@@ -3,7 +3,10 @@
 use okur_core::settings::multilingual::{Language as ConfigLanguage, Provider};
 use okur_macos_ui::preview::{IsolatedProfile, Preview};
 use okur_macos_ui::wire::{read_frame, WireError, WireState, MAX_FRAME_BYTES};
-use okur_runtime::settings_controller::RuntimeReadinessSummary;
+use okur_runtime::lifecycle::SessionOwnerRegistry;
+use okur_runtime::settings_controller::{
+    RuntimeReadinessSummary, RuntimeSessionControlState, SingleOwnerTestSessionControl,
+};
 use okur_runtime::speech::multilingual::{classify_macos_avspeech_availability, OwnedCatalogVoice};
 use okur_ui_model::{decode, encode, FromUi, ToUi};
 use std::cell::RefCell;
@@ -327,10 +330,13 @@ pub fn run() -> i32 {
             };
             let catalog = enumerate_macos_local_catalog();
             let (_ax, readiness) = build_macos_readiness(&catalog, profile.is_some());
-            Mode::Preview(Box::new(Preview::with_catalog_and_readiness(
+            let reg = SessionOwnerRegistry::new();
+            let rt_ctrl = SingleOwnerTestSessionControl::new("macOS isolated preview", reg);
+            Mode::Preview(Box::new(Preview::with_catalog_readiness_and_control(
                 profile,
                 catalog,
                 Some(readiness),
+                Some(Box::new(rt_ctrl)),
             )))
         }
         Some("--headless-check") if args.next().is_none() => {
@@ -388,20 +394,60 @@ fn run_headless_check() -> i32 {
     let mut wire = WireState::default();
     let mut wire_ok = false;
     let mut readiness_ok = false;
+    let mut runtime_control_ok = false;
     let mut persist_ok = false;
     let mut simultaneous_refused = false;
     let mut corrupt_preserved = false;
 
     if let Ok(profile) = IsolatedProfile::create(&dir) {
         simultaneous_refused = IsolatedProfile::reopen(&dir).is_err();
-        let mut preview =
-            Preview::with_catalog_and_readiness(Some(profile), catalog.clone(), Some(readiness));
+        let owner_reg = SessionOwnerRegistry::new();
+        let rt_ctrl = SingleOwnerTestSessionControl::new("macOS headless check", owner_reg.clone());
+        let mut preview = Preview::with_catalog_readiness_and_control(
+            Some(profile),
+            catalog.clone(),
+            Some(readiness),
+            Some(Box::new(rt_ctrl)),
+        );
         if let Some(show) = preview.open() {
             if let ToUi::DialogShow { dialog } = &show {
                 readiness_ok = dialog.controls.iter().any(|c| c.id == "readiness.mode")
-                    && dialog.controls.iter().any(|c| c.id == "readiness.recovery");
+                    && dialog.controls.iter().any(|c| c.id == "readiness.recovery")
+                    && dialog
+                        .controls
+                        .iter()
+                        .any(|c| c.id == "runtime.emergency_stop");
             }
             wire_ok = wire.incoming(show).is_ok();
+            // Exercise opt-in off by default -> start -> stop -> restart -> emergency stop.
+            let starts_off = preview.runtime_state() == Some(RuntimeSessionControlState::Inactive)
+                && !owner_reg.is_owned();
+            let _ = preview.event(&FromUi::DialogPressed {
+                id: 1,
+                control: "runtime.start_test_session".into(),
+            });
+            let active_owned =
+                preview.runtime_state().is_some_and(|s| s.is_active()) && owner_reg.is_owned();
+            let _ = preview.event(&FromUi::DialogPressed {
+                id: 1,
+                control: "runtime.stop_session".into(),
+            });
+            let stopped_released = preview.runtime_state()
+                == Some(RuntimeSessionControlState::StoppedCleanly)
+                && !owner_reg.is_owned();
+            let _ = preview.event(&FromUi::DialogPressed {
+                id: 1,
+                control: "runtime.start_test_session".into(),
+            });
+            let _ = preview.event(&FromUi::DialogPressed {
+                id: 1,
+                control: "runtime.emergency_stop".into(),
+            });
+            let emergency_released = preview.runtime_state()
+                == Some(RuntimeSessionControlState::EmergencyStopped)
+                && !owner_reg.is_owned();
+            runtime_control_ok =
+                starts_off && active_owned && stopped_released && emergency_released;
             let _ = preview.event(&FromUi::DialogChanged {
                 id: 1,
                 control: "voice.rate".into(),
@@ -457,11 +503,12 @@ fn run_headless_check() -> i32 {
     let passed = local_count > 0
         && wire_ok
         && readiness_ok
+        && runtime_control_ok
         && persist_ok
         && simultaneous_refused
         && corrupt_preserved;
     println!(
-        "{{\"event\":\"macos_ui_headless_check\",\"passed\":{passed},\"ax_trusted\":{ax_trusted},\"local_voices\":{local_count},\"wire_ok\":{wire_ok},\"readiness_ok\":{readiness_ok},\"persist_ok\":{persist_ok},\"simultaneous_refused\":{simultaneous_refused},\"corrupt_preserved\":{corrupt_preserved}}}"
+        "{{\"event\":\"macos_ui_headless_check\",\"passed\":{passed},\"ax_trusted\":{ax_trusted},\"local_voices\":{local_count},\"wire_ok\":{wire_ok},\"readiness_ok\":{readiness_ok},\"runtime_control_ok\":{runtime_control_ok},\"persist_ok\":{persist_ok},\"simultaneous_refused\":{simultaneous_refused},\"corrupt_preserved\":{corrupt_preserved}}}"
     );
     if passed {
         0
