@@ -817,6 +817,18 @@ impl AtspiBusClient {
         }
     }
 
+    fn map_dbus_action_err(op: &str, err: zbus::Error) -> ActionOutcome {
+        let text = err.to_string();
+        if text.contains("NotSupported")
+            || text.contains("UnknownMethod")
+            || text.contains("UnknownInterface")
+        {
+            ActionOutcome::NotSupported
+        } else {
+            ActionOutcome::Uncertain(format!("{op} error: {text}"))
+        }
+    }
+
     /// Semantic `org.a11y.atspi.Component.GrabFocus`.
     pub fn grab_focus(
         &self,
@@ -844,7 +856,7 @@ impl AtspiBusClient {
         {
             Ok(true) => ActionOutcome::Delivered,
             Ok(false) => ActionOutcome::NotSupported,
-            Err(e) => ActionOutcome::Uncertain(format!("GrabFocus error: {e}")),
+            Err(e) => Self::map_dbus_action_err("GrabFocus", e),
         }
     }
 
@@ -876,7 +888,7 @@ impl AtspiBusClient {
         {
             Ok(true) => ActionOutcome::Delivered,
             Ok(false) => ActionOutcome::Uncertain("DoAction returned false".into()),
-            Err(e) => ActionOutcome::Uncertain(format!("DoAction error: {e}")),
+            Err(e) => Self::map_dbus_action_err("DoAction", e),
         }
     }
 
@@ -908,7 +920,7 @@ impl AtspiBusClient {
         {
             Ok(true) => ActionOutcome::Delivered,
             Ok(false) => ActionOutcome::NotSupported,
-            Err(e) => ActionOutcome::Uncertain(format!("SetCaretOffset error: {e}")),
+            Err(e) => Self::map_dbus_action_err("SetCaretOffset", e),
         }
     }
 
@@ -940,7 +952,7 @@ impl AtspiBusClient {
         {
             Ok(true) => ActionOutcome::Delivered,
             Ok(false) => ActionOutcome::NotSupported,
-            Err(e) => ActionOutcome::Uncertain(format!("SelectChild error: {e}")),
+            Err(e) => Self::map_dbus_action_err("SelectChild", e),
         }
     }
 }
