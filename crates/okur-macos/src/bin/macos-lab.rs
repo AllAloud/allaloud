@@ -123,6 +123,256 @@ fn run() -> i32 {
                 }
             }
         }
+        Some("--qualify-owned-fixture") => {
+            let Some(pid_a) = args
+                .next()
+                .and_then(|v| v.parse::<i32>().ok())
+                .filter(|p| *p > 0)
+            else {
+                return 2;
+            };
+            let Some(pid_b) = args
+                .next()
+                .and_then(|v| v.parse::<i32>().ok())
+                .filter(|p| *p > 0)
+            else {
+                return 2;
+            };
+            if args.next().is_some() {
+                return 2;
+            }
+            use okur_core::settings::multilingual::{
+                Language as ConfigLanguage, Mode as ConfigMode, Provider,
+            };
+            use okur_macos::reader_native::{
+                app_launch_epoch_ms, scoped_read, AxNotification, TapAuthority,
+            };
+            use okur_macos::runtime_adapter::{
+                MacForegroundDiscovery, MacInputSafety, MacMetadataSpeechSink,
+                MacPerAppSubscriptions,
+            };
+            use okur_runtime::lifecycle::{
+                AppIdentity, DailyLifecyclePolicy, EventDisposition, InputSafetyPort,
+                SessionOwnerRegistry,
+            };
+            use okur_runtime::native_reader::NativeReaderRuntime;
+            use okur_runtime::speech::multilingual::{
+                canonical_multilingual_settings, Admission, NativeCallback, NativeCallbackKind,
+                NativeSpeechSink,
+            };
+            use okur_runtime::SessionGate;
+            use std::sync::{mpsc, Arc};
+
+            let (Some(epoch_a), Some(epoch_b)) =
+                (app_launch_epoch_ms(pid_a), app_launch_epoch_ms(pid_b))
+            else {
+                println!(
+                    "{{\"event\":\"macos_owned_fixture_lab\",\"passed\":false,\"reason\":\"missing-pid\"}}"
+                );
+                return 1;
+            };
+            let app_a = AppIdentity {
+                pid: u32::try_from(pid_a).unwrap_or(0),
+                launch_epoch_ms: epoch_a,
+                app_id: "mac-beta-fixture-a".into(),
+            };
+            let app_b = AppIdentity {
+                pid: u32::try_from(pid_b).unwrap_or(0),
+                launch_epoch_ms: epoch_b,
+                app_id: "mac-beta-fixture-b".into(),
+            };
+
+            let sink = MacMetadataSpeechSink::new_from_live_catalog();
+            let catalog = sink.catalog();
+            let pick = |lang: ConfigLanguage| {
+                catalog
+                    .iter()
+                    .find(|v| {
+                        v.is_verified_local()
+                            && !v.is_novelty
+                            && v.supported_language() == Some(lang)
+                    })
+                    .map(|v| v.opaque_id.clone())
+            };
+            let (Some(en_id), Some(he_id), Some(ru_id)) = (
+                pick(ConfigLanguage::English),
+                pick(ConfigLanguage::Hebrew),
+                pick(ConfigLanguage::Russian),
+            ) else {
+                println!(
+                    "{{\"event\":\"macos_owned_fixture_lab\",\"passed\":false,\"reason\":\"missing-local-voices\"}}"
+                );
+                return 1;
+            };
+
+            let settings = canonical_multilingual_settings(
+                Provider::MacAvSpeech,
+                ConfigMode::Auto,
+                ConfigLanguage::English,
+                Some(ConfigLanguage::English),
+                Some(&en_id),
+                Some(&he_id),
+                Some(&ru_id),
+                2,
+                -1,
+                1,
+                80,
+            );
+            let mut discovery = MacForegroundDiscovery::scoped_to_fixtures(vec![pid_a, pid_b]);
+            discovery.set_owned_fixture_target(Some(app_a.clone()));
+            let (ax_tx, _ax_rx) = mpsc::sync_channel::<AxNotification>(64);
+            let reg = SessionOwnerRegistry::new();
+            let gate = SessionGate::new(888);
+            let authority = Arc::new(TapAuthority::new());
+            let policy = DailyLifecyclePolicy {
+                opt_in_enabled: true,
+                ..DailyLifecyclePolicy::default()
+            };
+            let Ok((mut rt, _)) = NativeReaderRuntime::new(
+                policy,
+                Arc::clone(&reg),
+                gate,
+                discovery,
+                MacPerAppSubscriptions::new(ax_tx),
+                MacInputSafety::new(authority),
+                sink,
+                settings,
+            ) else {
+                return 1;
+            };
+            if rt.start().is_err() {
+                println!(
+                    "{{\"event\":\"macos_owned_fixture_lab\",\"passed\":false,\"reason\":\"start-failed\"}}"
+                );
+                return 1;
+            }
+            let Some(att_a1) = rt.active_attachment().cloned() else {
+                return 1;
+            };
+            let observer_a_attached = rt.lifecycle_mut().subscriptions_mut().active_count() == 1;
+
+            // Real scoped AX read of owned App A (non-focus-stealing background read, zero audio/tap).
+            let mut ax_a_ok = false;
+            let mut spoke_en_he_ru = false;
+            if let Ok(snap_a) = scoped_read(pid_a, epoch_a, false) {
+                let focus_a = snap_a.to_focus_event(1);
+                let disp = rt.handle_native_focus(
+                    &app_a,
+                    att_a1.app_epoch,
+                    att_a1.subscription_id,
+                    snap_a.element_hash,
+                    1,
+                    100,
+                    if snap_a.is_protected {
+                        Admission::Protected
+                    } else {
+                        Admission::Ordinary
+                    },
+                    focus_a,
+                );
+                ax_a_ok = disp == EventDisposition::ProcessedSpoken;
+                // Also test mixed EN/HE/RU text from real AX snapshot through the real MacMetadataSpeechSink!
+                if let Some(ref tc) = snap_a.text {
+                    let _ = rt.speech_mut().enqueue(
+                        okur_runtime::speech::multilingual::SpeechKind::Document,
+                        Admission::Ordinary,
+                        &tc.text,
+                        &[],
+                        &[],
+                        None,
+                        true,
+                    );
+                    for _ in 0..12 {
+                        let Some((ep, sid)) = rt.speech().sink().last_stream() else {
+                            break;
+                        };
+                        if !rt.speech().is_busy() {
+                            break;
+                        }
+                        let _ = rt.on_speech_callback(NativeCallback {
+                            output_epoch: ep,
+                            stream_id: sid,
+                            kind: NativeCallbackKind::Started,
+                        });
+                        let _ = rt.on_speech_callback(NativeCallback {
+                            output_epoch: ep,
+                            stream_id: sid,
+                            kind: NativeCallbackKind::Finished,
+                        });
+                        rt.speech_mut().sink_mut().mark_idle();
+                        let _ = rt.on_speech_callback(NativeCallback {
+                            output_epoch: ep,
+                            stream_id: sid,
+                            kind: NativeCallbackKind::BackingReleased,
+                        });
+                    }
+                    let recs = &rt.speech().sink().recorded;
+                    spoke_en_he_ru = recs.iter().any(|r| r.voice_id == en_id)
+                        && recs.iter().any(|r| r.voice_id == he_id)
+                        && recs.iter().any(|r| r.voice_id == ru_id);
+                }
+            }
+
+            // Switch A -> B: real AXObserver teardown on A, fresh AXObserver on B, stale A1 rejected!
+            rt.lifecycle_mut()
+                .discovery_mut()
+                .set_owned_fixture_target(Some(app_b.clone()));
+            rt.poll_environment();
+            let Some(att_b) = rt.active_attachment().cloned() else {
+                return 1;
+            };
+            let switched_to_b = att_b.app_epoch != att_a1.app_epoch
+                && rt.lifecycle_mut().subscriptions_mut().active_count() == 1;
+            let stale_a_rejected = rt.handle_native_focus(
+                &app_a,
+                att_a1.app_epoch,
+                att_a1.subscription_id,
+                99,
+                1,
+                200,
+                Admission::Ordinary,
+                okur_core::event::FocusEvent::new(okur_core::aom::Role::Button),
+            ) == EventDisposition::DroppedStaleEpoch;
+            let ax_b_ok = scoped_read(pid_b, epoch_b, false).is_ok();
+
+            // Protected control check on App B suspends fail-open.
+            let mut pw_ev = okur_core::event::FocusEvent::new(okur_core::aom::Role::Edit);
+            pw_ev.password = true;
+            pw_ev.content_denied = true;
+            let protected_refused = rt.handle_native_focus(
+                &app_b,
+                att_b.app_epoch,
+                att_b.subscription_id,
+                100,
+                1,
+                250,
+                Admission::Protected,
+                pw_ev,
+            ) == EventDisposition::DroppedProtected
+                && rt.lifecycle().input_safety().is_fail_open();
+
+            // Clean normal stop retires all AXObservers and releases owner lease.
+            let stopped_cleanly = rt.stop_normal().is_ok()
+                && rt.lifecycle_mut().subscriptions_mut().active_count() == 0
+                && !reg.is_owned();
+
+            let passed = observer_a_attached
+                && ax_a_ok
+                && spoke_en_he_ru
+                && switched_to_b
+                && stale_a_rejected
+                && ax_b_ok
+                && protected_refused
+                && stopped_cleanly;
+            println!(
+                "{{\"event\":\"macos_owned_fixture_lab\",\"passed\":{passed},\"observer_a_attached\":{observer_a_attached},\"ax_a_ok\":{ax_a_ok},\"spoke_en_he_ru\":{spoke_en_he_ru},\"switched_to_b\":{switched_to_b},\"stale_a_rejected\":{stale_a_rejected},\"ax_b_ok\":{ax_b_ok},\"protected_refused\":{protected_refused},\"stopped_cleanly\":{stopped_cleanly},\"audible_verified\":false}}"
+            );
+            if passed {
+                0
+            } else {
+                1
+            }
+        }
         Some("--qualify-multilingual-catalog") if args.next().is_none() => {
             let r = okur_macos::catalog::qualify_native_multilingual_catalog();
             println!(

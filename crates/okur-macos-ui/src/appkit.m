@@ -2,6 +2,7 @@
 // shared JSON protocol admission belong to Rust. No accessibility/input
 // acquisition, speech, private settings files or permission changes.
 #import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
 #import <AVFoundation/AVFoundation.h>
 #import <Foundation/Foundation.h>
 #import <dispatch/dispatch.h>
@@ -578,6 +579,11 @@ void aa_ui_list_voices(aa_ui_voice_cb cb, void *ctx) {
             (void)exception;
         }
     }
+}
+
+bool aa_ui_ax_is_trusted(void) {
+    // Strictly read-only query; never prompts or alters TCC permissions.
+    return AXIsProcessTrusted() ? true : false;
 }
 
 int aa_ui_run(bool preview) {

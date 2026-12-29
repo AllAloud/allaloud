@@ -16,3 +16,5 @@ pub mod window;
 pub mod native;
 #[cfg(target_os = "macos")]
 pub mod reader_native;
+#[cfg(target_os = "macos")]
+pub mod runtime_adapter;

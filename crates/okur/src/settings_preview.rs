@@ -6,9 +6,11 @@
 //! Never opens or alters a user's live settings profile, never activates a
 //! live screen reader, and strictly refuses unmarked profile directories.
 
-use okur_core::settings::multilingual::Provider;
-use okur_runtime::settings_controller::{CanonicalIsolatedProfile, CanonicalSettingsController};
-use okur_runtime::speech::multilingual::OwnedCatalogVoice;
+use okur_core::settings::multilingual::{Language as ConfigLanguage, Provider};
+use okur_runtime::settings_controller::{
+    CanonicalIsolatedProfile, CanonicalSettingsController, RuntimeReadinessSummary,
+};
+use okur_runtime::speech::multilingual::{Availability, OwnedCatalogVoice};
 use okur_ui_model::{decode, encode, FromUi, ToUi, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -23,6 +25,49 @@ fn enumerate_windows_catalog() -> (Provider, Vec<OwnedCatalogVoice>) {
     }
     let s5 = okur_windows::tts::enumerate_sapi5_catalog().unwrap_or_default();
     (Provider::WindowsSapi5, s5)
+}
+
+fn build_windows_readiness(
+    provider: Provider,
+    catalog: &[OwnedCatalogVoice],
+    remote_blocked: usize,
+    persistent: bool,
+) -> RuntimeReadinessSummary {
+    let local_total = catalog.iter().filter(|v| v.is_verified_local()).count();
+    let en = catalog
+        .iter()
+        .filter(|v| {
+            v.is_verified_local() && v.supported_language() == Some(ConfigLanguage::English)
+        })
+        .count();
+    let he = catalog
+        .iter()
+        .filter(|v| v.is_verified_local() && v.supported_language() == Some(ConfigLanguage::Hebrew))
+        .count();
+    let ru = catalog
+        .iter()
+        .filter(|v| {
+            v.is_verified_local() && v.supported_language() == Some(ConfigLanguage::Russian)
+        })
+        .count();
+    RuntimeReadinessSummary {
+        mode_summary: if persistent {
+            "Isolated persistent preview — live reader inactive; changes write only to the marked preview folder."
+                .into()
+        } else {
+            "In-memory settings preview — live reader inactive; changes discard on close.".into()
+        },
+        permissions_and_voices: format!(
+            "Provider: {}. Verified offline voices: {local_total} (EN {en}, HE {he}, RU {ru}); online-only blocked: {remote_blocked}.",
+            provider.key()
+        ),
+        shortcuts_and_recovery:
+            "Shortcuts: Tab/Shift+Tab navigate, Space toggle, Enter Done, Esc Cancel. Narrator/NVDA/JAWS stay active for independent recovery."
+                .into(),
+        unsupported_notice:
+            "Disabled in preview: global keyboard hook, SPI screen-reader flag, auto-start, UIAccess elevation, and online Edge/Natural voices."
+                .into(),
+    }
 }
 
 fn find_okur_ui_exe() -> Option<PathBuf> {
@@ -64,7 +109,14 @@ pub(crate) fn run_interactive(isolated_new: Option<&str>, isolated_reopen: Optio
     };
 
     let (provider, catalog) = enumerate_windows_catalog();
-    let mut ctrl = CanonicalSettingsController::new(provider, catalog, profile);
+    let remote_blocked = okur_windows::tts::enumerate_sapi5_catalog()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|v| v.availability == Availability::RemoteOnly)
+        .count();
+    let readiness = build_windows_readiness(provider, &catalog, remote_blocked, profile.is_some());
+    let mut ctrl =
+        CanonicalSettingsController::with_readiness(provider, catalog, profile, Some(readiness));
     let Some(initial_show) = ctrl.open() else {
         return 1;
     };
@@ -147,8 +199,9 @@ pub(crate) fn run_headless_check() -> i32 {
     let remote_blocked = okur_windows::tts::enumerate_sapi5_catalog()
         .unwrap_or_default()
         .into_iter()
-        .filter(|v| v.availability == okur_runtime::speech::multilingual::Availability::RemoteOnly)
+        .filter(|v| v.availability == Availability::RemoteOnly)
         .count();
+    let readiness = build_windows_readiness(provider, &catalog, remote_blocked, true);
 
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -166,6 +219,7 @@ pub(crate) fn run_headless_check() -> i32 {
     ));
 
     let mut wire_ok = false;
+    let mut readiness_ok = false;
     let mut persist_ok = false;
     let mut cancel_ok = false;
     let mut reset_ok = false;
@@ -181,8 +235,17 @@ pub(crate) fn run_headless_check() -> i32 {
 
     if let Ok(profile) = CanonicalIsolatedProfile::create(&dir) {
         simultaneous_refused = CanonicalIsolatedProfile::reopen(&dir).is_err();
-        let mut ctrl = CanonicalSettingsController::new(provider, catalog.clone(), Some(profile));
+        let mut ctrl = CanonicalSettingsController::with_readiness(
+            provider,
+            catalog.clone(),
+            Some(profile),
+            Some(readiness),
+        );
         if let Some(show) = ctrl.open() {
+            if let ToUi::DialogShow { dialog } = &show {
+                readiness_ok = dialog.controls.iter().any(|c| c.id == "readiness.mode")
+                    && dialog.controls.iter().any(|c| c.id == "readiness.recovery");
+            }
             wire_ok = encode(&show).is_ok();
             let _ = ctrl.event(&FromUi::DialogChanged {
                 id: 1,
@@ -259,6 +322,7 @@ pub(crate) fn run_headless_check() -> i32 {
 
     let passed = local_count > 0
         && wire_ok
+        && readiness_ok
         && persist_ok
         && cancel_ok
         && reset_ok
@@ -266,7 +330,7 @@ pub(crate) fn run_headless_check() -> i32 {
         && unmarked_refused
         && corrupt_preserved;
     println!(
-        r#"{{"event":"windows_settings_headless_check","passed":{passed},"provider":"{}","local_voices":{local_count},"sapi5_remote_only_blocked":{remote_blocked},"wire_ok":{wire_ok},"persist_ok":{persist_ok},"cancel_ok":{cancel_ok},"reset_ok":{reset_ok},"simultaneous_refused":{simultaneous_refused},"unmarked_refused":{unmarked_refused},"corrupt_preserved":{corrupt_preserved}}}"#,
+        r#"{{"event":"windows_settings_headless_check","passed":{passed},"provider":"{}","local_voices":{local_count},"sapi5_remote_only_blocked":{remote_blocked},"wire_ok":{wire_ok},"readiness_ok":{readiness_ok},"persist_ok":{persist_ok},"cancel_ok":{cancel_ok},"reset_ok":{reset_ok},"simultaneous_refused":{simultaneous_refused},"unmarked_refused":{unmarked_refused},"corrupt_preserved":{corrupt_preserved}}}"#,
         provider.key()
     );
     if passed {

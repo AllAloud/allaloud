@@ -15,4 +15,5 @@
 
 Local portable admission receipt: [2026-12-28](../../../docs/allaloud/multilingual-workspace-admission-20261228.md).
 Native convergence qualification receipt (catalog adapters, `MultilingualSpeechPipeline`, canonical macOS/Windows Settings UIs, multi-app lifecycle foundation, and release performance suite): [2026-12-29](../../../docs/allaloud/native-convergence-qualification-20261229.md).
+Consolidated closed-beta P0 acceptance ledger (unified `NativeReaderRuntime`, two-app owned native fixtures on macOS & Windows ARM64, Say All cursor cancellation, sustained 25k stress/RSS, and upstream `xa11y` privacy proposal): [2026-12-29](../../../docs/allaloud/closed-beta-acceptance-ledger-20261229.md).
 Tasks 2.2–3.1 remain open pending owner-supervised audible verification of per-language rate/volume/fallback switching, live Say All mark cursor tracking, physical Windows x64 evidence, and independent review/sign-off.

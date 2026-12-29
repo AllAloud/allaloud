@@ -402,7 +402,7 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
                     ev.key,
                     Key::DownArrow
                         | Key::UpArrow
-                        | Key::Alpha('H' | 'U' | 'F' | 'B' | 'L' | 'P')
+                        | Key::Alpha('H' | 'U' | 'R' | 'F' | 'E' | 'B' | 'L' | 'T' | 'P')
                         | Key::Enter
                         | Key::Escape
                 );

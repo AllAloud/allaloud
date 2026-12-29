@@ -27,6 +27,7 @@ pub mod notification_listener;
 pub mod ocr;
 pub mod process;
 pub mod registry;
+pub mod runtime_adapter;
 pub mod scoped_reader;
 pub mod screen_lines;
 pub mod signature;
@@ -70,6 +71,8 @@ pub fn init() {
     tracing::info!("okur-windows initialized");
 }
 
+#[cfg(test)]
+mod native_lab_tests;
 #[cfg(test)]
 mod xa11y_subscription_tests;
 

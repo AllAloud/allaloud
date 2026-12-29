@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>AllAloud Closed-Beta Web Qualification Fixture</title>
+</head>
+<body>
+  <header role="banner">
+    <h1>AllAloud Web Qualification Fixture</h1>
+    <nav aria-label="Fixture Sections">
+      <a href="#multilingual">Jump to Multilingual Section</a>
+      <a href="#controls">Jump to Form Controls</a>
+    </nav>
+  </header>
+  <main>
+    <section id="multilingual" aria-label="Multilingual Text">
+      <h2>Mixed Language Reading</h2>
+      <p>Order #42: Alpha beta gamma. A😀é — <span lang="he">שלום עולם</span> — <span lang="ru">Привет мир!</span></p>
+      <ul>
+        <li>First ordinary list item</li>
+        <li>Second ordinary list item</li>
+      </ul>
+    </section>
+    <section aria-label="Data Table">
+      <h2>Platform Matrix</h2>
+      <table>
+        <caption>Qualification Targets</caption>
+        <thead>
+          <tr><th scope="col">Platform</th><th scope="col">Status</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>macOS Apple Silicon</td><td>Supervised Beta</td></tr>
+          <tr><td>Windows 11 ARM64</td><td>Supervised Beta</td></tr>
+        </tbody>
+      </table>
+    </section>
+    <section id="controls" aria-label="Synthetic Form">
+      <h2>Synthetic Controls</h2>
+      <label for="note">Synthetic Note</label>
+      <input id="note" type="text" value="Editable fixture text">
+      <label for="pw">Synthetic Protected Field</label>
+      <input id="pw" type="password" value="synthetic-not-a-real-password">
+      <button id="mutate" type="button" onclick="document.getElementById('status').textContent='Updated synthetic status 2'">Update Dynamic Status</button>
+      <div id="status" role="status" aria-live="polite">Initial synthetic status 1</div>
+    </section>
+  </main>
+  <footer role="contentinfo">Synthetic fixture only. No personal data.</footer>
+</body>
+</html>

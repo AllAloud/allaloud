@@ -7,6 +7,7 @@ fn main() {
             .flag("-fobjc-exceptions")
             .compile("allaloud_macos_ui");
         println!("cargo:rustc-link-lib=framework=AppKit");
+        println!("cargo:rustc-link-lib=framework=ApplicationServices");
         println!("cargo:rustc-link-lib=framework=AVFAudio");
         println!("cargo:rustc-link-lib=framework=Foundation");
     }

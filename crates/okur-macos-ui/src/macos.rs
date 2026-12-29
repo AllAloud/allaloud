@@ -1,8 +1,9 @@
 //! Rust owns framing, protocol admission and the preview's settings. The
 //! exception-contained AppKit bridge only renders state and reports events.
-use okur_core::settings::multilingual::Provider;
+use okur_core::settings::multilingual::{Language as ConfigLanguage, Provider};
 use okur_macos_ui::preview::{IsolatedProfile, Preview};
 use okur_macos_ui::wire::{read_frame, WireError, WireState, MAX_FRAME_BYTES};
+use okur_runtime::settings_controller::RuntimeReadinessSummary;
 use okur_runtime::speech::multilingual::{classify_macos_avspeech_availability, OwnedCatalogVoice};
 use okur_ui_model::{decode, encode, FromUi, ToUi};
 use std::cell::RefCell;
@@ -21,6 +22,51 @@ extern "C" {
     fn aa_ui_stop();
     fn aa_ui_eof();
     fn aa_ui_list_voices(cb: VoiceListCb, ctx: *mut c_void);
+    fn aa_ui_ax_is_trusted() -> bool;
+}
+
+fn build_macos_readiness(
+    catalog: &[OwnedCatalogVoice],
+    persistent: bool,
+) -> (bool, RuntimeReadinessSummary) {
+    // SAFETY: read-only AXIsProcessTrusted() query; never prompts TCC.
+    let ax_trusted = unsafe { aa_ui_ax_is_trusted() };
+    let local_total = catalog.iter().filter(|v| v.is_verified_local()).count();
+    let en = catalog
+        .iter()
+        .filter(|v| {
+            v.is_verified_local() && v.supported_language() == Some(ConfigLanguage::English)
+        })
+        .count();
+    let he = catalog
+        .iter()
+        .filter(|v| v.is_verified_local() && v.supported_language() == Some(ConfigLanguage::Hebrew))
+        .count();
+    let ru = catalog
+        .iter()
+        .filter(|v| {
+            v.is_verified_local() && v.supported_language() == Some(ConfigLanguage::Russian)
+        })
+        .count();
+    let summary = RuntimeReadinessSummary {
+        mode_summary: if persistent {
+            "Isolated persistent preview — live reader inactive; changes write only to the marked preview folder."
+                .into()
+        } else {
+            "In-memory settings preview — live reader inactive; changes discard on quit.".into()
+        },
+        permissions_and_voices: format!(
+            "Accessibility trust: {}. Verified offline AVSpeech voices: {local_total} (EN {en}, HE {he}, RU {ru}).",
+            if ax_trusted { "granted" } else { "not granted (not requested by preview)" }
+        ),
+        shortcuts_and_recovery:
+            "Shortcuts: Cmd+, Settings, Cmd+Q Quit, Esc Cancel, Enter Done. VoiceOver stays active for independent recovery."
+                .into(),
+        unsupported_notice:
+            "Disabled in preview: global keyboard tap, automatic login start, live reader activation, and online-only voices."
+                .into(),
+    };
+    (ax_trusted, summary)
 }
 
 fn enumerate_macos_local_catalog() -> Vec<OwnedCatalogVoice> {
@@ -280,7 +326,12 @@ pub fn run() -> i32 {
                 Some(_) => return 2,
             };
             let catalog = enumerate_macos_local_catalog();
-            Mode::Preview(Box::new(Preview::with_catalog(profile, catalog)))
+            let (_ax, readiness) = build_macos_readiness(&catalog, profile.is_some());
+            Mode::Preview(Box::new(Preview::with_catalog_and_readiness(
+                profile,
+                catalog,
+                Some(readiness),
+            )))
         }
         Some("--headless-check") if args.next().is_none() => {
             return run_headless_check();
@@ -322,6 +373,7 @@ fn run_headless_check() -> i32 {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     let catalog = enumerate_macos_local_catalog();
+    let (ax_trusted, readiness) = build_macos_readiness(&catalog, true);
     let local_count = catalog.iter().filter(|v| v.is_verified_local()).count();
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -335,14 +387,20 @@ fn run_headless_check() -> i32 {
     ));
     let mut wire = WireState::default();
     let mut wire_ok = false;
+    let mut readiness_ok = false;
     let mut persist_ok = false;
     let mut simultaneous_refused = false;
     let mut corrupt_preserved = false;
 
     if let Ok(profile) = IsolatedProfile::create(&dir) {
         simultaneous_refused = IsolatedProfile::reopen(&dir).is_err();
-        let mut preview = Preview::with_catalog(Some(profile), catalog.clone());
+        let mut preview =
+            Preview::with_catalog_and_readiness(Some(profile), catalog.clone(), Some(readiness));
         if let Some(show) = preview.open() {
+            if let ToUi::DialogShow { dialog } = &show {
+                readiness_ok = dialog.controls.iter().any(|c| c.id == "readiness.mode")
+                    && dialog.controls.iter().any(|c| c.id == "readiness.recovery");
+            }
             wire_ok = wire.incoming(show).is_ok();
             let _ = preview.event(&FromUi::DialogChanged {
                 id: 1,
@@ -396,10 +454,14 @@ fn run_headless_check() -> i32 {
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
-    let passed =
-        local_count > 0 && wire_ok && persist_ok && simultaneous_refused && corrupt_preserved;
+    let passed = local_count > 0
+        && wire_ok
+        && readiness_ok
+        && persist_ok
+        && simultaneous_refused
+        && corrupt_preserved;
     println!(
-        "{{\"event\":\"macos_ui_headless_check\",\"passed\":{passed},\"local_voices\":{local_count},\"wire_ok\":{wire_ok},\"persist_ok\":{persist_ok},\"simultaneous_refused\":{simultaneous_refused},\"corrupt_preserved\":{corrupt_preserved}}}"
+        "{{\"event\":\"macos_ui_headless_check\",\"passed\":{passed},\"ax_trusted\":{ax_trusted},\"local_voices\":{local_count},\"wire_ok\":{wire_ok},\"readiness_ok\":{readiness_ok},\"persist_ok\":{persist_ok},\"simultaneous_refused\":{simultaneous_refused},\"corrupt_preserved\":{corrupt_preserved}}}"
     );
     if passed {
         0

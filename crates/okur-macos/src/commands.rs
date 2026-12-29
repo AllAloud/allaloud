@@ -126,9 +126,12 @@ pub enum BrowseCommand {
     PrevLine,
     Heading { reverse: bool },
     Link { reverse: bool },
+    Landmark { reverse: bool },
     Form { reverse: bool },
+    Edit { reverse: bool },
     Button { reverse: bool },
     List { reverse: bool },
+    Table { reverse: bool },
     Paragraph { reverse: bool },
     Activate,
     ExitFormsMode,
@@ -148,6 +151,9 @@ impl BrowseCommand {
             35 => Some(7),  // P
             36 => Some(8),  // Return
             53 => Some(9),  // Escape
+            15 => Some(10), // R (Landmark/Region)
+            17 => Some(11), // T (Table)
+            14 => Some(12), // E (Edit)
             _ => None,
         }
     }
@@ -169,9 +175,12 @@ impl BrowseCommand {
             126 if !shift => Some(Self::PrevLine),
             4 => Some(Self::Heading { reverse: shift }),
             32 => Some(Self::Link { reverse: shift }),
+            15 => Some(Self::Landmark { reverse: shift }),
             3 => Some(Self::Form { reverse: shift }),
+            14 => Some(Self::Edit { reverse: shift }),
             11 => Some(Self::Button { reverse: shift }),
             37 => Some(Self::List { reverse: shift }),
+            17 => Some(Self::Table { reverse: shift }),
             35 => Some(Self::Paragraph { reverse: shift }),
             36 if !shift => Some(Self::Activate),
             53 if !shift => Some(Self::ExitFormsMode),
@@ -189,9 +198,12 @@ impl BrowseCommand {
             Self::PrevLine => KeyEvent::new(Key::UpArrow, Modifiers::none(), true),
             Self::Heading { reverse } => KeyEvent::new(Key::Alpha('H'), m(reverse), true),
             Self::Link { reverse } => KeyEvent::new(Key::Alpha('U'), m(reverse), true),
+            Self::Landmark { reverse } => KeyEvent::new(Key::Alpha('R'), m(reverse), true),
             Self::Form { reverse } => KeyEvent::new(Key::Alpha('F'), m(reverse), true),
+            Self::Edit { reverse } => KeyEvent::new(Key::Alpha('E'), m(reverse), true),
             Self::Button { reverse } => KeyEvent::new(Key::Alpha('B'), m(reverse), true),
             Self::List { reverse } => KeyEvent::new(Key::Alpha('L'), m(reverse), true),
+            Self::Table { reverse } => KeyEvent::new(Key::Alpha('T'), m(reverse), true),
             Self::Paragraph { reverse } => KeyEvent::new(Key::Alpha('P'), m(reverse), true),
             Self::Activate => KeyEvent::new(Key::Enter, Modifiers::none(), true),
             Self::ExitFormsMode => KeyEvent::new(Key::Escape, Modifiers::none(), true),
@@ -269,10 +281,24 @@ mod tests {
             Some(BrowseCommand::Form { reverse: false })
         );
         assert_eq!(
+            BrowseCommand::from_native(15, 0, false),
+            Some(BrowseCommand::Landmark { reverse: false })
+        );
+        assert_eq!(
+            BrowseCommand::from_native(17, 1 << 17, false),
+            Some(BrowseCommand::Table { reverse: true })
+        );
+        assert_eq!(
+            BrowseCommand::from_native(14, 0, false),
+            Some(BrowseCommand::Edit { reverse: false })
+        );
+        assert_eq!(
             BrowseCommand::from_native(36, 0, false),
             Some(BrowseCommand::Activate)
         );
         // Native Command/Ctrl/Option shortcuts MUST pass through untouched.
+        assert_eq!(BrowseCommand::from_native(15, 1 << 20, false), None); // Cmd+R
+        assert_eq!(BrowseCommand::from_native(17, 1 << 20, false), None); // Cmd+T
         assert_eq!(BrowseCommand::from_native(4, 1 << 20, false), None); // Cmd+H
         assert_eq!(BrowseCommand::from_native(3, 1 << 20, false), None); // Cmd+F
         assert_eq!(BrowseCommand::from_native(37, 1 << 20, false), None); // Cmd+L

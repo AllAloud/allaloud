@@ -39,9 +39,15 @@ pub fn map_ax_web_role(role: &str, subrole: Option<&str>, heading_level: u8) -> 
         "AXList" => Role::List,
         "AXStaticText" => Role::Text,
         "AXImage" => Role::Image,
-        "AXTable" => Role::Table,
+        "AXTable" | "AXGrid" => Role::Table,
         "AXRow" => Role::TableRow,
         "AXCell" => Role::TableCell,
+        "AXColumnHeader" | "AXRowHeader" => Role::TableCell,
+        "AXDialog" | "AXSheet" | "AXWebDialog" => Role::Dialog,
+        "AXMenu" | "AXMenuBar" => Role::MenuBar,
+        "AXMenuItem" => Role::MenuItem,
+        "AXOutline" => Role::Tree,
+        "AXOutlineRow" => Role::TreeItem,
         "AXTabGroup" => Role::TabList,
         "AXTab" => Role::Tab,
         "AXGroup" => match subrole {
@@ -60,8 +66,15 @@ pub fn map_ax_web_role(role: &str, subrole: Option<&str>, heading_level: u8) -> 
             Some("AXLandmarkSearch") => Role::Landmark {
                 landmark_type: "search".into(),
             },
+            Some("AXLandmarkRegion") => Role::Landmark {
+                landmark_type: "region".into(),
+            },
+            Some("AXLandmarkComplementary") => Role::Landmark {
+                landmark_type: "complementary".into(),
+            },
             Some("AXDocumentNote" | "AXDocumentArticle") => Role::Paragraph,
             Some("AXListItem") => Role::ListItem,
+            Some("AXApplicationDialog") => Role::Dialog,
             _ => Role::Group,
         },
         _ => match subrole {

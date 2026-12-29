@@ -33,6 +33,7 @@ jobs:
         run: |
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/packaging -v
           bash -n tests/packaging/build-macos-settings-preview.sh
+          bash -n tests/macos/build-beta-fixture.sh
       - name: Ensure reference corpus has not been rewritten
         run: |
           bash .agents/scripts/check-reference-separation.sh origin/main..HEAD
@@ -56,6 +57,7 @@ jobs:
         run: |
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/packaging -v
           bash -n tests/packaging/build-macos-settings-preview.sh
+          bash -n tests/macos/build-beta-fixture.sh
       - run: cargo test --locked -p okur-core -p okur-runtime -p okur-model -p okur-windows-model -p okur-linux-model -p okur-corpus -p okur-ui-model
       - name: Opt-in multilingual routing, settings controller, multi-app lifecycle, and portable oracle
         run: |

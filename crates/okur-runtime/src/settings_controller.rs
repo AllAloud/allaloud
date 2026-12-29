@@ -50,6 +50,20 @@ const CTRL_ML_RU_RATE: &str = "voice.multilingual.ru_rate";
 const CTRL_ML_AVAILABILITY: &str = "voice.multilingual.availability";
 const CTRL_STATUS: &str = "preview.status";
 const CTRL_RESET: &str = "reset_defaults";
+const CTRL_READINESS_MODE: &str = "readiness.mode";
+const CTRL_READINESS_PERMS: &str = "readiness.permissions";
+const CTRL_READINESS_RECOVERY: &str = "readiness.recovery";
+const CTRL_READINESS_UNSUPPORTED: &str = "readiness.unsupported";
+
+/// Concise, platform-supplied runtime & safety overview shown at the top of the
+/// native Control & Settings dialog on macOS (AppKit) and Windows (Win32 `#32770`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeReadinessSummary {
+    pub mode_summary: String,
+    pub permissions_and_voices: String,
+    pub shortcuts_and_recovery: String,
+    pub unsupported_notice: String,
+}
 
 /// Outcome of inspecting `settings.toml` inside an isolated profile directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -274,6 +288,7 @@ struct VoiceOption {
 pub struct CanonicalSettingsController {
     provider: Provider,
     catalog: Vec<OwnedCatalogVoice>,
+    readiness: Option<RuntimeReadinessSummary>,
     committed: Settings,
     draft: Settings,
     profile: Option<CanonicalIsolatedProfile>,
@@ -293,6 +308,15 @@ impl CanonicalSettingsController {
         catalog: Vec<OwnedCatalogVoice>,
         profile: Option<CanonicalIsolatedProfile>,
     ) -> Self {
+        Self::with_readiness(provider, catalog, profile, None)
+    }
+
+    pub fn with_readiness(
+        provider: Provider,
+        catalog: Vec<OwnedCatalogVoice>,
+        profile: Option<CanonicalIsolatedProfile>,
+        readiness: Option<RuntimeReadinessSummary>,
+    ) -> Self {
         let (settings, load_status) = match profile.as_ref() {
             Some(p) => p
                 .load_with_status()
@@ -302,6 +326,7 @@ impl CanonicalSettingsController {
         let mut ctrl = Self {
             provider,
             catalog,
+            readiness,
             committed: settings.clone(),
             draft: settings,
             profile,
@@ -521,6 +546,47 @@ impl CanonicalSettingsController {
             },
             true,
         )];
+
+        if let Some(readiness) = &self.readiness {
+            controls.push(control(
+                "overview",
+                "Overview & Safety",
+                ControlKind::Group,
+                true,
+            ));
+            controls.push(control(
+                CTRL_READINESS_MODE,
+                "Mode",
+                ControlKind::Note {
+                    text: readiness.mode_summary.clone(),
+                },
+                true,
+            ));
+            controls.push(control(
+                CTRL_READINESS_PERMS,
+                "Permissions & voices",
+                ControlKind::Note {
+                    text: readiness.permissions_and_voices.clone(),
+                },
+                true,
+            ));
+            controls.push(control(
+                CTRL_READINESS_RECOVERY,
+                "Shortcuts & recovery",
+                ControlKind::Note {
+                    text: readiness.shortcuts_and_recovery.clone(),
+                },
+                true,
+            ));
+            controls.push(control(
+                CTRL_READINESS_UNSUPPORTED,
+                "Not active in preview",
+                ControlKind::Note {
+                    text: readiness.unsupported_notice.clone(),
+                },
+                true,
+            ));
+        }
 
         // Speech group
         controls.push(control("speech", "Speech", ControlKind::Group, true));

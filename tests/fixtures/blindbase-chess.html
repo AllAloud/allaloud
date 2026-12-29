@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>AllAloud Synthetic Accessible Chess Fixture</title>
+</head>
+<body>
+  <main>
+    <h1>Synthetic Accessible Chess Board</h1>
+    <div id="move-live" role="status" aria-live="polite">White to move.</div>
+    <div id="board" role="grid" aria-label="Chessboard 64 squares"></div>
+    <section aria-label="Move Notation">
+      <h2>Notation</h2>
+      <ol id="notation" role="list">
+        <li tabindex="0">1. e4 e5</li>
+        <li tabindex="0">2. Nf3 Nc6</li>
+      </ol>
+    </section>
+    <section aria-label="Variations">
+      <h2>Variations</h2>
+      <ul role="tree" aria-label="Opening Variations">
+        <li role="treeitem" aria-expanded="true" tabindex="0">Ruy Lopez (3. Bb5)
+          <ul role="group">
+            <li role="treeitem" tabindex="-1">3... a6 Morphy Defense</li>
+          </ul>
+        </li>
+      </ul>
+    </section>
+    <button id="open-settings" type="button">Chess Board Settings</button>
+    <div id="settings-dialog" role="dialog" aria-modal="true" aria-label="Board Settings" hidden>
+      <label><input type="checkbox" checked> Announce coordinates</label>
+      <button id="close-settings" type="button">Close Settings</button>
+    </div>
+  </main>
+  <script>
+    const files = ['a','b','c','d','e','f','g','h'];
+    const board = document.getElementById('board');
+    for (let r = 8; r >= 1; r--) {
+      const row = document.createElement('div');
+      row.setAttribute('role', 'row');
+      for (const f of files) {
+        const cell = document.createElement('button');
+        cell.setAttribute('role', 'gridcell');
+        cell.textContent = f + r + ' empty';
+        row.appendChild(cell);
+      }
+      board.appendChild(row);
+    }
+  </script>
+</body>
+</html>

@@ -13,3 +13,5 @@
 - [ ] 4.2 Record same-workload output parity, latency/tails, CPU/RSS, app and audio results, failures and actual hardware/OS/build. Fix regressions or obtain explicit owner disposition.
 - [ ] 4.3 Run cargo fmt --all --check; cargo clippy --workspace --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice; cargo test --workspace; applicable existing native/parity/invariants gates; openspec validate --all --strict. Record blocked/unrun jobs explicitly.
 - [ ] 4.4 Independent reviewer confirms exact candidate evidence; owner separately authorizes distribution. Update canonical handoff and map old tasks without false closure, archive only independently accepted change.
+
+Automated native ARM64 runtime, two-app `xa11y 0.17.2` + OneCore owned-fixture lab, Win32 Settings Preview readiness/persistence, 25k stress/PeakWS, and packaging gates are recorded in [closed-beta acceptance ledger (2026-12-29)](../../../docs/allaloud/closed-beta-acceptance-ledger-20261229.md). Checkboxes remain open pending owner-supervised live audible/keyboard/coexistence sessions and physical Windows x64 hardware qualification.

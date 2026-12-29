@@ -1,0 +1,83 @@
+# AllAloud Closed-Beta P0 Acceptance Ledger (2026-12-29)
+
+- **Repository / Branch**: `AllAloud/allaloud`, sole active line `integration/xa11y-upstream`
+- **Previous Verified Convergence Checkpoint**: `6bf491288191b0a173af6cd5fa9de20f48d9dbf8` (Hosted CI [52461386683](https://github.com/AllAloud/allaloud/actions/runs/52461386683) — 5/5 green)
+- **Upstream Accessibility Dependency**: Unmodified published crates.io `xa11y`, `xa11y-core`, `xa11y-windows`, `xa11y-macos`, `xa11y-linux` **0.17.2** (verified across all 12 target/feature matrices by `.agents/scripts/check-xa11y-registry.py`; no fork, no unapproved upstream PR)
+- **Native Verification Environments**:
+  - **macOS Apple Silicon** (`aarch64-apple-darwin`, Rust `1.99.0`, local AVSpeech 180 verified offline voices: 41 EN, 1 HE, 1 RU)
+  - **Windows 11 ARM64 VM** (Parallels, `aarch64-pc-windows-msvc`, Rust `1.99.0`, local OneCore 6 verified offline voices: 3 EN, 1 HE, 2 RU; SAPI 5: 3 verified offline + 2 online-only Edge/Natural blocked)
+  - **Windows x64** (`x86_64-pc-windows-msvc`, hosted GitHub Actions `windows-2025` compilation, hermetic tests, owned UIA subscription fixture, and packaging only — **no physical x64 audio/hook hardware**)
+
+## 1. Consolidated P0 Acceptance Matrix
+
+> Distinction of evidence tiers:
+> - **Automated / Native-Adapter PASS**: Executed against real OS accessibility / speech-catalog / Win32 / AppKit / `xa11y` 0.17.2 APIs on explicitly owned non-focus-stealing synthetic fixtures or deterministic test suites with zero unsolicited audio and zero global keyboard hooks.
+> - **Supervised HOLD (Irreducible Human / Physical-Device Gate)**: Requires Alexey physically present with VoiceOver / Narrator / NVDA / JAWS available to judge real acoustic pronunciation/onset, live global keyboard interception, IME composition, TCC/UIPI permission revocation, or physical Windows x64 hardware.
+
+| P0 Area | Requirement | Implementation Components | Automated & Native Evidence | Status |
+| --- | --- | --- | --- | --- |
+| **Unified Native Runtime** | Single session owner, single speech owner, explicit lifecycle states (`Idle`→`Active`→`Suspended`→`Switching`→`Stopping`/`EmergencyRetirement`), epoch fencing, bounded queues, disconnect/reattach | `okur-runtime`: `native_reader.rs` (`NativeReaderRuntime`), `lifecycle.rs` (`DailySessionLifecycle`), `SessionGate`; `okur-macos/src/runtime_adapter.rs`; `okur-windows/src/runtime_adapter.rs` | `okur-runtime` 67/67 unit + 4/4 `native_qualification_lab` + 1/1 `sustained_stress` (25k events, 500 switches, 0 leaked subs); real two-app owned native fixtures PASS on **both** macOS (`macos-lab --qualify-owned-fixture`) & Windows 11 ARM64 (`native_lab_tests::native_windows_two_app_xa11y_and_multilingual_runtime_lab`, 1.51s) | **Automated PASS**; live daily-use desktop activation **HOLD** (opt-in guarded off by default) |
+| **Focus, Objects & Controls** | Window/control name, role, value, checked/selected/expanded/disabled states, list/tree/table context, concise semantic deduplication, large virtualized trees (2,500+ nodes) | `okur-core` (`ScreenReaderEngine`, `announcement`, `apps`), `okur-runtime/src/native_reader.rs` (`SemanticDeduplicator` 40ms window + FNV-1a ring reuse), `okur-macos/src/web_tree.rs` | `okur-core` 746/746 (+3 historical known-gap ignored), `okur-corpus` 65/65, `native_qualification_lab::lab_4`, `sustained_stress` 2,500-node tree load (`720µs` macOS, `1,267µs` Win ARM64) | **Automated PASS**; live Finder/Explorer/app walkthrough **HOLD (supervised)** |
+| **Editing, Unicode & Privacy** | Caret/selection/typing feedback, equal-text distinct caret positions, EN/HE/RU/RTL/combining/emoji graphemes, **pre-acquisition protected/unknown refusal** | `okur-runtime/src/native_reader.rs`, `okur-macos/src/reader_native.m`, `okur-windows/src/{scoped_reader.rs, hook/target_gate.rs}` | `lab_1_instrumented_provider_proves_sensitive_getter_is_never_called` proves `sensitive_getter_calls == 0` on `Protected` and `Unknown`; native `AXSecureTextField` & Win32 `ES_PASSWORD` / `UIA_IsPassword` refusal verified live on both OSes | **Automated PASS**; live IME composition & global hook pass-through **HOLD (supervised)** |
+| **Browser Reading & Say All** | Browse ↔ Forms modes, headings (`H`), links (`U`), landmarks (`R`), tables (`T`), edits (`E`), form fields (`F`), lists, dynamic DOM `doc_hash` invalidation, bounded Say All + `Control` interruption + stale callback rejection, unsupported-surface guidance | `okur-runtime/src/native_reader.rs` (`SayAllCursor`, `handle_document_tree`), `okur-macos/src/{commands.rs, web_tree.rs}`, `crates/okur/src/preview.rs`, `tests/fixtures/web-beta-fixture.html` | `lab_3_browser_browse_forms_dynamic_dom_multilingual_say_all_and_interruption` PASS on macOS & Win ARM64; `okur-macos` 44/44 (`web_tree::tests`, `commands::tests`); `sustained_stress` Say All interrupt `0µs` & stale callback rejected | **Automated PASS**; live Safari/Edge human browsing + audible Say All **HOLD (supervised)** |
+| **Multilingual Speech (ML-01..09)** | Canonical profile (`okur-language` + `Settings`), deterministic EN/HE/RU + mixed segments, exact text preservation, verified offline catalogs, remote-only Edge/Natural blocking, per-language rate & volume readback, explicit safe local fallback, generation-safe cancellation | `okur-language`, `okur-runtime/src/speech/multilingual/{profile.rs, pipeline.rs}`, `okur-macos/src/catalog.rs`, `okur-windows/src/tts/{catalog.rs, verified.rs}` | 29/29 `research/portable-multilingual --release`; macOS `macos-lab --qualify-multilingual-catalog` PASS (`180` local, EN 41/HE 1/RU 1); Win ARM64 `okur.exe qualify-multilingual-catalog` PASS (`6` OneCore local EN 3/HE 1/RU 2, `3` SAPI 5 local, `2` Edge/Natural blocked, WinRT/COM rate & volume readback verified) | **Automated PASS**; human acoustic pronunciation, rate/volume & onset **HOLD (supervised)** |
+| **Synthetic BlindBase Integration** | 64 accessible squares (`a1`–`h8`), move/piece focus (`e2`→`e4`), move notation list, variations tree, Board Settings modal dialog & exact focus restoration; zero private app data | `tests/fixtures/blindbase-chess.html`, `crates/okur-runtime/tests/native_qualification_lab.rs` (`lab_2`) | `lab_2_synthetic_blindbase_64_square_chessboard_notation_variations_and_dialog` PASS on macOS ARM64 & Windows 11 ARM64 | **Synthetic Automated PASS** (OpenSpec `1.1`–`1.2` satisfied); live BlindBase desktop acceptance **HOLD (supervised)** |
+| **Native Control & Settings UIs** | Single canonical `Settings`/`MultilingualSettings` schema, live offline voice lists, `Overview & Safety` readiness/permissions/recovery summary, Reset/Apply/Cancel/Done, marker-guarded isolated persistence, single-owner lock, unmarked refusal, corrupt non-clobber | `okur-runtime/src/settings_controller.rs` (`CanonicalSettingsController`, `RuntimeReadinessSummary`, `CanonicalIsolatedProfile`), `okur-macos-ui` (AppKit + read-only `AXIsProcessTrusted`), `crates/okur/src/settings_preview.rs` + `okur-ui.exe` (Win32 `#32770`) | `okur-macos-ui` 11/11 + `--headless-check` PASS (`ax_trusted=true`, `180` local voices, `readiness_ok=true`, persist/simultaneous/corrupt PASS); Win ARM64 `okur.exe settings-preview --headless-check` PASS (`6` OneCore local, `2` remote blocked, `readiness_ok=true`, persist/cancel/reset/simultaneous/unmarked/corrupt PASS) | **Automated PASS**; live VoiceOver / NVDA / high-contrast UI walkthrough **HOLD (supervised)** |
+| **Upstream `xa11y` Privacy Gap** | Audit pre-read sensitivity & metadata-only gap in `xa11y 0.17.2`, design narrow backward-compatible upstream API, verify minimal patch on disposable copy without forking or submitting unapproved PR | `docs/allaloud/upstream-xa11y-privacy-metadata-proposal-20261229.md` | Disposable `xa11y-core 0.17.2` patch verified offline: **512/512 unit tests PASS** (including instrumented pre-read sensitivity test proving `0` sensitive reads), **0 Clippy warnings**; AllAloud stays strictly on unmodified registry `0.17.2` | **Proposal Verified**; upstream submission **HOLD (awaiting owner approval)** |
+| **Performance, Stress & Memory Bounds** | Cold/warm latency, 25k sustained events, 500 app switches, 2,500-node tree, queue saturation, disconnect/reattach, hot-path optimization, bounded RSS | `crates/okur-runtime/tests/{perf_qualification.rs, sustained_stress.rs}`, `native_reader.rs` (zero-alloc steady-state dedup ring & reusable bridge scratch buffer) | **macOS ARM64 (`--release`)**: cold `p50=5µs / p95=7µs`, warm `p50=5µs / p95=6µs / p99=8µs`, switch `p50=2µs`, 2,500-node tree `720µs`, peak footprint `7.37 MiB` (MaxRSS `10.20 MiB`), `0` leaked subs. **Win 11 ARM64 (`--release`)**: cold `p50=6µs / p95=16µs`, warm `p50=5µs / p95=6µs / p99=8µs`, switch `p50=3µs`, 2,500-node tree `1,267µs`, `PeakWorkingSet64 = 12.21 MiB`, `0` leaked subs | **Automated PASS** (pipeline only — NOT audible onset latency) |
+| **Qualification Packaging & Integrity** | Exact-commit qualification-only archives (no installer/auto-start/UIAccess), `SHA256SUMS`, `BUILD.json`, `SOURCE_COMMIT`, PE architecture validation, extraction & tamper detection, ad-hoc macOS codesign check | `tests/packaging/{qualification.py, test_qualification.py, build-macos-settings-preview.sh, MACOS-READ-ME-FIRST.txt, WINDOWS-READ-ME-FIRST.txt}`, `.github/workflows/xa11y-foundation.yml` | 6/6 `tests/packaging` unit tests PASS (including clean zip extract + `SHA256SUMS` verify + tamper refusal); fresh macOS ARM64 & Windows ARM64 qualification ZIPs built and hash-verified from exact final commit; hosted CI builds x64 & ARM64 archives | **Automated PASS** (qualification-only, unsigned / ad-hoc signed; NOT public distribution) |
+
+## 2. Measured Performance & Resource Comparison (`--release`, 2026-12-29)
+
+> **Scope disclaimer**: All timings below measure in-process `NativeReaderRuntime` / `DailySessionLifecycle` / `MultilingualSpeechPipeline` processing with deterministic fake sinks (zero audio device I/O). They do **not** measure physical acoustic speech onset latency.
+
+### Hot-Path Optimization Before vs After (`sustained_stress`, Apple Silicon `--release`, 25,000 events + 500 switches + 2,500-node tree)
+
+Two steady-state heap-allocation hot spots in `crates/okur-runtime/src/native_reader.rs` were eliminated without changing semantics: (1) FNV-1a 64-bit hash pre-filter and evicted `String` buffer recycling in `SemanticDeduplicator`, and (2) reusable `flush_buf: Vec<CapturedSpeech>` in `EnginePipelineBridge::drain_into`.
+
+| Metric | macOS ARM64 Before | macOS ARM64 After | Windows 11 ARM64 After |
+| --- | --- | --- | --- |
+| Cold focus→plan (`p50` / `p95` / `max`) | `7µs` / `11µs` / `82µs` | **`5µs` / `7µs` / `60µs`** | `6µs` / `16µs` / `392µs` |
+| Warm focus→plan (`p50` / `p95` / `p99`) | `5µs` / `5µs` / `6µs` | `5µs` / `6µs` / `8µs` | `5µs` / `6µs` / `8µs` |
+| App A↔B switch + retire (`p50` / `p95`) | `2µs` / `3µs` | `2µs` / `4µs` | `3µs` / `6µs` |
+| 2,500-node virtualized tree load | `896µs` | **`720µs`** | `1,267µs` |
+| Say All `Control` interrupt | `0µs` | `0µs` | `0µs` |
+| Normal / emergency shutdown | `2µs` / `2µs` | `3µs` / `2µs` | `5µs` / `15µs` |
+| Total 25k sustained duration | `139ms` | `143ms` | `163ms` |
+| Peak process memory (RSS / WorkingSet) | `10.05 MiB` MaxRSS (`7.25 MiB` footprint) | `10.20 MiB` MaxRSS (`7.37 MiB` footprint) | `12.21 MiB` (`PeakWorkingSet64`) |
+| Leaked subscriptions / stuck owner leases | `0` / `0` | `0` / `0` | `0` / `0` |
+
+### `perf_qualification` Suite (Windows 11 ARM64 `--release`, exact post-fix run)
+
+| Benchmark | Workload | `p50` | `p95` | `p99` | `max` | Bounded Invariant |
+| --- | --- | --- | --- | --- | --- | --- |
+| `event_to_plan_queue` | 2,000 EN/HE/RU focus events | `4µs` | `4µs` | `7µs` | `82µs` | `max_queue_depth=1, dropped=0` |
+| `mixed_language_routing` | 1,500 mixed docs (6,000 switches) | `6µs` | `7µs` | `15µs` | `65µs` | Exact text reconstruction 100% |
+| `keyboard_focus_interrupt` | 2,000 cycles | `2µs` | `2µs` | `2µs` | `35µs` | `stale_callbacks_rejected=2000` |
+| `queue_saturation_and_disconnect` | 10,000 events / 50 disconnects | `23µs` | `25µs` | `33µs` | `33µs` | `max_queue_depth=128, reattached=50` |
+| `app_switch_and_retirement` | 1,500 switches | `<1µs` | `<1µs` | `<1µs` | `8µs` | `stale_rejected=1500, retired=1501` |
+
+## 3. Separate Platform & Distribution Dispositions
+
+| Target / Scope | Disposition | Honest Justification & Remaining Blockers |
+| --- | --- | --- |
+| **macOS Apple Silicon (`aarch64-apple-darwin`)** | **GO for owner-supervised closed-beta functional sessions** | All portable, native `okur-macos`, `okur-macos-ui`, strict Clippy, OpenSpec, 180-voice local AVSpeech catalog, non-focus-stealing two-app owned-fixture lab, 25k stress/RSS, and signed settings-preview package gates PASS. Remaining: human audible listening, live global `CGEventTap` + IME + TCC revocation + VoiceOver coexistence on TextEdit/Safari/Finder/BlindBase. |
+| **Windows 11 ARM64 (`aarch64-pc-windows-msvc`, Parallels)** | **GO for owner-supervised closed-beta functional sessions** | All source/layer/structure ratchets, strict Clippy, workspace tests (`--exclude okur-setup` locally due to non-elevated UAC filename heuristic; hosted CI verifies `okur-setup`), `xa11y 0.17.2` owned UIA subscription, two-app native runtime lab, OneCore/SAPI 5 catalog + remote-only Edge blocking + WinRT/COM rate/volume readback, Win32 Settings Preview headless check, 25k stress/PeakWS, and preflight archive PASS. Remaining: human audible listening, live global `WH_KEYBOARD_LL` + secure-desktop/UIPI + NVDA/JAWS coexistence on Notepad/Edge/Explorer/BlindBase. |
+| **Windows x64 (`x86_64-pc-windows-msvc`)** | **HOLD** | Hosted `windows-2025` CI verifies compilation, strict Clippy, workspace tests, owned UIA subscription fixture, PE `0x8664` linking, and preflight archive staging, **not** physical x64 audio, SAPI/OneCore voices, or real-device keyboard hooks. Requires physical Windows x64 qualification. |
+| **Unattended Daily-Use Closed Beta** | **HOLD** | Blocked until (a) owner-supervised live acceptance passes on macOS ARM64 & Windows ARM64, (b) physical Windows x64 is qualified, (c) upstream `xa11y` pre-read sensitivity contract (or approved native event bridge scope) is accepted by independent review. |
+| **Public Beta / General Distribution** | **HOLD** | Blocked pending independent review sign-off, Developer ID / Authenticode signing & notarization decision, installer/update/rollback qualification, and owner release authorization. |
+
+## 4. Minimal Owner-Supervised Live Acceptance Checklist (Irreducible Human-Present Gates Only)
+
+Keep **VoiceOver** (macOS) and **Narrator / NVDA / JAWS** (Windows) available as independent recovery at all times. Use only disposable isolated settings profiles and synthetic test text (EN/HE/RU).
+
+1. **Settings UI Walkthrough (5 min per OS, zero live reader activation)**:
+   - macOS: open staged `AllAloud Settings Preview.app` (or `okur-macos-ui --settings-preview --isolated-profile-new /tmp/aa-beta-mac`). Confirm VoiceOver announces `Overview & Safety`, local AVSpeech EN/HE/RU voice pickers, rate/volume sliders, Reset/Apply/Cancel/Done, `Cmd+,`, `Cmd+Q`, and relaunch persistence.
+   - Windows ARM64: run `okur.exe settings-preview --isolated-profile-new C:\TempTree\aa-beta-win`. Confirm NVDA/JAWS/Narrator reads `Overview & Safety`, OneCore local voices (zero online Edge voices), rate/volume, Apply/Cancel/Reset/Done, high contrast, and relaunch persistence.
+2. **Audible Multilingual Speech & Interruption (5 min per OS, no global keyboard hook)**:
+   - Listen to EN, HE, RU, and mixed-language utterances at customized rates and volumes; confirm audible onset, intelligibility, immediate interruption on `Control` / cancellation, safe fallback if a voice ID is removed, and zero stale replay.
+3. **Supervised Interactive Keyboard, Editing, Web & Emergency Stop (10 min per OS, bounded 15s→60s sessions)**:
+   - Verify TextEdit & Notepad editing/caret/Unicode/IME composition and password-field silence (zero leakage).
+   - Open `tests/fixtures/web-beta-fixture.html` and `tests/fixtures/blindbase-chess.html` in Safari (macOS) and Edge (Windows ARM64): verify `H`/`U`/`R`/`T`/`E`/`F` browse navigation, Forms mode entry/exit, Say All + `Control` interruption, and 64-square board/notation/dialog focus restoration.
+   - Trigger normal stop and independent supervisor emergency stop; verify immediate keyboard hook/tap release, zero audio after stop, and intact VoiceOver / NVDA / JAWS responsiveness.
+4. **Physical Windows x64 Repeat**: Repeat steps 1–3 on physical x64 Windows hardware before lifting the Windows x64 HOLD.

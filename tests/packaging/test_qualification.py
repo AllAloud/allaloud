@@ -103,6 +103,30 @@ class Packaging(unittest.TestCase):
         with self.assertRaises(ValueError):
             q.windows(binary, q.digest(binary), "x64", stage, archive)
 
+    @patch.object(q, "source_sha", return_value="2"*40)
+    @patch.object(q, "tracked_file", side_effect=lambda source, target: target.write_text(source))
+    def test_windows_archive_extract_verify_and_tamper_detection(self, _tracked, _source):
+        binary = self.root / "okur.exe"
+        binary.write_bytes(fake_pe(0xAA64))
+        stage = self.root / "stage-arm64"
+        archive = self.root / "archive-arm64.zip"
+        q.windows(binary, q.digest(binary), "arm64", stage, archive)
+
+        extracted = self.root / "consumer-extract"
+        q.fresh_directory(extracted)
+        with zipfile.ZipFile(archive) as bundle:
+            bundle.extractall(extracted)
+        q.verify(extracted)
+        self.assertEqual((extracted / "SOURCE_COMMIT").read_text().strip(), "2"*40)
+        self.assertIn('"architecture": "arm64"', (extracted / "BUILD.json").read_text())
+        self.assertTrue((extracted / "LICENSE").is_file())
+        self.assertTrue((extracted / "NOTICE").is_file())
+
+        # Any consumer-side corruption after extraction must fail q.verify().
+        (extracted / "READ-ME-FIRST.txt").write_text("tampered")
+        with self.assertRaises(ValueError):
+            q.verify(extracted)
+
 
 if __name__ == "__main__":
     unittest.main()

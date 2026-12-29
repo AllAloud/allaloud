@@ -6,8 +6,8 @@
 use okur_core::settings::multilingual::Provider;
 use okur_core::settings::Settings;
 use okur_runtime::settings_controller::{
-    CanonicalIsolatedProfile, CanonicalSettingsController, ProfileLoadStatus, ISOLATED_MARKER,
-    ISOLATED_MARKER_CONTENT,
+    CanonicalIsolatedProfile, CanonicalSettingsController, ProfileLoadStatus,
+    RuntimeReadinessSummary, ISOLATED_MARKER, ISOLATED_MARKER_CONTENT,
 };
 use okur_runtime::speech::multilingual::OwnedCatalogVoice;
 use okur_ui_model::{FromUi, ToUi};
@@ -126,9 +126,22 @@ impl Preview {
     }
 
     pub fn with_catalog(profile: Option<IsolatedProfile>, catalog: Vec<OwnedCatalogVoice>) -> Self {
+        Self::with_catalog_and_readiness(profile, catalog, None)
+    }
+
+    pub fn with_catalog_and_readiness(
+        profile: Option<IsolatedProfile>,
+        catalog: Vec<OwnedCatalogVoice>,
+        readiness: Option<RuntimeReadinessSummary>,
+    ) -> Self {
         let inner = profile.map(IsolatedProfile::into_inner);
         Self {
-            controller: CanonicalSettingsController::new(Provider::MacAvSpeech, catalog, inner),
+            controller: CanonicalSettingsController::with_readiness(
+                Provider::MacAvSpeech,
+                catalog,
+                inner,
+                readiness,
+            ),
         }
     }
 
