@@ -4,13 +4,26 @@
 use std::sync::Arc;
 
 use crate::SessionGate;
+pub mod pipeline;
 pub mod profile;
 pub use okur_language::{
-    document::Admission,
+    document::{self, Admission, DocumentFragment, DocumentPlanner, Status as DocumentStatus},
     marks,
     owner::{self, Parent},
     session::{DocumentSession, Error as PlanError, Next, PLAN_BACKING_BYTES},
-    Hint, Language, Literal, Profile, Voice,
+    Hint, Language, Literal, Mode as LanguageMode, Profile, Provenance, Voice,
+};
+pub use pipeline::{
+    canonical_multilingual_settings, drain_fake_pipeline, CallbackOutcome, EnqueueReceipt,
+    FakeNativeSynthesizer, MultilingualSpeechPipeline, NativeCallback, NativeCallbackKind,
+    NativeSpeechSink, PipelineError, PipelineMetrics, PlannedChild, RecordedSpeech, SinkError,
+    SpeechKind, VerifiedTuning, MAX_CHILDREN_PER_UTTERANCE, MAX_PIPELINE_QUEUE,
+};
+pub use profile::{
+    classify_macos_avspeech_availability, classify_windows_onecore_availability,
+    classify_windows_sapi5_availability, resolve_with_safe_fallback, Availability, CatalogVoice,
+    FallbackAction, OwnedCatalogVoice, ResolvedVoiceBinding, SafeProfileResolution,
+    VoiceFallbackNotice, VoiceStatus,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

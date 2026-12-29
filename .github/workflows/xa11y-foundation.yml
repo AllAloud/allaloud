@@ -57,9 +57,9 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/packaging -v
           bash -n tests/packaging/build-macos-settings-preview.sh
       - run: cargo test --locked -p okur-core -p okur-runtime -p okur-model -p okur-windows-model -p okur-linux-model -p okur-corpus -p okur-ui-model
-      - name: Opt-in multilingual fence and portable source oracle
+      - name: Opt-in multilingual routing, settings controller, multi-app lifecycle, and portable oracle
         run: |
-          cargo test --locked -p okur-runtime --features multilingual-routing speech::multilingual
+          cargo test --locked -p okur-runtime --features multilingual-routing
           cargo clippy --locked -p okur-language --all-targets -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
           cargo test --locked --manifest-path research/portable-multilingual/Cargo.toml --release
       - run: cargo clippy --locked -p okur-core -p okur-runtime -p okur-model -p okur-windows-model -p okur-linux-model -p okur-corpus -p okur-ui-model --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
@@ -149,9 +149,9 @@ jobs:
       - name: Public xa11y subscription on owned synthetic UIA fixture
         timeout-minutes: 3
         run: cargo test --locked -p okur-windows --lib xa11y_subscription_tests::public_uia_subscription_observes_owned_fixture -- --ignored --exact
-      - name: Opt-in multilingual fence and portable source oracle
+      - name: Opt-in multilingual routing, settings controller, multi-app lifecycle, and portable oracle
         run: |
-          cargo test --locked -p okur-runtime --features multilingual-routing speech::multilingual
+          cargo test --locked -p okur-runtime --features multilingual-routing
           cargo test --locked --manifest-path research/portable-multilingual/Cargo.toml --release
       - name: Link the actual native reader (build only, never activate)
         shell: pwsh

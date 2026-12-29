@@ -7,8 +7,12 @@ pub mod error;
 pub mod events;
 pub mod hook;
 pub mod host;
+#[cfg(feature = "multilingual-routing")]
+pub mod lifecycle;
 pub mod logging;
 pub mod session;
+#[cfg(feature = "multilingual-routing")]
+pub mod settings_controller;
 pub mod settings_file;
 pub mod speech;
 pub mod synthesizer;

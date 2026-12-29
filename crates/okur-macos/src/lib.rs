@@ -1,5 +1,6 @@
 //! Application-owned macOS compatibility seam under ADR 001.
 //! An opt-in fixture checkpoint, not an ordinary screen reader.
+pub mod catalog;
 pub mod commands;
 pub mod fixture_plan;
 pub mod model;

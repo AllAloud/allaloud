@@ -112,6 +112,7 @@ pub fn split_script_runs(text: &str, voices: &ScriptVoices) -> Vec<(String, Stri
 struct QueuedUtterance {
     text: String,
     voice_id: Option<String>,
+    rate: Option<i16>,
     interrupt: bool,
     epoch: u64,
 }
@@ -142,6 +143,10 @@ pub struct VerifiedSapi5 {
     voice_id: String,
     voice_name: String,
     script_voices: Option<ScriptVoices>,
+    canonical_resolution: Option<okur_runtime::speech::multilingual::SafeProfileResolution>,
+    allow_safe_fallback: bool,
+    source_revision: u64,
+    active_logical_rate: Option<i16>,
     applied_rate_milli: Option<u32>,
     applied_volume: Option<u16>,
     queue: VecDeque<QueuedUtterance>,
@@ -176,6 +181,10 @@ impl VerifiedSapi5 {
                         voice_id: found.id.clone(),
                         voice_name: found.name.clone(),
                         script_voices: None,
+                        canonical_resolution: None,
+                        allow_safe_fallback: false,
+                        source_revision: 1,
+                        active_logical_rate: None,
                         applied_rate_milli: None,
                         applied_volume: None,
                         queue: VecDeque::with_capacity(MAX_QUEUED_UTTERANCES),
@@ -229,6 +238,10 @@ impl VerifiedSapi5 {
             voice_id,
             voice_name,
             script_voices: None,
+            canonical_resolution: None,
+            allow_safe_fallback: false,
+            source_revision: 1,
+            active_logical_rate: None,
             applied_rate_milli: None,
             applied_volume: None,
             queue: VecDeque::with_capacity(MAX_QUEUED_UTTERANCES),
@@ -241,38 +254,110 @@ impl VerifiedSapi5 {
         })
     }
 
-    /// Start OneCore with strictly verified local EN/HE/RU voices for automatic
-    /// script-run voice switching on the single OneCore owner. Refuses if ANY
-    /// requested voice is not installed locally.
-    pub fn start_multilingual(
+    /// Start from a canonical persisted [`okur_core::settings::VoiceSettings`]
+    /// profile on the requested local Windows provider (`WindowsOneCore` or
+    /// `WindowsSapi5`), verifying offline eligibility (refusing `RemoteOnly`
+    /// Edge/Natural voices) and live voice/rate/volume readback before speaking.
+    pub fn start_from_settings(
         gate: Arc<SessionGate>,
-        en: &str,
-        he: &str,
-        ru: &str,
-    ) -> Result<Self, TtsError> {
-        let mut oc = OneCoreEngine::new()?;
-        let voices = oc.get_voices();
-        let resolve = |wanted: &str| -> Result<(String, String), TtsError> {
-            voices
+        settings: &okur_core::settings::VoiceSettings,
+        provider: okur_core::settings::multilingual::Provider,
+        allow_safe_fallback: bool,
+    ) -> Result<
+        (
+            Self,
+            Vec<okur_runtime::speech::multilingual::VoiceFallbackNotice>,
+        ),
+        TtsError,
+    > {
+        if !(-10..=10).contains(&settings.rate) || settings.volume > 100 {
+            return Err(TtsError::InitFailed(
+                "speech rate or volume out of range".into(),
+            ));
+        }
+        let catalog = super::catalog::enumerate_provider_catalog(provider)?;
+        let default_rate = i16::try_from(settings.rate).unwrap_or(0);
+        let resolution = okur_runtime::speech::multilingual::resolve_with_safe_fallback(
+            settings.multilingual.as_ref(),
+            settings.voice.as_deref(),
+            default_rate,
+            provider,
+            &catalog,
+            1,
+            allow_safe_fallback,
+        )
+        .map_err(|_| TtsError::InitFailed("canonical profile resolution failed".into()))?;
+
+        if resolution.mode != okur_core::settings::multilingual::Mode::Off
+            && !allow_safe_fallback
+            && resolution
+                .statuses
                 .iter()
-                .find(|v| v.id == wanted || v.name == wanted)
-                .map(|v| (v.id.clone(), v.name.clone()))
-                .ok_or_else(|| TtsError::VoiceNotFound(wanted.to_owned()))
+                .any(|s| *s != okur_runtime::speech::multilingual::VoiceStatus::Ready)
+            && resolution.fallback_language.is_none()
+        {
+            return Err(TtsError::VoiceNotFound(
+                "one or more configured multilingual voices are not locally installed".into(),
+            ));
+        }
+
+        let initial_voice = resolution
+            .default_voice
+            .as_ref()
+            .or_else(|| resolution.language_voices.iter().flatten().next())
+            .ok_or_else(|| TtsError::VoiceNotFound("no verified local voice available".into()))?;
+
+        let (engine, voice_id, voice_name) = match provider {
+            okur_core::settings::multilingual::Provider::WindowsOneCore => {
+                let mut oc = OneCoreEngine::new()?;
+                let voices = oc.get_voices();
+                let found = voices
+                    .iter()
+                    .find(|v| v.id == initial_voice.opaque_id)
+                    .ok_or_else(|| TtsError::VoiceNotFound(initial_voice.opaque_id.clone()))?;
+                oc.set_voice(&found.id)?;
+                (
+                    VerifiedBackend::OneCore(oc),
+                    found.id.clone(),
+                    found.name.clone(),
+                )
+            }
+            okur_core::settings::multilingual::Provider::WindowsSapi5 => {
+                let mut s5 = Sapi5Engine::new()?;
+                let voices = s5.get_voices();
+                let found = voices
+                    .iter()
+                    .find(|v| v.id == initial_voice.opaque_id)
+                    .ok_or_else(|| TtsError::VoiceNotFound(initial_voice.opaque_id.clone()))?;
+                s5.set_voice(&found.id)?;
+                let readback = s5.active_voice_id().ok_or_else(|| {
+                    TtsError::InitFailed("SAPI 5 GetVoice readback failed".into())
+                })?;
+                if readback != found.id {
+                    return Err(TtsError::InitFailed(
+                        "SAPI 5 active voice readback mismatch".into(),
+                    ));
+                }
+                (VerifiedBackend::Sapi5(s5), readback, found.name.clone())
+            }
+            okur_core::settings::multilingual::Provider::MacAvSpeech => {
+                return Err(TtsError::InitFailed(
+                    "unsupported provider on Windows".into(),
+                ));
+            }
         };
-        let (en_id, en_name) = resolve(en)?;
-        let (he_id, _) = resolve(he)?;
-        let (ru_id, _) = resolve(ru)?;
-        oc.set_voice(&en_id)?;
-        Ok(Self {
-            engine: VerifiedBackend::OneCore(oc),
+
+        let notices = resolution.fallback_notices.clone();
+        let mut drv = Self {
+            engine,
             gate,
-            voice_id: en_id.clone(),
-            voice_name: en_name,
-            script_voices: Some(ScriptVoices {
-                en: en_id,
-                he: he_id,
-                ru: ru_id,
-            }),
+            voice_id,
+            voice_name,
+            script_voices: None,
+            canonical_resolution: Some(resolution),
+            allow_safe_fallback,
+            source_revision: 1,
+            active_logical_rate: None,
             applied_rate_milli: None,
             applied_volume: None,
             queue: VecDeque::with_capacity(MAX_QUEUED_UTTERANCES),
@@ -282,7 +367,102 @@ impl VerifiedSapi5 {
             dropped_overflow: 0,
             stale_dropped: 0,
             submission_ms: LatencyRing::new(256),
-        })
+        };
+        let _ = drv.set_rate(settings.rate)?;
+        let _ = drv.set_volume(settings.volume)?;
+        Ok((drv, notices))
+    }
+
+    /// Start OneCore with strictly verified local EN/HE/RU voices using the
+    /// canonical `okur-language` profile planner on the single OneCore owner.
+    /// Refuses if ANY requested voice is not installed locally.
+    pub fn start_multilingual(
+        gate: Arc<SessionGate>,
+        en: &str,
+        he: &str,
+        ru: &str,
+    ) -> Result<Self, TtsError> {
+        let oc = OneCoreEngine::new()?;
+        let voices = oc.get_voices();
+        let resolve = |wanted: &str| -> Result<String, TtsError> {
+            voices
+                .iter()
+                .find(|v| v.id == wanted || v.name == wanted)
+                .map(|v| v.id.clone())
+                .ok_or_else(|| TtsError::VoiceNotFound(wanted.to_owned()))
+        };
+        let en_id = resolve(en)?;
+        let he_id = resolve(he)?;
+        let ru_id = resolve(ru)?;
+        let settings = okur_runtime::speech::multilingual::canonical_multilingual_settings(
+            okur_core::settings::multilingual::Provider::WindowsOneCore,
+            okur_core::settings::multilingual::Mode::Auto,
+            okur_core::settings::multilingual::Language::English,
+            Some(okur_core::settings::multilingual::Language::English),
+            Some(&en_id),
+            Some(&he_id),
+            Some(&ru_id),
+            0,
+            0,
+            0,
+            100,
+        );
+        let (mut drv, _) = Self::start_from_settings(
+            gate,
+            &settings,
+            okur_core::settings::multilingual::Provider::WindowsOneCore,
+            false,
+        )?;
+        drv.script_voices = Some(ScriptVoices {
+            en: en_id,
+            he: he_id,
+            ru: ru_id,
+        });
+        Ok(drv)
+    }
+
+    /// Reload canonical `VoiceSettings` live: immediately cancels active speech
+    /// (bumping `output_epoch` so stale items cannot play) and re-resolves
+    /// against the live native catalog.
+    pub fn reload_settings(
+        &mut self,
+        settings: &okur_core::settings::VoiceSettings,
+        allow_safe_fallback: bool,
+    ) -> Result<Vec<okur_runtime::speech::multilingual::VoiceFallbackNotice>, TtsError> {
+        if !(-10..=10).contains(&settings.rate) || settings.volume > 100 {
+            return Err(TtsError::InitFailed(
+                "speech rate or volume out of range".into(),
+            ));
+        }
+        let _ = self.cancel_all();
+        let provider = match self.engine {
+            VerifiedBackend::OneCore(_) => {
+                okur_core::settings::multilingual::Provider::WindowsOneCore
+            }
+            VerifiedBackend::Sapi5(_) => okur_core::settings::multilingual::Provider::WindowsSapi5,
+        };
+        let catalog = super::catalog::enumerate_provider_catalog(provider)?;
+        let next_gen = self
+            .canonical_resolution
+            .as_ref()
+            .map_or(1, |r| r.generation.saturating_add(1).max(1));
+        let default_rate = i16::try_from(settings.rate).unwrap_or(0);
+        let resolution = okur_runtime::speech::multilingual::resolve_with_safe_fallback(
+            settings.multilingual.as_ref(),
+            settings.voice.as_deref(),
+            default_rate,
+            provider,
+            &catalog,
+            next_gen,
+            allow_safe_fallback,
+        )
+        .map_err(|_| TtsError::InitFailed("canonical profile reload failed".into()))?;
+        let notices = resolution.fallback_notices.clone();
+        self.canonical_resolution = Some(resolution);
+        self.allow_safe_fallback = allow_safe_fallback;
+        let _ = self.set_rate(settings.rate)?;
+        let _ = self.set_volume(settings.volume)?;
+        Ok(notices)
     }
 
     pub fn backend_name(&self) -> &'static str {
@@ -315,7 +495,18 @@ impl VerifiedSapi5 {
                     .max(0.0) as u32
             }
         };
+        self.active_logical_rate = i16::try_from(rate).ok();
         self.applied_rate_milli = Some(readback_milli);
+        if let Some(ref mut res) = self.canonical_resolution {
+            if let Some(r) = self.active_logical_rate {
+                if let Some(ref mut def) = res.default_voice {
+                    def.rate = r;
+                }
+                for slot in res.language_voices.iter_mut().flatten() {
+                    slot.rate = r;
+                }
+            }
+        }
         Ok(readback_milli)
     }
 
@@ -415,15 +606,33 @@ impl VerifiedSapi5 {
         } else {
             self.gate.output_epoch()
         };
-        let segments: Vec<(Option<String>, String)> = if let Some(ref sv) = self.script_voices {
-            split_script_runs(&clean, sv)
-                .into_iter()
-                .map(|(v, s)| (Some(v), s))
-                .collect()
-        } else {
-            vec![(None, clean)]
-        };
-        for (idx, (voice_opt, seg)) in segments.into_iter().enumerate() {
+        self.source_revision = self.source_revision.saturating_add(1).max(1);
+        let segments: Vec<(Option<String>, Option<i16>, String)> =
+            if let Some(ref res) = self.canonical_resolution {
+                match super::catalog::plan_windows_segments(
+                    &clean,
+                    res,
+                    self.source_revision,
+                    self.allow_safe_fallback,
+                ) {
+                    Ok(planned) => planned
+                        .into_iter()
+                        .map(|s| (Some(s.voice_id), Some(s.rate), s.text))
+                        .collect(),
+                    Err(_) => {
+                        self.speech_errors = self.speech_errors.saturating_add(1);
+                        return false;
+                    }
+                }
+            } else if let Some(ref sv) = self.script_voices {
+                split_script_runs(&clean, sv)
+                    .into_iter()
+                    .map(|(v, s)| (Some(v), self.active_logical_rate, s))
+                    .collect()
+            } else {
+                vec![(None, self.active_logical_rate, clean)]
+            };
+        for (idx, (voice_opt, rate_opt, seg)) in segments.into_iter().enumerate() {
             if self.queue.len() >= MAX_QUEUED_UTTERANCES {
                 self.dropped_overflow = self.dropped_overflow.saturating_add(1);
                 return false;
@@ -431,6 +640,7 @@ impl VerifiedSapi5 {
             self.queue.push_back(QueuedUtterance {
                 text: seg,
                 voice_id: voice_opt,
+                rate: rate_opt,
                 interrupt: interrupt && idx == 0,
                 epoch,
             });
@@ -472,13 +682,47 @@ impl VerifiedSapi5 {
         }
         if let Some(ref target_voice) = item.voice_id {
             if *target_voice != self.voice_id {
-                if let VerifiedBackend::OneCore(ref mut oc) = self.engine {
-                    if let Err(err) = oc.set_voice(target_voice) {
-                        self.speech_errors = self.speech_errors.saturating_add(1);
-                        return Err(err);
+                let res = match &mut self.engine {
+                    VerifiedBackend::OneCore(ref mut oc) => oc.set_voice(target_voice),
+                    VerifiedBackend::Sapi5(ref mut s5) => {
+                        s5.set_voice(target_voice).and_then(|()| {
+                            if s5.active_voice_id().as_deref() == Some(target_voice.as_str()) {
+                                Ok(())
+                            } else {
+                                Err(TtsError::InitFailed(
+                                    "SAPI 5 switch readback mismatch".into(),
+                                ))
+                            }
+                        })
                     }
-                    self.voice_id = target_voice.clone();
+                };
+                if let Err(err) = res {
+                    self.speech_errors = self.speech_errors.saturating_add(1);
+                    return Err(err);
                 }
+                self.voice_id = target_voice.clone();
+            }
+        }
+        if let Some(target_rate) = item.rate {
+            if self.active_logical_rate != Some(target_rate) {
+                let readback_milli = match &mut self.engine {
+                    VerifiedBackend::OneCore(oc) => oc.set_rate_verified(i32::from(target_rate))?,
+                    VerifiedBackend::Sapi5(s5) => {
+                        s5.set_rate(i32::from(target_rate))?;
+                        let actual = s5.get_rate();
+                        if actual != i32::from(target_rate) {
+                            self.speech_errors = self.speech_errors.saturating_add(1);
+                            return Err(TtsError::InitFailed(
+                                "SAPI 5 per-language rate readback mismatch".into(),
+                            ));
+                        }
+                        (super::onecore::speaking_rate(actual) * 1000.0)
+                            .round()
+                            .max(0.0) as u32
+                    }
+                };
+                self.active_logical_rate = Some(target_rate);
+                self.applied_rate_milli = Some(readback_milli);
             }
         }
         let t0 = Instant::now();

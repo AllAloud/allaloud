@@ -1,10 +1,15 @@
 //! Windows' synthesizers: OneCore's voices and SAPI 5's, made for the runtime's speech thread
 //! (`okur_runtime::SynthesizerFactory`).
 
+pub mod catalog;
 pub mod onecore;
 pub mod sapi5;
 pub mod verified;
 
+pub use catalog::{
+    enumerate_onecore_catalog, enumerate_provider_catalog, enumerate_sapi5_catalog,
+    qualify_windows_multilingual_catalog, WindowsCatalogQualificationReceipt,
+};
 pub use okur_runtime::{NoSpeechEngine, SynthesizerFactory, TtsEngine, TtsError, VoiceInfo};
 pub use onecore::OneCoreEngine;
 pub use sapi5::Sapi5Engine;

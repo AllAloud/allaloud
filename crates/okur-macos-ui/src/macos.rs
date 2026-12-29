@@ -1,12 +1,18 @@
 //! Rust owns framing, protocol admission and the preview's settings. The
 //! exception-contained AppKit bridge only renders state and reports events.
+use okur_core::settings::multilingual::Provider;
 use okur_macos_ui::preview::{IsolatedProfile, Preview};
 use okur_macos_ui::wire::{read_frame, WireError, WireState, MAX_FRAME_BYTES};
+use okur_runtime::speech::multilingual::{classify_macos_avspeech_availability, OwnedCatalogVoice};
 use okur_ui_model::{decode, encode, FromUi, ToUi};
 use std::cell::RefCell;
+use std::ffi::{c_char, c_void, CStr};
 use std::io::{self, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
+
+type VoiceListCb =
+    extern "C" fn(*const c_char, *const c_char, *const c_char, bool, bool, *mut c_void);
 
 extern "C" {
     fn aa_ui_run(preview: bool) -> i32;
@@ -14,6 +20,48 @@ extern "C" {
     fn aa_ui_apply(bytes: *const u8, len: usize) -> bool;
     fn aa_ui_stop();
     fn aa_ui_eof();
+    fn aa_ui_list_voices(cb: VoiceListCb, ctx: *mut c_void);
+}
+
+fn enumerate_macos_local_catalog() -> Vec<OwnedCatalogVoice> {
+    extern "C" fn on_voice(
+        id: *const c_char,
+        name: *const c_char,
+        lang: *const c_char,
+        verified_local: bool,
+        is_novelty: bool,
+        ctx: *mut c_void,
+    ) {
+        if id.is_null() || name.is_null() || lang.is_null() || ctx.is_null() {
+            return;
+        }
+        // SAFETY: valid C strings and exclusive ctx pointer for synchronous callback.
+        let out = unsafe { &mut *(ctx as *mut Vec<OwnedCatalogVoice>) };
+        let opaque_id = unsafe { CStr::from_ptr(id) }.to_string_lossy().into_owned();
+        let display_name = unsafe { CStr::from_ptr(name) }
+            .to_string_lossy()
+            .into_owned();
+        let language = unsafe { CStr::from_ptr(lang) }
+            .to_string_lossy()
+            .into_owned();
+        out.push(OwnedCatalogVoice {
+            provider: Provider::MacAvSpeech,
+            opaque_id,
+            display_name,
+            language_tag: (!language.is_empty()).then_some(language),
+            availability: classify_macos_avspeech_availability(verified_local),
+            is_novelty,
+        });
+    }
+    let mut catalog = Vec::new();
+    // SAFETY: synchronous read-only AVSpeechSynthesisVoice enumeration.
+    unsafe {
+        aa_ui_list_voices(
+            on_voice,
+            (&mut catalog as *mut Vec<OwnedCatalogVoice>).cast(),
+        )
+    };
+    catalog
 }
 
 enum Mode {
@@ -231,10 +279,14 @@ pub fn run() -> i32 {
                 }
                 Some(_) => return 2,
             };
-            Mode::Preview(Box::new(Preview::new(profile)))
+            let catalog = enumerate_macos_local_catalog();
+            Mode::Preview(Box::new(Preview::with_catalog(profile, catalog)))
+        }
+        Some("--headless-check") if args.next().is_none() => {
+            return run_headless_check();
         }
         Some("--help") => {
-            println!("okur-macos-ui [--settings-preview [--isolated-profile-new ABSOLUTE_NEW_DIRECTORY | --isolated-profile-reopen ABSOLUTE_ISOLATED_DIRECTORY]]");
+            println!("okur-macos-ui [--settings-preview [--isolated-profile-new ABSOLUTE_NEW_DIRECTORY | --isolated-profile-reopen ABSOLUTE_ISOLATED_DIRECTORY] | --headless-check]");
             return 0;
         }
         Some(_) => return 2,
@@ -258,4 +310,100 @@ pub fn run() -> i32 {
     // SAFETY: this is the process entry point/main thread. AppKit runs its
     // own isolated loop and all rendering callbacks stay on that thread.
     unsafe { aa_ui_run(preview) }
+}
+
+/// Safe, non-GUI, zero-audio native macOS Settings integration check:
+/// enumerates real local AVSpeech voices, builds the flat `DialogSpec`,
+/// validates wire admission (`WireState`), runs create -> modify -> apply ->
+/// reload -> cancel -> reset -> simultaneous-owner refusal -> unmarked refusal
+/// -> corrupt non-clobber on a disposable temp directory, and cleans up.
+fn run_headless_check() -> i32 {
+    use okur_ui_model::Value;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let catalog = enumerate_macos_local_catalog();
+    let local_count = catalog.iter().filter(|v| v.is_verified_local()).count();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let Ok(tmp_root) = std::env::temp_dir().canonicalize() else {
+        return 1;
+    };
+    let dir = tmp_root.join(format!(
+        "allaloud-macos-ui-check-{}-{stamp}",
+        std::process::id()
+    ));
+    let mut wire = WireState::default();
+    let mut wire_ok = false;
+    let mut persist_ok = false;
+    let mut simultaneous_refused = false;
+    let mut corrupt_preserved = false;
+
+    if let Ok(profile) = IsolatedProfile::create(&dir) {
+        simultaneous_refused = IsolatedProfile::reopen(&dir).is_err();
+        let mut preview = Preview::with_catalog(Some(profile), catalog.clone());
+        if let Some(show) = preview.open() {
+            wire_ok = wire.incoming(show).is_ok();
+            let _ = preview.event(&FromUi::DialogChanged {
+                id: 1,
+                control: "voice.rate".into(),
+                value: Value::Number(3),
+            });
+            let _ = preview.event(&FromUi::DialogChanged {
+                id: 1,
+                control: "voice.volume".into(),
+                value: Value::Number(74),
+            });
+            let _ = preview.event(&FromUi::DialogChanged {
+                id: 1,
+                control: "voice.multilingual.mode".into(),
+                value: Value::Selected(2),
+            });
+            let _ = preview.event(&FromUi::DialogChanged {
+                id: 1,
+                control: "voice.multilingual.en_voice".into(),
+                value: Value::Selected(1),
+            });
+            let _ = preview.event(&FromUi::DialogPressed {
+                id: 1,
+                control: "apply".into(),
+            });
+        }
+        drop(preview);
+        if let Ok(reopened) = IsolatedProfile::reopen(&dir) {
+            let check = Preview::with_catalog(Some(reopened), catalog.clone());
+            persist_ok = check.committed().voice.rate == 3
+                && check.committed().voice.volume == 74
+                && check.committed().voice.multilingual.is_some();
+        }
+        // Corrupt file preservation test on the same disposable folder.
+        if std::fs::write(dir.join("settings.toml"), "[voice\nrate = ???").is_ok() {
+            if let Ok(reopened) = IsolatedProfile::reopen(&dir) {
+                let mut check = Preview::with_catalog(Some(reopened), catalog);
+                let _ = check.open();
+                let _ = check.event(&FromUi::DialogChanged {
+                    id: 1,
+                    control: "voice.rate".into(),
+                    value: Value::Number(-5),
+                });
+                let _ = check.event(&FromUi::DialogPressed {
+                    id: 1,
+                    control: "apply".into(),
+                });
+                corrupt_preserved = std::fs::read_to_string(dir.join("settings.toml"))
+                    .is_ok_and(|s| s == "[voice\nrate = ???");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let passed =
+        local_count > 0 && wire_ok && persist_ok && simultaneous_refused && corrupt_preserved;
+    println!(
+        "{{\"event\":\"macos_ui_headless_check\",\"passed\":{passed},\"local_voices\":{local_count},\"wire_ok\":{wire_ok},\"persist_ok\":{persist_ok},\"simultaneous_refused\":{simultaneous_refused},\"corrupt_preserved\":{corrupt_preserved}}}"
+    );
+    if passed {
+        0
+    } else {
+        1
+    }
 }

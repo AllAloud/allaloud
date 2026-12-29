@@ -17,6 +17,428 @@ pub enum Availability {
     Unknown,
 }
 
+/// Owned native voice catalog entry produced by platform adapters (macOS
+/// AVSpeech, Windows OneCore, Windows SAPI 5) without exposing OS handles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedCatalogVoice {
+    pub provider: Provider,
+    pub opaque_id: String,
+    pub display_name: String,
+    pub language_tag: Option<String>,
+    pub availability: Availability,
+    pub is_novelty: bool,
+}
+
+impl OwnedCatalogVoice {
+    pub fn as_borrowed(&self) -> CatalogVoice<'_> {
+        CatalogVoice {
+            provider: self.provider,
+            opaque_id: &self.opaque_id,
+            language_tag: self.language_tag.as_deref(),
+            availability: self.availability,
+        }
+    }
+
+    pub fn is_verified_local(&self) -> bool {
+        self.availability == Availability::VerifiedInstalledLocal
+            && !self.opaque_id.is_empty()
+            && self.opaque_id.len() <= 1024
+            && !self.opaque_id.chars().any(char::is_control)
+    }
+
+    pub fn supported_language(&self) -> Option<ConfigLanguage> {
+        self.language_tag
+            .as_deref()
+            .and_then(ConfigLanguage::from_locale)
+    }
+}
+
+/// Classify a Windows SAPI 5 voice token strictly by offline/local eligibility.
+/// Never admits Edge/Natural online cloud voices as installed local voices.
+pub fn classify_windows_sapi5_availability(token_id: &str, display_name: &str) -> Availability {
+    let id_lower = token_id.to_ascii_lowercase();
+    let name_lower = display_name.to_ascii_lowercase();
+    if id_lower.contains("naturalvoiceenumerator")
+        || id_lower.contains("edge-")
+        || id_lower.contains("http://")
+        || id_lower.contains("https://")
+        || name_lower.contains("online (natural)")
+        || name_lower.contains("(online)")
+    {
+        return Availability::RemoteOnly;
+    }
+    if id_lower.contains("\\speech\\voices\\tokens\\")
+        || id_lower.contains("\\speech_onecore\\voices\\tokens\\")
+        || id_lower.starts_with("tts_ms_")
+    {
+        return Availability::VerifiedInstalledLocal;
+    }
+    Availability::Unknown
+}
+
+/// Classify a Windows WinRT OneCore voice strictly by offline/local eligibility.
+pub fn classify_windows_onecore_availability(id: &str, display_name: &str) -> Availability {
+    let id_lower = id.to_ascii_lowercase();
+    let name_lower = display_name.to_ascii_lowercase();
+    if id_lower.contains("naturalvoiceenumerator")
+        || id_lower.contains("edge-")
+        || id_lower.contains("http://")
+        || id_lower.contains("https://")
+        || name_lower.contains("online (natural)")
+        || name_lower.contains("(online)")
+    {
+        return Availability::RemoteOnly;
+    }
+    if !id.is_empty()
+        && (id_lower.contains("\\speech_onecore\\voices\\tokens\\")
+            || id_lower.contains("tts_ms_")
+            || id_lower.starts_with("hkey_local_machine\\"))
+    {
+        return Availability::VerifiedInstalledLocal;
+    }
+    Availability::Unknown
+}
+
+/// Classify a macOS AVSpeechSynthesisVoice entry using native round-trip
+/// `voiceWithIdentifier:` verification evidence.
+pub fn classify_macos_avspeech_availability(verified_local: bool) -> Availability {
+    if verified_local {
+        Availability::VerifiedInstalledLocal
+    } else {
+        Availability::DownloadRequired
+    }
+}
+
+/// Explicit fallback action recorded whenever a configured voice is absent,
+/// remote-only, or invalid. Fallback is never silent and never selects a
+/// remote-only or unverified voice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FallbackAction {
+    ConfiguredFallbackLanguage(ConfigLanguage),
+    VerifiedLocalDefault { fallback_id: String },
+    RefusedNoLocalVoice,
+}
+
+/// Content-free diagnostic notice emitted when a configured voice cannot be
+/// used directly and falls back (or refuses).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoiceFallbackNotice {
+    pub language: Option<ConfigLanguage>,
+    pub status: VoiceStatus,
+    pub action: FallbackAction,
+}
+
+/// Owned, resolved single-voice assignment bound to a verified local voice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedVoiceBinding {
+    pub provider: Provider,
+    pub opaque_id: String,
+    pub rate: i16,
+}
+
+/// Complete, owned resolution of canonical `VoiceSettings` against a native
+/// provider's live catalog, including explicit safe local fallback diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SafeProfileResolution {
+    pub mode: ConfigMode,
+    pub default_language: ConfigLanguage,
+    pub fallback_language: Option<ConfigLanguage>,
+    pub generation: u64,
+    pub default_voice: Option<ResolvedVoiceBinding>,
+    /// Resolved voices in canonical order `[English, Hebrew, Russian]`.
+    pub language_voices: [Option<ResolvedVoiceBinding>; 3],
+    pub statuses: [VoiceStatus; 3],
+    pub fallback_notices: Vec<VoiceFallbackNotice>,
+}
+
+impl SafeProfileResolution {
+    /// Borrow a `okur_language::Profile` view from this owned resolution.
+    pub fn as_language_profile<'a>(&'a self) -> Profile<'a> {
+        fn map_voice(opt: &Option<ResolvedVoiceBinding>) -> Option<Voice<'_>> {
+            opt.as_ref().map(|v| Voice {
+                provider: v.provider.key(),
+                opaque_id: &v.opaque_id,
+                rate: v.rate,
+                available: true,
+                offline: true,
+            })
+        }
+        let [en, he, ru] = &self.language_voices;
+        Profile {
+            mode: match self.mode {
+                ConfigMode::Off => Mode::Off,
+                ConfigMode::Auto => Mode::Auto,
+                ConfigMode::MetadataOnly => Mode::MetadataOnly,
+            },
+            default: language(self.default_language),
+            fallback: self.fallback_language.map(language),
+            voices: [map_voice(en), map_voice(he), map_voice(ru)],
+            generation: self.generation,
+        }
+    }
+}
+
+fn find_safe_local_default<'a>(
+    current_provider: Provider,
+    catalog: &'a [OwnedCatalogVoice],
+    preferred_id: Option<&str>,
+    preferred_lang: ConfigLanguage,
+) -> Option<&'a OwnedCatalogVoice> {
+    // 1. Honor explicit preferred default voice ONLY if it is verified local on this provider.
+    if let Some(wanted) = preferred_id.filter(|s| !s.is_empty()) {
+        let mut matches = catalog.iter().filter(|v| {
+            v.provider == current_provider
+                && v.is_verified_local()
+                && (v.opaque_id == wanted || v.display_name == wanted)
+        });
+        if let (Some(found), None) = (matches.next(), matches.next()) {
+            return Some(found);
+        }
+    }
+    // 2. Otherwise pick the first non-novelty verified local voice matching preferred_lang.
+    if let Some(found) = catalog.iter().find(|v| {
+        v.provider == current_provider
+            && v.is_verified_local()
+            && !v.is_novelty
+            && v.supported_language() == Some(preferred_lang)
+    }) {
+        return Some(found);
+    }
+    // 3. Otherwise pick the first non-novelty verified local voice on this provider.
+    if let Some(found) = catalog
+        .iter()
+        .find(|v| v.provider == current_provider && v.is_verified_local() && !v.is_novelty)
+    {
+        return Some(found);
+    }
+    // 4. Last resort: any verified local voice on this provider (never RemoteOnly/DownloadRequired).
+    catalog
+        .iter()
+        .find(|v| v.provider == current_provider && v.is_verified_local())
+}
+
+/// Resolve canonical `MultilingualSettings` + default voice settings against the
+/// live native catalog with explicit, safe local fallback when a persisted voice
+/// disappears or becomes remote-only. Never selects a remote-only voice.
+pub fn resolve_with_safe_fallback(
+    config: Option<&MultilingualSettings>,
+    default_voice_id: Option<&str>,
+    default_rate: i16,
+    current_provider: Provider,
+    catalog: &[OwnedCatalogVoice],
+    generation: u64,
+    allow_default_local_fallback: bool,
+) -> Result<SafeProfileResolution, Error> {
+    if catalog.len() > MAX_CATALOG_ENTRIES {
+        return Err(Error::CatalogTooLarge);
+    }
+    let clamped_default_rate = default_rate.clamp(-10, 10);
+    let mut fallback_notices = Vec::new();
+    let default_lang = config.map_or(ConfigLanguage::English, |c| c.default_language);
+
+    // Resolve the canonical default local voice first.
+    let resolved_default = if let Some(wanted) = default_voice_id.filter(|s| !s.is_empty()) {
+        let mut matches = catalog.iter().filter(|v| {
+            v.provider == current_provider && (v.opaque_id == wanted || v.display_name == wanted)
+        });
+        match (matches.next(), matches.next()) {
+            (Some(found), None) if found.is_verified_local() => Some(ResolvedVoiceBinding {
+                provider: current_provider,
+                opaque_id: found.opaque_id.clone(),
+                rate: clamped_default_rate,
+            }),
+            (found_opt, second_opt) => {
+                let status = match (found_opt, second_opt) {
+                    (Some(_), Some(_)) => VoiceStatus::AmbiguousIdentity,
+                    (Some(v), None) => match v.availability {
+                        Availability::DownloadRequired => VoiceStatus::DownloadRequired,
+                        Availability::RemoteOnly => VoiceStatus::RemoteOnly,
+                        Availability::Unknown => VoiceStatus::UnverifiedAvailability,
+                        Availability::VerifiedInstalledLocal => VoiceStatus::InvalidSelection,
+                    },
+                    (None, _) => VoiceStatus::NotInstalled,
+                };
+                if allow_default_local_fallback {
+                    if let Some(safe) =
+                        find_safe_local_default(current_provider, catalog, None, default_lang)
+                    {
+                        fallback_notices.push(VoiceFallbackNotice {
+                            language: None,
+                            status,
+                            action: FallbackAction::VerifiedLocalDefault {
+                                fallback_id: safe.opaque_id.clone(),
+                            },
+                        });
+                        Some(ResolvedVoiceBinding {
+                            provider: current_provider,
+                            opaque_id: safe.opaque_id.clone(),
+                            rate: clamped_default_rate,
+                        })
+                    } else {
+                        fallback_notices.push(VoiceFallbackNotice {
+                            language: None,
+                            status,
+                            action: FallbackAction::RefusedNoLocalVoice,
+                        });
+                        None
+                    }
+                } else {
+                    fallback_notices.push(VoiceFallbackNotice {
+                        language: None,
+                        status,
+                        action: FallbackAction::RefusedNoLocalVoice,
+                    });
+                    None
+                }
+            }
+        }
+    } else {
+        find_safe_local_default(current_provider, catalog, None, default_lang).map(|v| {
+            ResolvedVoiceBinding {
+                provider: current_provider,
+                opaque_id: v.opaque_id.clone(),
+                rate: clamped_default_rate,
+            }
+        })
+    };
+
+    let Some(cfg) = config.filter(|c| c.mode != ConfigMode::Off) else {
+        return Ok(SafeProfileResolution {
+            mode: ConfigMode::Off,
+            default_language: default_lang,
+            fallback_language: config.and_then(|c| c.fallback_language),
+            generation: generation.max(1),
+            default_voice: resolved_default,
+            language_voices: [None, None, None],
+            statuses: [
+                VoiceStatus::MissingSelection,
+                VoiceStatus::MissingSelection,
+                VoiceStatus::MissingSelection,
+            ],
+            fallback_notices,
+        });
+    };
+
+    if generation == 0 {
+        return Err(Error::InvalidGeneration);
+    }
+
+    let borrowed: Vec<CatalogVoice<'_>> =
+        catalog.iter().map(OwnedCatalogVoice::as_borrowed).collect();
+    let Resolution::Active { profile, statuses } =
+        resolve(Some(cfg), current_provider, &borrowed, generation)?
+    else {
+        return Ok(SafeProfileResolution {
+            mode: ConfigMode::Off,
+            default_language: cfg.default_language,
+            fallback_language: cfg.fallback_language,
+            generation,
+            default_voice: resolved_default,
+            language_voices: [None, None, None],
+            statuses: [
+                VoiceStatus::MissingSelection,
+                VoiceStatus::MissingSelection,
+                VoiceStatus::MissingSelection,
+            ],
+            fallback_notices,
+        });
+    };
+
+    let mut language_voices: [Option<ResolvedVoiceBinding>; 3] = [None, None, None];
+    let langs = [
+        ConfigLanguage::English,
+        ConfigLanguage::Hebrew,
+        ConfigLanguage::Russian,
+    ];
+    for idx in 0..langs.len() {
+        if let Some(Some(v)) = profile.voices.get(idx) {
+            if let Some(slot) = language_voices.get_mut(idx) {
+                *slot = Some(ResolvedVoiceBinding {
+                    provider: current_provider,
+                    opaque_id: v.opaque_id.to_owned(),
+                    rate: v.rate,
+                });
+            }
+        }
+    }
+
+    // Check explicit fallback diagnostics for any configured-but-unavailable language.
+    let fb_idx = cfg.fallback_language.map(|l| match l {
+        ConfigLanguage::English => 0usize,
+        ConfigLanguage::Hebrew => 1usize,
+        ConfigLanguage::Russian => 2usize,
+    });
+    let fallback_lang_ready = fb_idx
+        .and_then(|i| language_voices.get(i))
+        .is_some_and(Option::is_some);
+
+    for (idx, &lang) in langs.iter().enumerate() {
+        let status = statuses
+            .get(idx)
+            .copied()
+            .unwrap_or(VoiceStatus::MissingSelection);
+        if status == VoiceStatus::Ready {
+            continue;
+        }
+        // Only emit fallback notices for explicitly chosen voices that disappeared/failed,
+        // or when a language slot has no voice and default local fallback is requested.
+        let had_choice = cfg.voices.choice(lang).is_some();
+        if let (Some(fb_lang), true) = (cfg.fallback_language, fallback_lang_ready) {
+            if had_choice {
+                fallback_notices.push(VoiceFallbackNotice {
+                    language: Some(lang),
+                    status,
+                    action: FallbackAction::ConfiguredFallbackLanguage(fb_lang),
+                });
+            }
+        } else if allow_default_local_fallback && had_choice {
+            if let Some(ref safe_default) = resolved_default {
+                if let Some(slot) = language_voices.get_mut(idx) {
+                    *slot = Some(ResolvedVoiceBinding {
+                        provider: current_provider,
+                        opaque_id: safe_default.opaque_id.clone(),
+                        rate: cfg
+                            .voices
+                            .choice(lang)
+                            .filter(|c| c.valid())
+                            .map_or(safe_default.rate, |c| c.rate),
+                    });
+                }
+                fallback_notices.push(VoiceFallbackNotice {
+                    language: Some(lang),
+                    status,
+                    action: FallbackAction::VerifiedLocalDefault {
+                        fallback_id: safe_default.opaque_id.clone(),
+                    },
+                });
+            } else {
+                fallback_notices.push(VoiceFallbackNotice {
+                    language: Some(lang),
+                    status,
+                    action: FallbackAction::RefusedNoLocalVoice,
+                });
+            }
+        } else if had_choice {
+            fallback_notices.push(VoiceFallbackNotice {
+                language: Some(lang),
+                status,
+                action: FallbackAction::RefusedNoLocalVoice,
+            });
+        }
+    }
+
+    Ok(SafeProfileResolution {
+        mode: cfg.mode,
+        default_language: cfg.default_language,
+        fallback_language: cfg.fallback_language,
+        generation,
+        default_voice: resolved_default,
+        language_voices,
+        statuses,
+        fallback_notices,
+    })
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct CatalogVoice<'a> {
     pub provider: Provider,

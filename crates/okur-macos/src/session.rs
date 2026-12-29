@@ -138,6 +138,7 @@ mod native_session {
         pub enable_speech: bool,
         pub voice: Option<String>,
         pub script_voices: Option<ScriptVoices>,
+        pub voice_settings: Option<okur_core::settings::VoiceSettings>,
         pub rate: Option<i16>,
         pub volume: Option<u8>,
         pub require_foreground: bool,
@@ -384,7 +385,10 @@ mod native_session {
         };
 
         let driver = if config.enable_speech {
-            let mut drv = if let Some(sv) = config.script_voices.clone() {
+            let mut drv = if let Some(ref vs) = config.voice_settings {
+                let (d, _) = NativeSpeechDriver::start_from_settings(vs, true)?;
+                d
+            } else if let Some(sv) = config.script_voices.clone() {
                 NativeSpeechDriver::start_multilingual(sv)?
             } else {
                 NativeSpeechDriver::start(config.voice.clone())?

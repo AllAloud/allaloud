@@ -2,6 +2,7 @@
 // shared JSON protocol admission belong to Rust. No accessibility/input
 // acquisition, speech, private settings files or permission changes.
 #import <AppKit/AppKit.h>
+#import <AVFoundation/AVFoundation.h>
 #import <Foundation/Foundation.h>
 #import <dispatch/dispatch.h>
 #include <stdbool.h>
@@ -543,6 +544,40 @@ void aa_ui_eof(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         [NSApp terminate:nil];
     });
+}
+
+typedef void (*aa_ui_voice_cb)(
+    const char *id_utf8,
+    const char *name_utf8,
+    const char *lang_utf8,
+    bool verified_local,
+    bool is_novelty,
+    void *ctx
+);
+
+void aa_ui_list_voices(aa_ui_voice_cb cb, void *ctx) {
+    if (!cb) return;
+    @autoreleasepool {
+        @try {
+            NSArray<AVSpeechSynthesisVoice *> *voices = [AVSpeechSynthesisVoice speechVoices];
+            for (AVSpeechSynthesisVoice *v in voices) {
+                NSString *vid = v.identifier ?: @"";
+                NSString *name = v.name ?: @"";
+                NSString *lang = v.language ?: @"";
+                AVSpeechSynthesisVoice *roundTrip = vid.length > 0
+                    ? [AVSpeechSynthesisVoice voiceWithIdentifier:vid]
+                    : nil;
+                bool verifiedLocal = (roundTrip != nil && [roundTrip.identifier isEqualToString:vid]);
+                bool isNovelty = false;
+                if (@available(macOS 14.0, *)) {
+                    isNovelty = (v.voiceTraits & AVSpeechSynthesisVoiceTraitIsNoveltyVoice) != 0;
+                }
+                cb(vid.UTF8String ?: "", name.UTF8String ?: "", lang.UTF8String ?: "", verifiedLocal, isNovelty, ctx);
+            }
+        } @catch (NSException *exception) {
+            (void)exception;
+        }
+    }
 }
 
 int aa_ui_run(bool preview) {

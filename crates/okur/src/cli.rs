@@ -128,6 +128,24 @@ enum Commands {
         lease_id: String,
     },
     #[cfg(windows)]
+    /// Silent native Windows catalog, offline availability, readback, and
+    /// `okur-language` multilingual planning qualification (no audio, no hooks).
+    QualifyMultilingualCatalog,
+    #[cfg(windows)]
+    /// Isolated native Win32 Settings Preview surface backed by the canonical
+    /// settings/multilingual profile schema (never alters live user profiles).
+    SettingsPreview {
+        /// Create a fresh marker-guarded isolated settings directory.
+        #[arg(long)]
+        isolated_profile_new: Option<String>,
+        /// Reopen an existing marker-guarded isolated settings directory.
+        #[arg(long)]
+        isolated_profile_reopen: Option<String>,
+        /// Run automated non-GUI persistence, catalog, and schema check only.
+        #[arg(long)]
+        headless_check: bool,
+    },
+    #[cfg(windows)]
     /// Explicitly authorized, independently stoppable scoped native reader session.
     SupervisedSession {
         /// Require the external supervisor's exact redirected readiness frame.
@@ -157,6 +175,9 @@ enum Commands {
         /// Optional verified OneCore Russian voice for mixed-language switching.
         #[arg(long)]
         voice_ru: Option<String>,
+        /// Optional marked isolated settings preview directory to load canonical VoiceSettings from.
+        #[arg(long)]
+        isolated_profile: Option<String>,
         /// Optional speech rate (-10 to 10) with live synthesizer readback verification.
         #[arg(long)]
         rate: Option<i32>,
@@ -229,6 +250,22 @@ pub async fn main() -> i32 {
             return crate::preview::check(*await_supervisor, *hold_ms, lease_id);
         }
         Some(Commands::StopPreview { lease_id }) => return crate::preview::stop(lease_id),
+        Some(Commands::QualifyMultilingualCatalog) => {
+            return crate::preview::qualify_multilingual_catalog();
+        }
+        Some(Commands::SettingsPreview {
+            isolated_profile_new,
+            isolated_profile_reopen,
+            headless_check,
+        }) => {
+            if *headless_check {
+                return crate::settings_preview::run_headless_check();
+            }
+            return crate::settings_preview::run_interactive(
+                isolated_profile_new.as_deref(),
+                isolated_profile_reopen.as_deref(),
+            );
+        }
         Some(Commands::SupervisedSession {
             await_supervisor,
             lease_id,
@@ -239,6 +276,7 @@ pub async fn main() -> i32 {
             voice_en,
             voice_he,
             voice_ru,
+            isolated_profile,
             rate,
             volume,
             allow_hook,
@@ -254,6 +292,7 @@ pub async fn main() -> i32 {
                 voice_en: voice_en.as_deref(),
                 voice_he: voice_he.as_deref(),
                 voice_ru: voice_ru.as_deref(),
+                isolated_profile: isolated_profile.as_deref(),
                 rate: *rate,
                 volume: *volume,
                 allow_hook: *allow_hook,
@@ -282,6 +321,7 @@ pub async fn main() -> i32 {
                 voice_en: voice_en.as_deref(),
                 voice_he: voice_he.as_deref(),
                 voice_ru: voice_ru.as_deref(),
+                isolated_profile: None,
                 rate: *rate,
                 volume: *volume,
                 allow_hook: false,
@@ -376,6 +416,8 @@ pub async fn main() -> i32 {
         Some(
             Commands::SupervisedPreviewCheck { .. }
             | Commands::StopPreview { .. }
+            | Commands::QualifyMultilingualCatalog
+            | Commands::SettingsPreview { .. }
             | Commands::SupervisedSession { .. }
             | Commands::SupervisedWeb { .. },
         ) => return 1,

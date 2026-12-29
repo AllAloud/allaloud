@@ -1242,6 +1242,7 @@ dependencies = [
  "okur-core",
  "okur-linux",
  "okur-runtime",
+ "okur-ui-model",
  "okur-windows",
  "okur-windows-model",
  "serde",
@@ -1349,6 +1350,7 @@ dependencies = [
  "cc",
  "okur-core",
  "okur-model",
+ "okur-runtime",
  "xa11y-core",
  "xa11y-macos",
 ]

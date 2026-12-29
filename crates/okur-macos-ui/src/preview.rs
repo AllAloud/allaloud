@@ -1,36 +1,30 @@
-//! Explicit settings-only preview controller. Shared registry and Settings
-//! types own every setting's semantics. A real reader remains the owner of
-//! live settings; preview changes never contact or activate it.
-use okur_core::settings::registry::{self, Kind};
-use okur_core::settings::{Settings, SettingsStore};
-use okur_core::settings_layers::SettingsLayers;
-use okur_runtime::settings_file::SettingsFolder;
-use okur_ui_model::{Control, ControlKind, DialogSpec, FromUi, ToUi, Value};
+//! Explicit settings-only preview controller. Shared registry, canonical
+//! `Settings`/`MultilingualSettings`, and `CanonicalSettingsController` own
+//! every setting's semantics. A real reader remains the owner of live
+//! settings; preview changes never contact or activate it.
+
+use okur_core::settings::multilingual::Provider;
+use okur_core::settings::Settings;
+use okur_runtime::settings_controller::{
+    CanonicalIsolatedProfile, CanonicalSettingsController, ProfileLoadStatus, ISOLATED_MARKER,
+    ISOLATED_MARKER_CONTENT,
+};
+use okur_runtime::speech::multilingual::OwnedCatalogVoice;
+use okur_ui_model::{FromUi, ToUi};
+#[cfg(unix)]
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-const SPEECH: &[&str] = &[
-    "voice.rate",
-    "voice.volume",
-    "voice.punctuation",
-    "voice.indicate_caps",
-];
-const READING: &[&str] = &["verbosity.level", "say_all_unit", "voice.say_all_caps"];
-const TYPING: &[&str] = &["typing_echo", "confirm_exit"];
-const STATUS_ID: &str = "preview.status";
-const ISOLATED_MARKER: &str = ".allaloud-isolated-preview";
-const ISOLATED_MARKER_CONTENT: &str = "allaloud-isolated-settings-preview-v1\n";
-
-/// Never load an existing user profile. An explicit, canonical new directory
-/// is the only durable preview destination. The caller can otherwise use
-/// the entirely in-memory preview.
+/// Never load an existing user profile. Wraps [`CanonicalIsolatedProfile`] with
+/// Unix-specific `0o700` mode, `(dev, ino)` identity, and `nlink == 1` checks.
 pub struct IsolatedProfile {
-    directory: PathBuf,
+    inner: CanonicalIsolatedProfile,
     #[cfg(unix)]
     identity: (u64, u64),
 }
 
+#[cfg(unix)]
 fn refused() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
@@ -40,59 +34,18 @@ fn refused() -> io::Error {
 
 impl IsolatedProfile {
     pub fn create(path: &Path) -> io::Result<Self> {
-        if !path.is_absolute() || path.file_name().is_none() {
-            return Err(refused());
-        }
-        let parent = path.parent().ok_or_else(refused)?;
-        let canonical_parent = parent.canonicalize()?;
-        // Refuse paths through symlinks or "..". A fresh directory under a
-        // known canonical parent cannot alias an existing production profile.
-        if canonical_parent != parent || !canonical_parent.is_dir() {
-            return Err(refused());
-        }
-        match fs::symlink_metadata(path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            _ => return Err(refused()),
-        }
-        let builder = {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                let mut builder = fs::DirBuilder::new();
-                builder.mode(0o700);
-                builder
-            }
-            #[cfg(not(unix))]
-            {
-                fs::DirBuilder::new()
-            }
-        };
-        builder.create(path)?;
-        let metadata = fs::symlink_metadata(path)?;
-        if !metadata.is_dir() || metadata.file_type().is_symlink() || path.canonicalize()? != path {
-            return Err(refused());
-        }
+        let inner = CanonicalIsolatedProfile::create(path)?;
         #[cfg(unix)]
         let identity = {
-            use std::os::unix::fs::MetadataExt;
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+            let marker = path.join(ISOLATED_MARKER);
+            fs::set_permissions(&marker, fs::Permissions::from_mode(0o600))?;
+            let metadata = fs::symlink_metadata(path)?;
             (metadata.dev(), metadata.ino())
         };
-        let marker = path.join(ISOLATED_MARKER);
-        {
-            use std::io::Write;
-            let mut opts = fs::OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
-            }
-            let mut file = opts.open(&marker)?;
-            file.write_all(ISOLATED_MARKER_CONTENT.as_bytes())?;
-            file.sync_all()?;
-        }
         let profile = Self {
-            directory: path.to_path_buf(),
+            inner,
             #[cfg(unix)]
             identity,
         };
@@ -102,31 +55,25 @@ impl IsolatedProfile {
 
     /// Reopen a previously created isolated preview directory to verify
     /// relaunch settings persistence. Strictly refuses any directory lacking
-    /// the `.allaloud-isolated-preview` marker so a live production profile
-    /// can never be opened.
+    /// the `.allaloud-isolated-preview` marker or already held by another owner.
     pub fn reopen(path: &Path) -> io::Result<Self> {
-        if !path.is_absolute() || path.file_name().is_none() {
-            return Err(refused());
-        }
-        let parent = path.parent().ok_or_else(refused)?;
-        let canonical_parent = parent.canonicalize()?;
-        if canonical_parent != parent || !canonical_parent.is_dir() {
-            return Err(refused());
-        }
-        let metadata = fs::symlink_metadata(path)?;
-        if !metadata.is_dir() || metadata.file_type().is_symlink() || path.canonicalize()? != path {
-            return Err(refused());
-        }
         #[cfg(unix)]
-        let identity = {
+        {
             use std::os::unix::fs::MetadataExt;
+            let metadata = fs::symlink_metadata(path)?;
             if metadata.mode() & 0o077 != 0 {
                 return Err(refused());
             }
+        }
+        let inner = CanonicalIsolatedProfile::reopen(path)?;
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = fs::symlink_metadata(path)?;
             (metadata.dev(), metadata.ino())
         };
         let profile = Self {
-            directory: path.to_path_buf(),
+            inner,
             #[cfg(unix)]
             identity,
         };
@@ -135,327 +82,98 @@ impl IsolatedProfile {
     }
 
     pub fn directory(&self) -> &Path {
-        &self.directory
+        self.inner.directory()
     }
 
     fn verify(&self) -> io::Result<()> {
-        let metadata = fs::symlink_metadata(&self.directory)?;
-        if !metadata.is_dir()
-            || metadata.file_type().is_symlink()
-            || self.directory.canonicalize()? != self.directory
-        {
-            return Err(refused());
-        }
+        self.inner.verify()?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
+            let metadata = fs::symlink_metadata(self.inner.directory())?;
             if (metadata.dev(), metadata.ino()) != self.identity || metadata.mode() & 0o077 != 0 {
                 return Err(refused());
             }
-        }
-        // This preview owns its marker plus one global settings file only.
-        // Refuse a replaced folder, symlink, unknown file, missing marker, or
-        // preexisting temp file before SettingsFolder can inspect or write it.
-        let mut saw_marker = false;
-        for entry in fs::read_dir(&self.directory)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let allowed = name == "settings.toml" || name == ISOLATED_MARKER;
-            if !allowed || !entry.file_type()?.is_file() {
-                return Err(refused());
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
+            for entry in fs::read_dir(self.inner.directory())? {
+                let entry = entry?;
                 if entry.metadata()?.nlink() != 1 {
                     return Err(refused());
                 }
             }
-            if name == ISOLATED_MARKER {
-                let marker_text = fs::read_to_string(entry.path())?;
-                if marker_text != ISOLATED_MARKER_CONTENT {
-                    return Err(refused());
-                }
-                saw_marker = true;
-            }
-        }
-        if !saw_marker {
-            return Err(refused());
         }
         Ok(())
     }
 
-    fn save(&self, settings: &Settings) -> io::Result<()> {
+    fn into_inner(self) -> CanonicalIsolatedProfile {
+        self.inner
+    }
+
+    pub fn save(&self, settings: &Settings) -> io::Result<()> {
         self.verify()?;
-        // Existing core persistence uses a temporary, fsync and rename.
-        // Its trait returns no status, so independently check readback.
-        SettingsFolder::at(&self.directory).save(&SettingsLayers::with_global(settings));
-        self.verify()?;
-        let readback = SettingsFolder::at(&self.directory)
-            .load()
-            .resolve(None, None);
-        if readback != *settings {
-            return Err(io::Error::other("isolated settings readback did not match"));
-        }
-        Ok(())
+        self.inner.save(settings)?;
+        self.verify()
     }
 }
 
-fn supported(id: &str) -> bool {
-    SPEECH.contains(&id) || READING.contains(&id) || TYPING.contains(&id)
-}
-
-fn field(settings: &Settings, id: &str) -> Option<Control> {
-    let spec = registry::find(id)?;
-    let label = spec.label.or(spec.tree_label)?().to_string();
-    let value = registry::get(settings, id)?;
-    let kind = match spec.kind {
-        Kind::Range { min, max } => {
-            let value = i32::try_from(value.as_i64()?).ok()?;
-            if !(min..=max).contains(&value) {
-                return None;
-            }
-            ControlKind::Slider { min, max, value }
-        }
-        Kind::Choice(choices) => {
-            let choices = choices();
-            let selected = choices.iter().position(|choice| choice.value == value)?;
-            ControlKind::Choice {
-                options: choices
-                    .into_iter()
-                    .map(|choice| choice.label.to_string())
-                    .collect(),
-                selected,
-            }
-        }
-        Kind::Check { on, .. } => ControlKind::CheckBox {
-            checked: value == on.value(),
-        },
-        _ => return None,
-    };
-    Some(Control {
-        id: id.into(),
-        label,
-        kind,
-        enabled: true,
-        hidden: false,
-    })
-}
-
-fn control(id: &str, label: &str, kind: ControlKind, enabled: bool) -> Control {
-    Control {
-        id: id.into(),
-        label: label.into(),
-        kind,
-        enabled,
-        hidden: false,
-    }
-}
-
-fn settings_value(id: &str, value: &Value) -> Option<serde_json::Value> {
-    if !supported(id) {
-        return None;
-    }
-    let spec = registry::find(id)?;
-    match (spec.kind, value) {
-        (Kind::Choice(choices), Value::Selected(index)) => {
-            choices().into_iter().nth(*index).map(|choice| choice.value)
-        }
-        (Kind::Range { min, max }, Value::Number(number)) if (min..=max).contains(number) => {
-            Some(serde_json::Value::from(*number))
-        }
-        (Kind::Check { on, off }, Value::Checked(checked)) => {
-            Some(if *checked { on } else { off }.value())
-        }
-        _ => None,
-    }
-}
-
+/// Canonical settings preview controller for macOS AppKit (`ToUi`/`FromUi`).
 pub struct Preview {
-    committed: Settings,
-    draft: Settings,
-    profile: Option<IsolatedProfile>,
-    active: Option<u32>,
-    generation: u32,
-    status: String,
+    controller: CanonicalSettingsController,
 }
 
 impl Preview {
     pub fn new(profile: Option<IsolatedProfile>) -> Self {
-        let settings = profile.as_ref().map_or_else(Settings::default, |p| {
-            SettingsFolder::at(p.directory()).load().resolve(None, None)
-        });
+        Self::with_catalog(profile, Vec::new())
+    }
+
+    pub fn with_catalog(profile: Option<IsolatedProfile>, catalog: Vec<OwnedCatalogVoice>) -> Self {
+        let inner = profile.map(IsolatedProfile::into_inner);
         Self {
-            committed: settings.clone(),
-            draft: settings,
-            profile,
-            active: None,
-            generation: 0,
-            status: String::new(),
+            controller: CanonicalSettingsController::new(Provider::MacAvSpeech, catalog, inner),
         }
     }
 
     pub fn committed(&self) -> &Settings {
-        &self.committed
+        self.controller.committed()
     }
 
     pub fn draft(&self) -> &Settings {
-        &self.draft
+        self.controller.draft()
     }
 
-    fn dirty(&self) -> bool {
-        self.draft != self.committed
-    }
-
-    fn spec(&self, id: u32) -> DialogSpec {
-        let mut controls = vec![control(
-            "preview.notice",
-            "",
-            ControlKind::Message {
-                text: "Settings preview only. No screen reader, speech or input monitoring is running. These preferences do not affect your live profile.".into(),
-            },
-            true,
-        )];
-        for (group, title, fields) in [
-            ("speech", "Speech", SPEECH),
-            ("reading", "Reading & verbosity", READING),
-            ("typing", "Typing & interaction", TYPING),
-        ] {
-            controls.push(control(group, title, ControlKind::Group, true));
-            controls.extend(fields.iter().filter_map(|id| field(&self.draft, id)));
-        }
-        controls.push(control(
-            STATUS_ID,
-            "",
-            ControlKind::Text {
-                text: self.status.clone(),
-            },
-            true,
-        ));
-        controls.extend([
-            control(
-                "apply",
-                "Apply",
-                ControlKind::Button { default: false },
-                self.dirty(),
-            ),
-            control(
-                "cancel",
-                "Cancel",
-                ControlKind::Button { default: false },
-                true,
-            ),
-            control("ok", "Done", ControlKind::Button { default: true }, true),
-        ]);
-        DialogSpec {
-            id,
-            title: "AllAloud Settings Preview".into(),
-            controls,
-            keys: vec![],
-        }
+    pub fn load_status(&self) -> ProfileLoadStatus {
+        self.controller.load_status()
     }
 
     pub fn open(&mut self) -> Option<ToUi> {
-        let id = if let Some(id) = self.active {
-            id
-        } else {
-            self.generation = self.generation.checked_add(1)?;
-            self.active = Some(self.generation);
-            self.draft = self.committed.clone();
-            self.status = if self.profile.is_some() {
-                "Apply saves to the new isolated preview profile.".into()
-            } else {
-                "Apply retains settings for this preview session only.".into()
-            };
-            self.generation
-        };
-        Some(ToUi::DialogShow {
-            dialog: self.spec(id),
-        })
+        self.controller.open()
     }
 
-    fn messages(&self, id: u32) -> Vec<ToUi> {
-        vec![
-            ToUi::DialogSet {
-                id,
-                control: STATUS_ID.into(),
-                value: Value::Text(self.status.clone()),
-            },
-            ToUi::DialogEnable {
-                id,
-                control: "apply".into(),
-                enabled: self.dirty(),
-            },
-        ]
-    }
-
-    fn apply(&mut self) -> bool {
-        if let Some(profile) = &self.profile {
-            if profile.save(&self.draft).is_err() {
-                self.status =
-                    "Could not verify the isolated settings save. Changes remain unapplied.".into();
-                return false;
-            }
-        }
-        self.committed = self.draft.clone();
-        self.status = if self.profile.is_some() {
-            "Applied to the isolated preview profile. No live reader changed.".into()
-        } else {
-            "Applied for this preview session. No live reader changed.".into()
-        };
-        true
-    }
-
-    fn cancel(&mut self) {
-        self.draft = self.committed.clone();
-        self.active = None;
-    }
-
-    /// The helper delegates preview edits to this typed controller rather
-    /// than making settings logic part of AppKit. Unknown IDs/values do
-    /// nothing; the shared renderer validates events independently as well.
     pub fn event(&mut self, event: &FromUi) -> Vec<ToUi> {
-        match event {
-            FromUi::MainMenuCommand { id } if id == "settings_center" => {
-                self.open().into_iter().collect()
-            }
-            FromUi::DialogChanged { id, control, value } if self.active == Some(*id) => {
-                if let Some(value) = settings_value(control, value) {
-                    if registry::set(&mut self.draft, control, value) {
-                        self.status = if self.dirty() {
-                            "Unsaved preview changes.".into()
-                        } else {
-                            "No unapplied preview changes.".into()
-                        };
-                    }
-                }
-                self.messages(*id)
-            }
-            FromUi::DialogPressed { id, control }
-                if self.active == Some(*id) && matches!(control.as_str(), "apply" | "ok") =>
-            {
-                if self.apply() && control == "ok" {
-                    self.active = None;
-                    vec![ToUi::DialogClose { id: *id }]
-                } else {
-                    self.messages(*id)
-                }
-            }
-            FromUi::DialogClosed { id } if self.active == Some(*id) => {
-                self.cancel();
-                Vec::new()
-            }
-            _ => Vec::new(),
-        }
+        self.controller.event(event)
     }
+}
+
+/// Expose marker constants for tests and callers.
+pub fn isolated_marker_name() -> &'static str {
+    ISOLATED_MARKER
+}
+
+pub fn isolated_marker_content() -> &'static str {
+    ISOLATED_MARKER_CONTENT
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use okur_core::settings::multilingual::{Language as ConfigLanguage, Mode as ConfigMode};
+    use okur_core::settings::registry::{self, Kind};
+    use okur_runtime::settings_file::SettingsFolder;
+    use okur_runtime::speech::multilingual::Availability;
+    use okur_ui_model::{ControlKind, Value};
+    use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn test_path(suffix: &str) -> io::Result<PathBuf> {
+    fn test_path(suffix: &str) -> io::Result<std::path::PathBuf> {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?
@@ -465,11 +183,40 @@ mod tests {
             std::process::id()
         )))
     }
-    struct Cleanup(PathBuf);
+    struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn sample_catalog() -> Vec<OwnedCatalogVoice> {
+        vec![
+            OwnedCatalogVoice {
+                provider: Provider::MacAvSpeech,
+                opaque_id: "com.apple.voice.compact.en-US.Samantha".into(),
+                display_name: "Samantha".into(),
+                language_tag: Some("en-US".into()),
+                availability: Availability::VerifiedInstalledLocal,
+                is_novelty: false,
+            },
+            OwnedCatalogVoice {
+                provider: Provider::MacAvSpeech,
+                opaque_id: "com.apple.voice.compact.he-IL.Carmit".into(),
+                display_name: "Carmit".into(),
+                language_tag: Some("he-IL".into()),
+                availability: Availability::VerifiedInstalledLocal,
+                is_novelty: false,
+            },
+            OwnedCatalogVoice {
+                provider: Provider::MacAvSpeech,
+                opaque_id: "com.apple.voice.compact.ru-RU.Milena".into(),
+                display_name: "Milena".into(),
+                language_tag: Some("ru-RU".into()),
+                availability: Availability::VerifiedInstalledLocal,
+                is_novelty: false,
+            },
+        ]
     }
 
     fn change(id: u32, control: &str, value: Value) -> FromUi {
@@ -488,17 +235,32 @@ mod tests {
 
     #[test]
     fn preview_uses_real_registry_values_and_refuses_unsupported_or_invalid_fields() {
-        let mut preview = Preview::new(None);
+        let mut preview = Preview::with_catalog(None, sample_catalog());
         let Some(ToUi::DialogShow { dialog }) = preview.open() else {
-            assert!(preview.active.is_some());
+            assert!(preview.open().is_some());
             return;
         };
-        let actual = dialog.controls.iter().filter(|c| supported(&c.id)).count();
-        assert_eq!(actual, SPEECH.len() + READING.len() + TYPING.len());
-        assert!(!dialog
+        assert!(dialog
             .controls
             .iter()
-            .any(|c| c.id == "voice.voice" || c.id == "voice.synthesizer"));
+            .any(|c| c.id == "voice.default_local"));
+        assert!(dialog
+            .controls
+            .iter()
+            .any(|c| c.id == "voice.multilingual.mode"));
+        assert!(dialog
+            .controls
+            .iter()
+            .any(|c| c.id == "voice.multilingual.en_voice"));
+        assert!(dialog
+            .controls
+            .iter()
+            .any(|c| c.id == "voice.multilingual.he_voice"));
+        assert!(dialog
+            .controls
+            .iter()
+            .any(|c| c.id == "voice.multilingual.ru_voice"));
+        assert!(!dialog.controls.iter().any(|c| c.id == "voice.synthesizer"));
         let before = preview.draft().clone();
         preview.event(&change(dialog.id, "voice.rate", Value::Number(100)));
         preview.event(&change(dialog.id, "voice.synthesizer", Value::Selected(1)));
@@ -541,7 +303,6 @@ mod tests {
         preview.event(&FromUi::DialogClosed { id: 1 });
         assert_eq!(preview.draft().voice.rate, preview.committed().voice.rate);
         let _ = preview.open();
-        assert_eq!(preview.active, Some(2));
         preview.event(&change(1, "voice.rate", Value::Number(5)));
         assert_ne!(preview.draft().voice.rate, 5);
         preview.event(&change(2, "voice.rate", Value::Number(3)));
@@ -575,6 +336,7 @@ mod tests {
                 .rate,
             -6
         );
+        drop(preview);
         drop(cleanup);
         Ok(())
     }
@@ -612,27 +374,53 @@ mod tests {
     }
 
     #[test]
-    fn isolated_profile_reopen_restores_persisted_settings_and_refuses_unmarked_dirs(
+    fn isolated_profile_reopen_restores_persisted_multilingual_settings_and_refuses_unmarked_dirs(
     ) -> io::Result<()> {
         let path = test_path("reopen-profile")?;
         let _cleanup = Cleanup(path.clone());
         {
             let profile = IsolatedProfile::create(&path)?;
-            let mut preview = Preview::new(Some(profile));
+            let mut preview = Preview::with_catalog(Some(profile), sample_catalog());
             let _ = preview.open();
             preview.event(&change(1, "voice.rate", Value::Number(4)));
             preview.event(&change(1, "voice.volume", Value::Number(70)));
+            preview.event(&change(1, "voice.multilingual.mode", Value::Selected(2)));
+            preview.event(&change(
+                1,
+                "voice.multilingual.en_voice",
+                Value::Selected(1),
+            ));
+            preview.event(&change(
+                1,
+                "voice.multilingual.he_voice",
+                Value::Selected(1),
+            ));
+            preview.event(&change(
+                1,
+                "voice.multilingual.ru_voice",
+                Value::Selected(1),
+            ));
             preview.event(&press(1, "apply"));
             assert_eq!(preview.committed().voice.rate, 4);
             assert_eq!(preview.committed().voice.volume, 70);
         }
         // Relaunch against the same isolated profile directory.
         let reopened = IsolatedProfile::reopen(&path)?;
-        let mut relaunched = Preview::new(Some(reopened));
+        let mut relaunched = Preview::with_catalog(Some(reopened), sample_catalog());
         assert_eq!(relaunched.committed().voice.rate, 4);
         assert_eq!(relaunched.committed().voice.volume, 70);
-        assert_eq!(relaunched.draft().voice.rate, 4);
-        assert_eq!(relaunched.draft().voice.volume, 70);
+        let ml = relaunched
+            .committed()
+            .voice
+            .multilingual
+            .as_ref()
+            .ok_or_else(|| io::Error::other("missing persisted multilingual settings"))?;
+        assert_eq!(ml.mode, ConfigMode::Auto);
+        assert_eq!(ml.default_language, ConfigLanguage::English);
+        assert_eq!(
+            ml.voices.hebrew.as_ref().map(|v| v.id.as_str()),
+            Some("com.apple.voice.compact.he-IL.Carmit")
+        );
         if let Some(ToUi::DialogShow { dialog }) = relaunched.open() {
             let rate_ctrl = dialog.controls.iter().find(|c| c.id == "voice.rate");
             assert!(matches!(

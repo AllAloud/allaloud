@@ -123,6 +123,28 @@ fn run() -> i32 {
                 }
             }
         }
+        Some("--qualify-multilingual-catalog") if args.next().is_none() => {
+            let r = okur_macos::catalog::qualify_native_multilingual_catalog();
+            println!(
+                "{{\"event\":\"qualify_multilingual_catalog\",\"passed\":{},\"total_voices\":{},\"verified_local_voices\":{},\"en_local\":{},\"he_local\":{},\"ru_local\":{},\"planned_mixed_runs\":{},\"exact_reconstruction\":{},\"disappeared_voice_safe_fallback\":{},\"nonexistent_voice_refused\":{},\"protected_refused\":{},\"audible_verified\":false}}",
+                r.passed,
+                r.total_voices,
+                r.verified_local_voices,
+                r.en_local,
+                r.he_local,
+                r.ru_local,
+                r.planned_mixed_runs,
+                r.exact_reconstruction,
+                r.disappeared_voice_safe_fallback,
+                r.nonexistent_voice_refused,
+                r.protected_refused
+            );
+            if r.passed {
+                0
+            } else {
+                1
+            }
+        }
         Some("--list-voices") => {
             let catalog_json = match args.next().as_deref() {
                 None => false,
@@ -290,6 +312,7 @@ fn run() -> i32 {
             let mut voice_ru: Option<String> = None;
             let mut rate: Option<i16> = None;
             let mut volume: Option<u8> = None;
+            let mut isolated_profile: Option<std::path::PathBuf> = None;
             let mut stop_file: Option<std::path::PathBuf> = None;
             while let Some(flag) = args.next() {
                 match flag.as_str() {
@@ -359,6 +382,12 @@ fn run() -> i32 {
                         };
                         volume = Some(v);
                     }
+                    "--isolated-profile" => {
+                        let Some(v) = args.next() else {
+                            return 2;
+                        };
+                        isolated_profile = Some(std::path::PathBuf::from(v));
+                    }
                     "--stop-file" => {
                         let Some(v) = args.next() else {
                             return 2;
@@ -407,6 +436,27 @@ fn run() -> i32 {
                 (None, None, None) => None,
                 _ => return 2,
             };
+            let voice_settings = if let Some(ref dir) = isolated_profile {
+                let marker = dir.join(".allaloud-isolated-preview");
+                let Ok(marker_text) = std::fs::read_to_string(&marker) else {
+                    println!(
+                        "{{\"event\":\"session\",\"status\":\"refused\",\"reason\":\"unmarked-profile\"}}"
+                    );
+                    return 2;
+                };
+                if marker_text != "allaloud-isolated-settings-preview-v1\n" {
+                    println!(
+                        "{{\"event\":\"session\",\"status\":\"refused\",\"reason\":\"unmarked-profile\"}}"
+                    );
+                    return 2;
+                }
+                let loaded = okur_runtime::settings_file::SettingsFolder::at(dir)
+                    .load()
+                    .resolve(None, None);
+                Some(loaded.voice)
+            } else {
+                None
+            };
             let cfg = okur_macos::session::SessionConfig {
                 target_pid,
                 duration_ms,
@@ -414,6 +464,7 @@ fn run() -> i32 {
                 enable_speech,
                 voice,
                 script_voices,
+                voice_settings,
                 rate,
                 volume,
                 require_foreground,

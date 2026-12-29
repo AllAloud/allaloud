@@ -1,0 +1,1424 @@
+//! Canonical platform-neutral Settings dialog controller and marker-guarded
+//! isolated profile persistence shared by native macOS (AppKit) and Windows
+//! (Win32 `#32770` / UIA) configuration surfaces.
+//!
+//! Preserves one canonical `Settings` / `VoiceSettings` / `MultilingualSettings`
+//! schema and `SettingsFolder` TOML persistence. Never touches live user
+//! profiles or activates any live screen reader.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use okur_core::settings::multilingual::{
+    Language as ConfigLanguage, LanguageVoices, Mode as ConfigMode, MultilingualSettings, Provider,
+    VoiceChoice,
+};
+use okur_core::settings::registry::{self, Kind};
+use okur_core::settings::{Settings, SettingsStore};
+use okur_core::settings_layers::SettingsLayers;
+use okur_ui_model::{Control, ControlKind, DialogSpec, FromUi, ToUi, Value};
+
+use crate::settings_file::SettingsFolder;
+use crate::speech::multilingual::{
+    resolve_with_safe_fallback, Availability, FallbackAction, OwnedCatalogVoice, VoiceStatus,
+};
+
+pub const ISOLATED_MARKER: &str = ".allaloud-isolated-preview";
+pub const ISOLATED_MARKER_CONTENT: &str = "allaloud-isolated-settings-preview-v1\n";
+const ISOLATED_LOCK: &str = ".allaloud-isolated.lock";
+
+const SPEECH_REGISTRY_FIELDS: &[&str] = &[
+    "voice.rate",
+    "voice.volume",
+    "voice.punctuation",
+    "voice.indicate_caps",
+];
+const READING_REGISTRY_FIELDS: &[&str] = &["verbosity.level", "say_all_unit", "voice.say_all_caps"];
+const TYPING_REGISTRY_FIELDS: &[&str] = &["typing_echo", "confirm_exit"];
+
+const CTRL_DEFAULT_VOICE: &str = "voice.default_local";
+const CTRL_ML_MODE: &str = "voice.multilingual.mode";
+const CTRL_ML_DEFAULT_LANG: &str = "voice.multilingual.default_language";
+const CTRL_ML_FALLBACK_LANG: &str = "voice.multilingual.fallback_language";
+const CTRL_ML_EN_VOICE: &str = "voice.multilingual.en_voice";
+const CTRL_ML_EN_RATE: &str = "voice.multilingual.en_rate";
+const CTRL_ML_HE_VOICE: &str = "voice.multilingual.he_voice";
+const CTRL_ML_HE_RATE: &str = "voice.multilingual.he_rate";
+const CTRL_ML_RU_VOICE: &str = "voice.multilingual.ru_voice";
+const CTRL_ML_RU_RATE: &str = "voice.multilingual.ru_rate";
+const CTRL_ML_AVAILABILITY: &str = "voice.multilingual.availability";
+const CTRL_STATUS: &str = "preview.status";
+const CTRL_RESET: &str = "reset_defaults";
+
+/// Outcome of inspecting `settings.toml` inside an isolated profile directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileLoadStatus {
+    Fresh,
+    Loaded,
+    CorruptPreserved,
+}
+
+/// Portable, marker-guarded isolated settings directory with exclusive
+/// single-owner lock protection (`.allaloud-isolated.lock`) and corrupt-file
+/// non-clobber guarantees.
+pub struct CanonicalIsolatedProfile {
+    directory: PathBuf,
+    lock_path: PathBuf,
+}
+
+fn refused(msg: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, msg)
+}
+
+impl CanonicalIsolatedProfile {
+    /// Create a brand-new canonical isolated settings directory and claim
+    /// exclusive ownership via `.allaloud-isolated.lock`.
+    pub fn create(path: &Path) -> io::Result<Self> {
+        if !path.is_absolute() || path.file_name().is_none() {
+            return Err(refused("isolated profile requires an absolute path"));
+        }
+        let parent = path
+            .parent()
+            .ok_or_else(|| refused("isolated profile requires a parent directory"))?;
+        let canonical_parent = parent.canonicalize()?;
+        if canonical_parent != parent || !canonical_parent.is_dir() {
+            return Err(refused("isolated profile parent must be canonical"));
+        }
+        match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            _ => return Err(refused("isolated profile directory must not already exist")),
+        }
+        fs::create_dir(path)?;
+        let metadata = fs::symlink_metadata(path)?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() || path.canonicalize()? != path {
+            return Err(refused("created isolated profile failed verification"));
+        }
+        let marker = path.join(ISOLATED_MARKER);
+        {
+            use std::io::Write;
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&marker)?;
+            file.write_all(ISOLATED_MARKER_CONTENT.as_bytes())?;
+            file.sync_all()?;
+        }
+        let lock_path = acquire_owner_lock(path)?;
+        let profile = Self {
+            directory: path.to_path_buf(),
+            lock_path,
+        };
+        profile.verify()?;
+        Ok(profile)
+    }
+
+    /// Reopen an existing marked isolated directory. Refuses unmarked paths,
+    /// symlinks, foreign files, and directories currently owned by another
+    /// active settings session.
+    pub fn reopen(path: &Path) -> io::Result<Self> {
+        if !path.is_absolute() || path.file_name().is_none() {
+            return Err(refused("isolated profile requires an absolute path"));
+        }
+        let parent = path
+            .parent()
+            .ok_or_else(|| refused("isolated profile requires a parent directory"))?;
+        let canonical_parent = parent.canonicalize()?;
+        if canonical_parent != parent || !canonical_parent.is_dir() {
+            return Err(refused("isolated profile parent must be canonical"));
+        }
+        let metadata = fs::symlink_metadata(path)?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() || path.canonicalize()? != path {
+            return Err(refused(
+                "isolated profile path must be a canonical directory",
+            ));
+        }
+        verify_directory_contents(path, false)?;
+        let lock_path = acquire_owner_lock(path)?;
+        let profile = Self {
+            directory: path.to_path_buf(),
+            lock_path,
+        };
+        profile.verify()?;
+        Ok(profile)
+    }
+
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    pub fn verify(&self) -> io::Result<()> {
+        let metadata = fs::symlink_metadata(&self.directory)?;
+        if !metadata.is_dir()
+            || metadata.file_type().is_symlink()
+            || self.directory.canonicalize()? != self.directory
+        {
+            return Err(refused("isolated profile directory changed unexpectedly"));
+        }
+        verify_directory_contents(&self.directory, true)
+    }
+
+    /// Load canonical settings while explicitly distinguishing a fresh profile,
+    /// a valid saved TOML file, and a corrupt TOML file (which is preserved
+    /// untouched on disk while defaults are returned for safe display).
+    pub fn load_with_status(&self) -> io::Result<(Settings, ProfileLoadStatus)> {
+        self.verify()?;
+        let toml_path = self.directory.join("settings.toml");
+        if !toml_path.exists() {
+            return Ok((Settings::default(), ProfileLoadStatus::Fresh));
+        }
+        let raw = fs::read_to_string(&toml_path)?;
+        if toml::from_str::<toml::Value>(&raw).is_err() {
+            return Ok((Settings::default(), ProfileLoadStatus::CorruptPreserved));
+        }
+        let loaded = SettingsFolder::at(&self.directory)
+            .load()
+            .resolve(None, None);
+        Ok((loaded, ProfileLoadStatus::Loaded))
+    }
+
+    /// Persist canonical settings via `SettingsFolder` and verify exact
+    /// round-trip readback. Strictly refuses to clobber a corrupt TOML file.
+    pub fn save(&self, settings: &Settings) -> io::Result<()> {
+        self.verify()?;
+        let toml_path = self.directory.join("settings.toml");
+        if toml_path.exists() {
+            let raw = fs::read_to_string(&toml_path)?;
+            if toml::from_str::<toml::Value>(&raw).is_err() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "refusing to overwrite corrupt settings.toml",
+                ));
+            }
+        }
+        SettingsFolder::at(&self.directory).save(&SettingsLayers::with_global(settings));
+        self.verify()?;
+        let readback = SettingsFolder::at(&self.directory)
+            .load()
+            .resolve(None, None);
+        if readback != *settings {
+            return Err(io::Error::other("isolated settings readback did not match"));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for CanonicalIsolatedProfile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.lock_path);
+    }
+}
+
+fn acquire_owner_lock(dir: &Path) -> io::Result<PathBuf> {
+    let lock_path = dir.join(ISOLATED_LOCK);
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock_path)
+        .map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "isolated profile is already open by another settings owner",
+                )
+            } else {
+                e
+            }
+        })?;
+    let _ = writeln!(file, "pid={}", std::process::id());
+    let _ = file.sync_all();
+    Ok(lock_path)
+}
+
+fn verify_directory_contents(dir: &Path, expect_lock: bool) -> io::Result<()> {
+    let mut saw_marker = false;
+    let mut saw_lock = false;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let allowed = name == "settings.toml" || name == ISOLATED_MARKER || name == ISOLATED_LOCK;
+        if !allowed || !entry.file_type()?.is_file() {
+            return Err(refused("unexpected entry in isolated profile directory"));
+        }
+        if name == ISOLATED_MARKER {
+            let marker_text = fs::read_to_string(entry.path())?;
+            if marker_text != ISOLATED_MARKER_CONTENT {
+                return Err(refused("isolated profile marker mismatch"));
+            }
+            saw_marker = true;
+        }
+        if name == ISOLATED_LOCK {
+            saw_lock = true;
+        }
+    }
+    if !saw_marker {
+        return Err(refused("missing isolated profile marker"));
+    }
+    if expect_lock && !saw_lock {
+        return Err(refused("isolated profile owner lock missing"));
+    }
+    Ok(())
+}
+
+/// Backing choice item mapping a UI dropdown option index to an optional voice ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VoiceOption {
+    label: String,
+    id: Option<String>,
+    selectable_local: bool,
+}
+
+/// Canonical settings dialog controller wired to `Settings`, `MultilingualSettings`,
+/// the live native voice catalog, and optional marker-guarded isolated persistence.
+pub struct CanonicalSettingsController {
+    provider: Provider,
+    catalog: Vec<OwnedCatalogVoice>,
+    committed: Settings,
+    draft: Settings,
+    profile: Option<CanonicalIsolatedProfile>,
+    load_status: ProfileLoadStatus,
+    active: Option<u32>,
+    generation: u32,
+    status: String,
+    default_voice_options: Vec<VoiceOption>,
+    en_voice_options: Vec<VoiceOption>,
+    he_voice_options: Vec<VoiceOption>,
+    ru_voice_options: Vec<VoiceOption>,
+}
+
+impl CanonicalSettingsController {
+    pub fn new(
+        provider: Provider,
+        catalog: Vec<OwnedCatalogVoice>,
+        profile: Option<CanonicalIsolatedProfile>,
+    ) -> Self {
+        let (settings, load_status) = match profile.as_ref() {
+            Some(p) => p
+                .load_with_status()
+                .unwrap_or((Settings::default(), ProfileLoadStatus::CorruptPreserved)),
+            None => (Settings::default(), ProfileLoadStatus::Fresh),
+        };
+        let mut ctrl = Self {
+            provider,
+            catalog,
+            committed: settings.clone(),
+            draft: settings,
+            profile,
+            load_status,
+            active: None,
+            generation: 0,
+            status: String::new(),
+            default_voice_options: Vec::new(),
+            en_voice_options: Vec::new(),
+            he_voice_options: Vec::new(),
+            ru_voice_options: Vec::new(),
+        };
+        ctrl.rebuild_voice_options();
+        ctrl
+    }
+
+    pub fn committed(&self) -> &Settings {
+        &self.committed
+    }
+
+    pub fn draft(&self) -> &Settings {
+        &self.draft
+    }
+
+    pub fn load_status(&self) -> ProfileLoadStatus {
+        self.load_status
+    }
+
+    pub fn status_text(&self) -> &str {
+        &self.status
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.draft != self.committed
+    }
+
+    fn effective_ml(&self) -> MultilingualSettings {
+        self.draft.voice.multilingual.clone().unwrap_or_default()
+    }
+
+    fn build_options_for(
+        &self,
+        lang: Option<ConfigLanguage>,
+        selected_id: Option<&str>,
+    ) -> Vec<VoiceOption> {
+        let mut options = Vec::new();
+        options.push(VoiceOption {
+            label: if lang.is_none() {
+                "System Default (local)".to_owned()
+            } else {
+                "Not set".to_owned()
+            },
+            id: None,
+            selectable_local: true,
+        });
+
+        for v in &self.catalog {
+            if v.provider != self.provider || !v.is_verified_local() {
+                continue;
+            }
+            if let Some(wanted_lang) = lang {
+                if v.supported_language() != Some(wanted_lang) {
+                    continue;
+                }
+            }
+            let locale = v.language_tag.as_deref().unwrap_or("unknown");
+            let novelty = if v.is_novelty { " [novelty]" } else { "" };
+            options.push(VoiceOption {
+                label: format!("{} ({locale}, local){novelty}", v.display_name),
+                id: Some(v.opaque_id.clone()),
+                selectable_local: true,
+            });
+        }
+
+        // If a persisted voice is missing or RemoteOnly/DownloadRequired,
+        // surface it explicitly as unavailable instead of hiding or silently
+        // substituting an online voice.
+        if let Some(sel) = selected_id.filter(|s| !s.is_empty()) {
+            let already_listed = options.iter().any(|o| o.id.as_deref() == Some(sel));
+            if !already_listed {
+                let reason =
+                    self.catalog
+                        .iter()
+                        .find(|v| v.opaque_id == sel)
+                        .map_or("not installed", |v| match v.availability {
+                            Availability::RemoteOnly => "online-only, refused offline",
+                            Availability::DownloadRequired => "download required",
+                            Availability::Unknown => "unverified availability",
+                            Availability::VerifiedInstalledLocal => {
+                                "different language or provider"
+                            }
+                        });
+                options.push(VoiceOption {
+                    label: format!("Unavailable ({reason}): {sel}"),
+                    id: Some(sel.to_owned()),
+                    selectable_local: false,
+                });
+            }
+        }
+        options
+    }
+
+    fn rebuild_voice_options(&mut self) {
+        let ml = self.effective_ml();
+        self.default_voice_options =
+            self.build_options_for(None, self.draft.voice.voice.as_deref());
+        self.en_voice_options = self.build_options_for(
+            Some(ConfigLanguage::English),
+            ml.voices.english.as_ref().map(|c| c.id.as_str()),
+        );
+        self.he_voice_options = self.build_options_for(
+            Some(ConfigLanguage::Hebrew),
+            ml.voices.hebrew.as_ref().map(|c| c.id.as_str()),
+        );
+        self.ru_voice_options = self.build_options_for(
+            Some(ConfigLanguage::Russian),
+            ml.voices.russian.as_ref().map(|c| c.id.as_str()),
+        );
+    }
+
+    fn availability_summary(&self) -> String {
+        let ml = self.effective_ml();
+        let default_rate = i16::try_from(self.draft.voice.rate).unwrap_or(0);
+        let Ok(res) = resolve_with_safe_fallback(
+            Some(&ml),
+            self.draft.voice.voice.as_deref(),
+            default_rate,
+            self.provider,
+            &self.catalog,
+            1,
+            true,
+        ) else {
+            return "Voice catalog validation failed.".to_owned();
+        };
+
+        let status_word = |s: VoiceStatus| match s {
+            VoiceStatus::Ready => "local ready",
+            VoiceStatus::MissingSelection => "not set",
+            VoiceStatus::InvalidSelection => "invalid",
+            VoiceStatus::DifferentProvider => "other provider",
+            VoiceStatus::NotInstalled => "not installed",
+            VoiceStatus::AmbiguousIdentity => "ambiguous",
+            VoiceStatus::UnknownOrWrongLocale => "wrong locale",
+            VoiceStatus::DownloadRequired => "download required",
+            VoiceStatus::RemoteOnly => "online-only blocked",
+            VoiceStatus::UnverifiedAvailability => "unverified",
+        };
+        let mode_label = match ml.mode {
+            ConfigMode::Off => "Off (single default voice)",
+            ConfigMode::MetadataOnly => "Metadata only",
+            ConfigMode::Auto => "Automatic (EN/HE/RU)",
+        };
+        let fallback_note = if res.fallback_notices.is_empty() {
+            match ml.fallback_language {
+                Some(l) => format!("Fallback: {l:?}."),
+                None => "Fallback: refuse unavailable unless local default applies.".to_owned(),
+            }
+        } else {
+            let parts: Vec<String> = res
+                .fallback_notices
+                .iter()
+                .map(|n| {
+                    let who = n
+                        .language
+                        .map_or_else(|| "Default".to_owned(), |l| format!("{l:?}"));
+                    let act = match &n.action {
+                        FallbackAction::ConfiguredFallbackLanguage(l) => {
+                            format!("fallback to {l:?}")
+                        }
+                        FallbackAction::VerifiedLocalDefault { .. } => {
+                            "safe local default fallback".to_owned()
+                        }
+                        FallbackAction::RefusedNoLocalVoice => {
+                            "refused (no local voice)".to_owned()
+                        }
+                    };
+                    format!("{who}: {} -> {act}", status_word(n.status))
+                })
+                .collect();
+            parts.join("; ")
+        };
+        let [s_en, s_he, s_ru] = res.statuses;
+        if ml.mode == ConfigMode::Off {
+            let def_ok = res.default_voice.is_some();
+            format!(
+                "Mode: {mode_label}. Default local voice: {}. {fallback_note}",
+                if def_ok {
+                    "verified local"
+                } else {
+                    "unavailable"
+                }
+            )
+        } else {
+            format!(
+                "Mode: {mode_label}. EN: {}, HE: {}, RU: {}. {fallback_note}",
+                status_word(s_en),
+                status_word(s_he),
+                status_word(s_ru)
+            )
+        }
+    }
+
+    fn selected_index(options: &[VoiceOption], id: Option<&str>) -> usize {
+        options
+            .iter()
+            .position(|o| o.id.as_deref() == id)
+            .unwrap_or(0)
+    }
+
+    fn spec(&self, id: u32) -> DialogSpec {
+        let ml = self.effective_ml();
+        let mut controls = vec![control(
+            "preview.notice",
+            "",
+            ControlKind::Message {
+                text: "Isolated settings preview. No live screen reader, speech or keyboard hook is active. Changes never alter your production profile.".into(),
+            },
+            true,
+        )];
+
+        // Speech group
+        controls.push(control("speech", "Speech", ControlKind::Group, true));
+        controls.push(control(
+            CTRL_DEFAULT_VOICE,
+            "Default local voice",
+            ControlKind::Choice {
+                options: self
+                    .default_voice_options
+                    .iter()
+                    .map(|o| o.label.clone())
+                    .collect(),
+                selected: Self::selected_index(
+                    &self.default_voice_options,
+                    self.draft.voice.voice.as_deref(),
+                ),
+            },
+            true,
+        ));
+        controls.extend(
+            SPEECH_REGISTRY_FIELDS
+                .iter()
+                .filter_map(|fid| registry_field(&self.draft, fid)),
+        );
+
+        // Multilingual Speech group
+        controls.push(control(
+            "multilingual",
+            "Multilingual Speech",
+            ControlKind::Group,
+            true,
+        ));
+        controls.push(control(
+            CTRL_ML_MODE,
+            "Language switching mode",
+            ControlKind::Choice {
+                options: vec![
+                    "Off (single voice)".into(),
+                    "Metadata only".into(),
+                    "Automatic (English / Hebrew / Russian)".into(),
+                ],
+                selected: mode_to_index(ml.mode),
+            },
+            true,
+        ));
+        controls.push(control(
+            CTRL_ML_DEFAULT_LANG,
+            "Default language",
+            ControlKind::Choice {
+                options: vec!["English".into(), "Hebrew".into(), "Russian".into()],
+                selected: lang_to_index(ml.default_language),
+            },
+            true,
+        ));
+        controls.push(control(
+            CTRL_ML_FALLBACK_LANG,
+            "Fallback language",
+            ControlKind::Choice {
+                options: vec![
+                    "None (safe local default / refuse)".into(),
+                    "English".into(),
+                    "Hebrew".into(),
+                    "Russian".into(),
+                ],
+                selected: fallback_to_index(ml.fallback_language),
+            },
+            true,
+        ));
+        controls.push(control(
+            CTRL_ML_EN_VOICE,
+            "English local voice",
+            ControlKind::Choice {
+                options: self
+                    .en_voice_options
+                    .iter()
+                    .map(|o| o.label.clone())
+                    .collect(),
+                selected: Self::selected_index(
+                    &self.en_voice_options,
+                    ml.voices.english.as_ref().map(|c| c.id.as_str()),
+                ),
+            },
+            true,
+        ));
+        controls.push(control(
+            CTRL_ML_EN_RATE,
+            "English rate",
+            ControlKind::Slider {
+                min: -10,
+                max: 10,
+                value: i32::from(ml.voices.english.as_ref().map_or(0, |c| c.rate)),
+            },
+            true,
+        ));
+        controls.push(control(
+            CTRL_ML_HE_VOICE,
+            "Hebrew local voice",
+            ControlKind::Choice {
+                options: self
+                    .he_voice_options
+                    .iter()
+                    .map(|o| o.label.clone())
+                    .collect(),
+                selected: Self::selected_index(
+                    &self.he_voice_options,
+                    ml.voices.hebrew.as_ref().map(|c| c.id.as_str()),
+                ),
+            },
+            true,
+        ));
+        controls.push(control(
+            CTRL_ML_HE_RATE,
+            "Hebrew rate",
+            ControlKind::Slider {
+                min: -10,
+                max: 10,
+                value: i32::from(ml.voices.hebrew.as_ref().map_or(0, |c| c.rate)),
+            },
+            true,
+        ));
+        controls.push(control(
+            CTRL_ML_RU_VOICE,
+            "Russian local voice",
+            ControlKind::Choice {
+                options: self
+                    .ru_voice_options
+                    .iter()
+                    .map(|o| o.label.clone())
+                    .collect(),
+                selected: Self::selected_index(
+                    &self.ru_voice_options,
+                    ml.voices.russian.as_ref().map(|c| c.id.as_str()),
+                ),
+            },
+            true,
+        ));
+        controls.push(control(
+            CTRL_ML_RU_RATE,
+            "Russian rate",
+            ControlKind::Slider {
+                min: -10,
+                max: 10,
+                value: i32::from(ml.voices.russian.as_ref().map_or(0, |c| c.rate)),
+            },
+            true,
+        ));
+        controls.push(control(
+            CTRL_ML_AVAILABILITY,
+            "Voice availability",
+            ControlKind::Note {
+                text: self.availability_summary(),
+            },
+            true,
+        ));
+
+        // Reading & Typing groups
+        for (group, title, fields) in [
+            ("reading", "Reading & verbosity", READING_REGISTRY_FIELDS),
+            ("typing", "Typing & interaction", TYPING_REGISTRY_FIELDS),
+        ] {
+            controls.push(control(group, title, ControlKind::Group, true));
+            controls.extend(
+                fields
+                    .iter()
+                    .filter_map(|fid| registry_field(&self.draft, fid)),
+            );
+        }
+
+        controls.push(control(
+            CTRL_STATUS,
+            "Status",
+            ControlKind::Text {
+                text: self.status.clone(),
+            },
+            true,
+        ));
+        controls.extend([
+            control(
+                CTRL_RESET,
+                "Reset to Defaults",
+                ControlKind::Button { default: false },
+                true,
+            ),
+            control(
+                "apply",
+                "Apply",
+                ControlKind::Button { default: false },
+                self.dirty(),
+            ),
+            control(
+                "cancel",
+                "Cancel",
+                ControlKind::Button { default: false },
+                true,
+            ),
+            control("ok", "Done", ControlKind::Button { default: true }, true),
+        ]);
+
+        DialogSpec {
+            id,
+            title: "AllAloud Settings Preview".into(),
+            controls,
+            keys: vec![],
+        }
+    }
+
+    pub fn open(&mut self) -> Option<ToUi> {
+        let id = if let Some(id) = self.active {
+            id
+        } else {
+            self.generation = self.generation.checked_add(1)?;
+            self.active = Some(self.generation);
+            self.draft = self.committed.clone();
+            self.rebuild_voice_options();
+            self.status = match self.load_status {
+                ProfileLoadStatus::CorruptPreserved => {
+                    "Corrupt settings.toml detected: loaded safe defaults and preserved the original file untouched.".into()
+                }
+                _ if self.profile.is_some() => {
+                    "Apply saves to the isolated preview profile.".into()
+                }
+                _ => "Apply retains settings for this preview session only.".into(),
+            };
+            self.generation
+        };
+        Some(ToUi::DialogShow {
+            dialog: self.spec(id),
+        })
+    }
+
+    fn status_messages(&self, id: u32) -> Vec<ToUi> {
+        vec![
+            ToUi::DialogSet {
+                id,
+                control: CTRL_ML_AVAILABILITY.into(),
+                value: Value::Text(self.availability_summary()),
+            },
+            ToUi::DialogSet {
+                id,
+                control: CTRL_STATUS.into(),
+                value: Value::Text(self.status.clone()),
+            },
+            ToUi::DialogEnable {
+                id,
+                control: "apply".into(),
+                enabled: self.dirty(),
+            },
+        ]
+    }
+
+    fn sync_all_controls(&self, id: u32) -> Vec<ToUi> {
+        let spec = self.spec(id);
+        let mut out = Vec::new();
+        for ctrl in spec.controls {
+            let value = match ctrl.kind {
+                ControlKind::Slider { value, .. } => Some(Value::Number(value)),
+                ControlKind::Choice { selected, .. } => Some(Value::Selected(selected)),
+                ControlKind::CheckBox { checked } => Some(Value::Checked(checked)),
+                ControlKind::Text { text } | ControlKind::Note { text } => Some(Value::Text(text)),
+                _ => None,
+            };
+            if let Some(v) = value {
+                out.push(ToUi::DialogSet {
+                    id,
+                    control: ctrl.id,
+                    value: v,
+                });
+            }
+        }
+        out.push(ToUi::DialogEnable {
+            id,
+            control: "apply".into(),
+            enabled: self.dirty(),
+        });
+        out
+    }
+
+    fn ensure_ml_mut(&mut self) -> &mut MultilingualSettings {
+        self.draft
+            .voice
+            .multilingual
+            .get_or_insert_with(MultilingualSettings::default)
+    }
+
+    fn apply_voice_selection(&mut self, control_id: &str, selected_idx: usize) -> bool {
+        match control_id {
+            CTRL_DEFAULT_VOICE => {
+                let Some(opt) = self.default_voice_options.get(selected_idx) else {
+                    return false;
+                };
+                if !opt.selectable_local {
+                    return false;
+                }
+                self.draft.voice.voice = opt.id.clone();
+                true
+            }
+            CTRL_ML_MODE => {
+                let Some(mode) = index_to_mode(selected_idx) else {
+                    return false;
+                };
+                self.ensure_ml_mut().mode = mode;
+                true
+            }
+            CTRL_ML_DEFAULT_LANG => {
+                let Some(lang) = index_to_lang(selected_idx) else {
+                    return false;
+                };
+                self.ensure_ml_mut().default_language = lang;
+                true
+            }
+            CTRL_ML_FALLBACK_LANG => {
+                let Some(fb) = index_to_fallback(selected_idx) else {
+                    return false;
+                };
+                self.ensure_ml_mut().fallback_language = fb;
+                true
+            }
+            CTRL_ML_EN_VOICE | CTRL_ML_HE_VOICE | CTRL_ML_RU_VOICE => {
+                let (opts, lang) = match control_id {
+                    CTRL_ML_EN_VOICE => (&self.en_voice_options, ConfigLanguage::English),
+                    CTRL_ML_HE_VOICE => (&self.he_voice_options, ConfigLanguage::Hebrew),
+                    _ => (&self.ru_voice_options, ConfigLanguage::Russian),
+                };
+                let Some(opt) = opts.get(selected_idx) else {
+                    return false;
+                };
+                if !opt.selectable_local {
+                    return false;
+                }
+                let chosen_id = opt.id.clone();
+                let provider = self.provider;
+                let ml = self.ensure_ml_mut();
+                let slot = match lang {
+                    ConfigLanguage::English => &mut ml.voices.english,
+                    ConfigLanguage::Hebrew => &mut ml.voices.hebrew,
+                    ConfigLanguage::Russian => &mut ml.voices.russian,
+                };
+                let existing_rate = slot.as_ref().map_or(0, |c| c.rate);
+                *slot = chosen_id.map(|id| VoiceChoice {
+                    provider,
+                    id,
+                    rate: existing_rate,
+                });
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn apply_lang_rate(&mut self, control_id: &str, value: i32) -> bool {
+        if !(-10..=10).contains(&value) {
+            return false;
+        }
+        let Ok(rate) = i16::try_from(value) else {
+            return false;
+        };
+        let lang = match control_id {
+            CTRL_ML_EN_RATE => ConfigLanguage::English,
+            CTRL_ML_HE_RATE => ConfigLanguage::Hebrew,
+            CTRL_ML_RU_RATE => ConfigLanguage::Russian,
+            _ => return false,
+        };
+        let ml = self.ensure_ml_mut();
+        let slot = match lang {
+            ConfigLanguage::English => &mut ml.voices.english,
+            ConfigLanguage::Hebrew => &mut ml.voices.hebrew,
+            ConfigLanguage::Russian => &mut ml.voices.russian,
+        };
+        if let Some(choice) = slot.as_mut() {
+            choice.rate = rate;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn apply_draft(&mut self) -> bool {
+        // Normalize empty Off multilingual config if untouched; keep explicit Off when configured.
+        if let Some(ref ml) = self.draft.voice.multilingual {
+            if ml.mode == ConfigMode::Off
+                && ml.voices == LanguageVoices::default()
+                && ml.fallback_language.is_none()
+                && ml.default_language == ConfigLanguage::English
+            {
+                // Retain explicit Off only if user changed something or keep canonical None for defaults.
+                if self.committed.voice.multilingual.is_none() {
+                    self.draft.voice.multilingual = None;
+                }
+            }
+        }
+        if let Some(profile) = &self.profile {
+            if let Err(err) = profile.save(&self.draft) {
+                self.status = if err.kind() == io::ErrorKind::InvalidData {
+                    "Refused to overwrite corrupt settings.toml; original file preserved untouched."
+                        .into()
+                } else {
+                    "Could not verify the isolated settings save. Changes remain unapplied.".into()
+                };
+                return false;
+            }
+        }
+        self.committed = self.draft.clone();
+        self.status = if self.profile.is_some() {
+            "Applied to the isolated preview profile. No live reader changed.".into()
+        } else {
+            "Applied for this preview session. No live reader changed.".into()
+        };
+        true
+    }
+
+    fn cancel(&mut self) {
+        self.draft = self.committed.clone();
+        self.active = None;
+    }
+
+    pub fn event(&mut self, event: &FromUi) -> Vec<ToUi> {
+        match event {
+            FromUi::MainMenuCommand { id } if id == "settings_center" => {
+                self.open().into_iter().collect()
+            }
+            FromUi::DialogChanged { id, control, value } if self.active == Some(*id) => {
+                let mut changed = false;
+                if let Value::Selected(idx) = value {
+                    changed = self.apply_voice_selection(control, *idx);
+                }
+                if !changed {
+                    if let Value::Number(n) = value {
+                        changed = self.apply_lang_rate(control, *n);
+                    }
+                }
+                if !changed {
+                    if let Some(val) = registry_settings_value(control, value) {
+                        changed = registry::set(&mut self.draft, control, val);
+                    }
+                }
+                if changed {
+                    self.status = if self.dirty() {
+                        "Unsaved preview changes.".into()
+                    } else {
+                        "No unapplied preview changes.".into()
+                    };
+                }
+                self.status_messages(*id)
+            }
+            FromUi::DialogPressed { id, control }
+                if self.active == Some(*id) && control == CTRL_RESET =>
+            {
+                self.draft = Settings::default();
+                self.rebuild_voice_options();
+                self.status = if self.dirty() {
+                    "Reset draft to defaults. Press Apply to save.".into()
+                } else {
+                    "Settings are already at defaults.".into()
+                };
+                self.sync_all_controls(*id)
+            }
+            FromUi::DialogPressed { id, control }
+                if self.active == Some(*id) && matches!(control.as_str(), "apply" | "ok") =>
+            {
+                if self.apply_draft() && control == "ok" {
+                    self.active = None;
+                    vec![ToUi::DialogClose { id: *id }]
+                } else {
+                    self.status_messages(*id)
+                }
+            }
+            FromUi::DialogClosed { id } if self.active == Some(*id) => {
+                self.cancel();
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+fn control(id: &str, label: &str, kind: ControlKind, enabled: bool) -> Control {
+    Control {
+        id: id.into(),
+        label: label.into(),
+        kind,
+        enabled,
+        hidden: false,
+    }
+}
+
+fn supported_registry_field(id: &str) -> bool {
+    SPEECH_REGISTRY_FIELDS.contains(&id)
+        || READING_REGISTRY_FIELDS.contains(&id)
+        || TYPING_REGISTRY_FIELDS.contains(&id)
+}
+
+fn registry_field(settings: &Settings, id: &str) -> Option<Control> {
+    let spec = registry::find(id)?;
+    let label = spec.label.or(spec.tree_label)?().to_string();
+    let value = registry::get(settings, id)?;
+    let kind = match spec.kind {
+        Kind::Range { min, max } => {
+            let value = i32::try_from(value.as_i64()?).ok()?;
+            if !(min..=max).contains(&value) {
+                return None;
+            }
+            ControlKind::Slider { min, max, value }
+        }
+        Kind::Choice(choices) => {
+            let choices = choices();
+            let selected = choices.iter().position(|choice| choice.value == value)?;
+            ControlKind::Choice {
+                options: choices
+                    .into_iter()
+                    .map(|choice| choice.label.to_string())
+                    .collect(),
+                selected,
+            }
+        }
+        Kind::Check { on, .. } => ControlKind::CheckBox {
+            checked: value == on.value(),
+        },
+        _ => return None,
+    };
+    Some(Control {
+        id: id.into(),
+        label,
+        kind,
+        enabled: true,
+        hidden: false,
+    })
+}
+
+fn registry_settings_value(id: &str, value: &Value) -> Option<serde_json::Value> {
+    if !supported_registry_field(id) {
+        return None;
+    }
+    let spec = registry::find(id)?;
+    match (spec.kind, value) {
+        (Kind::Choice(choices), Value::Selected(index)) => {
+            choices().into_iter().nth(*index).map(|choice| choice.value)
+        }
+        (Kind::Range { min, max }, Value::Number(number)) if (min..=max).contains(number) => {
+            Some(serde_json::Value::from(*number))
+        }
+        (Kind::Check { on, off }, Value::Checked(checked)) => {
+            Some(if *checked { on } else { off }.value())
+        }
+        _ => None,
+    }
+}
+
+fn mode_to_index(mode: ConfigMode) -> usize {
+    match mode {
+        ConfigMode::Off => 0,
+        ConfigMode::MetadataOnly => 1,
+        ConfigMode::Auto => 2,
+    }
+}
+
+fn index_to_mode(idx: usize) -> Option<ConfigMode> {
+    match idx {
+        0 => Some(ConfigMode::Off),
+        1 => Some(ConfigMode::MetadataOnly),
+        2 => Some(ConfigMode::Auto),
+        _ => None,
+    }
+}
+
+fn lang_to_index(lang: ConfigLanguage) -> usize {
+    match lang {
+        ConfigLanguage::English => 0,
+        ConfigLanguage::Hebrew => 1,
+        ConfigLanguage::Russian => 2,
+    }
+}
+
+fn index_to_lang(idx: usize) -> Option<ConfigLanguage> {
+    match idx {
+        0 => Some(ConfigLanguage::English),
+        1 => Some(ConfigLanguage::Hebrew),
+        2 => Some(ConfigLanguage::Russian),
+        _ => None,
+    }
+}
+
+fn fallback_to_index(fb: Option<ConfigLanguage>) -> usize {
+    match fb {
+        None => 0,
+        Some(ConfigLanguage::English) => 1,
+        Some(ConfigLanguage::Hebrew) => 2,
+        Some(ConfigLanguage::Russian) => 3,
+    }
+}
+
+fn index_to_fallback(idx: usize) -> Option<Option<ConfigLanguage>> {
+    match idx {
+        0 => Some(None),
+        1 => Some(Some(ConfigLanguage::English)),
+        2 => Some(Some(ConfigLanguage::Hebrew)),
+        3 => Some(Some(ConfigLanguage::Russian)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn test_dir(suffix: &str) -> io::Result<PathBuf> {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        Ok(std::env::temp_dir().canonicalize()?.join(format!(
+            "allaloud-ctrl-{}-{stamp}-{suffix}",
+            std::process::id()
+        )))
+    }
+
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn sample_catalog(provider: Provider) -> Vec<OwnedCatalogVoice> {
+        vec![
+            OwnedCatalogVoice {
+                provider,
+                opaque_id: "voice-en-1".into(),
+                display_name: "Samantha".into(),
+                language_tag: Some("en-US".into()),
+                availability: Availability::VerifiedInstalledLocal,
+                is_novelty: false,
+            },
+            OwnedCatalogVoice {
+                provider,
+                opaque_id: "voice-he-1".into(),
+                display_name: "Carmit".into(),
+                language_tag: Some("he-IL".into()),
+                availability: Availability::VerifiedInstalledLocal,
+                is_novelty: false,
+            },
+            OwnedCatalogVoice {
+                provider,
+                opaque_id: "voice-ru-1".into(),
+                display_name: "Milena".into(),
+                language_tag: Some("ru-RU".into()),
+                availability: Availability::VerifiedInstalledLocal,
+                is_novelty: false,
+            },
+            OwnedCatalogVoice {
+                provider,
+                opaque_id: "NaturalVoiceEnumerator\\Edge-Aria".into(),
+                display_name: "Aria Online (Natural)".into(),
+                language_tag: Some("en-US".into()),
+                availability: Availability::RemoteOnly,
+                is_novelty: false,
+            },
+        ]
+    }
+
+    fn change(id: u32, control: &str, value: Value) -> FromUi {
+        FromUi::DialogChanged {
+            id,
+            control: control.into(),
+            value,
+        }
+    }
+
+    fn press(id: u32, control: &str) -> FromUi {
+        FromUi::DialogPressed {
+            id,
+            control: control.into(),
+        }
+    }
+
+    #[test]
+    fn full_lifecycle_create_modify_apply_reload_change_cancel_reload_and_reset() -> io::Result<()>
+    {
+        let dir = test_dir("full-lifecycle")?;
+        let _cleanup = Cleanup(dir.clone());
+        let catalog = sample_catalog(Provider::MacAvSpeech);
+
+        // 1. Create -> modify -> apply
+        {
+            let profile = CanonicalIsolatedProfile::create(&dir)?;
+            let mut ctrl = CanonicalSettingsController::new(
+                Provider::MacAvSpeech,
+                catalog.clone(),
+                Some(profile),
+            );
+            assert!(ctrl.open().is_some());
+            ctrl.event(&change(1, CTRL_DEFAULT_VOICE, Value::Selected(1))); // voice-en-1
+            ctrl.event(&change(1, "voice.rate", Value::Number(4)));
+            ctrl.event(&change(1, "voice.volume", Value::Number(72)));
+            ctrl.event(&change(1, CTRL_ML_MODE, Value::Selected(2))); // Auto
+            ctrl.event(&change(1, CTRL_ML_FALLBACK_LANG, Value::Selected(1))); // English
+            ctrl.event(&change(1, CTRL_ML_EN_VOICE, Value::Selected(1)));
+            ctrl.event(&change(1, CTRL_ML_EN_RATE, Value::Number(3)));
+            ctrl.event(&change(1, CTRL_ML_HE_VOICE, Value::Selected(1)));
+            ctrl.event(&change(1, CTRL_ML_HE_RATE, Value::Number(-2)));
+            ctrl.event(&change(1, CTRL_ML_RU_VOICE, Value::Selected(1)));
+            ctrl.event(&change(1, CTRL_ML_RU_RATE, Value::Number(1)));
+            ctrl.event(&press(1, "apply"));
+            assert!(!ctrl.dirty());
+        }
+
+        // 2. Reload -> verify exact persisted values -> change -> cancel
+        {
+            let profile = CanonicalIsolatedProfile::reopen(&dir)?;
+            let mut ctrl = CanonicalSettingsController::new(
+                Provider::MacAvSpeech,
+                catalog.clone(),
+                Some(profile),
+            );
+            assert_eq!(ctrl.load_status(), ProfileLoadStatus::Loaded);
+            assert_eq!(ctrl.committed().voice.voice.as_deref(), Some("voice-en-1"));
+            assert_eq!(ctrl.committed().voice.rate, 4);
+            assert_eq!(ctrl.committed().voice.volume, 72);
+            let ml = ctrl
+                .committed()
+                .voice
+                .multilingual
+                .as_ref()
+                .ok_or_else(|| io::Error::other("missing persisted multilingual settings"))?;
+            assert_eq!(ml.mode, ConfigMode::Auto);
+            assert_eq!(ml.fallback_language, Some(ConfigLanguage::English));
+            assert_eq!(
+                ml.voices.english.as_ref().map(|c| (c.id.as_str(), c.rate)),
+                Some(("voice-en-1", 3))
+            );
+            assert_eq!(
+                ml.voices.hebrew.as_ref().map(|c| (c.id.as_str(), c.rate)),
+                Some(("voice-he-1", -2))
+            );
+            assert_eq!(
+                ml.voices.russian.as_ref().map(|c| (c.id.as_str(), c.rate)),
+                Some(("voice-ru-1", 1))
+            );
+
+            assert!(ctrl.open().is_some());
+            ctrl.event(&change(1, "voice.rate", Value::Number(-9)));
+            ctrl.event(&change(1, CTRL_ML_MODE, Value::Selected(0)));
+            assert!(ctrl.dirty());
+            // Cancel discards unapplied changes.
+            ctrl.event(&FromUi::DialogClosed { id: 1 });
+            assert_eq!(ctrl.draft().voice.rate, 4);
+            assert_eq!(ctrl.committed().voice.rate, 4);
+        }
+
+        // 3. Reload -> confirm canceled edits were NOT persisted -> Reset to Defaults -> Apply -> Reload
+        {
+            let profile = CanonicalIsolatedProfile::reopen(&dir)?;
+            let mut ctrl = CanonicalSettingsController::new(
+                Provider::MacAvSpeech,
+                catalog.clone(),
+                Some(profile),
+            );
+            assert_eq!(ctrl.committed().voice.rate, 4);
+            assert!(ctrl.open().is_some());
+            let updates = ctrl.event(&press(1, CTRL_RESET));
+            assert!(!updates.is_empty());
+            assert_eq!(ctrl.draft(), &Settings::default());
+            ctrl.event(&press(1, "apply"));
+        }
+
+        let reopened = CanonicalIsolatedProfile::reopen(&dir)?;
+        let final_ctrl =
+            CanonicalSettingsController::new(Provider::MacAvSpeech, catalog, Some(reopened));
+        assert_eq!(final_ctrl.committed(), &Settings::default());
+        Ok(())
+    }
+
+    #[test]
+    fn simultaneous_owner_unmarked_paths_invalid_voices_migration_and_corrupt_non_clobber(
+    ) -> io::Result<()> {
+        // 1. Unmarked path refusal.
+        let unmarked = test_dir("unmarked")?;
+        let _cleanup_u = Cleanup(unmarked.clone());
+        fs::create_dir(&unmarked)?;
+        fs::write(unmarked.join("settings.toml"), "[voice]\nrate = 2\n")?;
+        assert!(CanonicalIsolatedProfile::reopen(&unmarked).is_err());
+
+        // 2. Simultaneous owner refusal while held, then clean reopen after drop.
+        let owned = test_dir("simultaneous")?;
+        let _cleanup_o = Cleanup(owned.clone());
+        {
+            let _first = CanonicalIsolatedProfile::create(&owned)?;
+            let second = CanonicalIsolatedProfile::reopen(&owned);
+            assert_eq!(
+                second.err().map(|e| e.kind()),
+                Some(io::ErrorKind::AlreadyExists)
+            );
+        }
+        assert!(CanonicalIsolatedProfile::reopen(&owned).is_ok());
+
+        // 3. Legacy schema migration preserves user comments and loads Mode::Off, then upgrades cleanly.
+        let mig = test_dir("migration")?;
+        let _cleanup_m = Cleanup(mig.clone());
+        {
+            let profile = CanonicalIsolatedProfile::create(&mig)?;
+            fs::write(
+                mig.join("settings.toml"),
+                "# User custom comment\n[voice]\nrate = 2\nvolume = 85\n",
+            )?;
+            drop(profile);
+        }
+        {
+            let profile = CanonicalIsolatedProfile::reopen(&mig)?;
+            let mut ctrl = CanonicalSettingsController::new(
+                Provider::WindowsOneCore,
+                sample_catalog(Provider::WindowsOneCore),
+                Some(profile),
+            );
+            assert_eq!(ctrl.load_status(), ProfileLoadStatus::Loaded);
+            assert_eq!(ctrl.committed().voice.rate, 2);
+            assert_eq!(ctrl.committed().voice.volume, 85);
+            assert!(ctrl.committed().voice.multilingual.is_none());
+            assert!(ctrl.open().is_some());
+            ctrl.event(&change(1, CTRL_ML_MODE, Value::Selected(2)));
+            ctrl.event(&change(1, CTRL_ML_EN_VOICE, Value::Selected(1)));
+            ctrl.event(&press(1, "apply"));
+            let saved_text = fs::read_to_string(mig.join("settings.toml"))?;
+            assert!(saved_text.contains("# User custom comment"));
+        }
+
+        // 4. Disappeared / RemoteOnly voices are surfaced explicitly and never selectable as local.
+        {
+            let profile = CanonicalIsolatedProfile::reopen(&mig)?;
+            let mut broken = Settings::default();
+            broken.voice.voice = Some("NaturalVoiceEnumerator\\Edge-Aria".into());
+            broken.voice.multilingual = Some(MultilingualSettings {
+                mode: ConfigMode::Auto,
+                default_language: ConfigLanguage::English,
+                fallback_language: None,
+                voices: LanguageVoices {
+                    english: Some(VoiceChoice {
+                        provider: Provider::WindowsOneCore,
+                        id: "NaturalVoiceEnumerator\\Edge-Aria".into(),
+                        rate: 0,
+                    }),
+                    hebrew: Some(VoiceChoice {
+                        provider: Provider::WindowsOneCore,
+                        id: "disappeared-hebrew".into(),
+                        rate: 0,
+                    }),
+                    russian: None,
+                },
+            });
+            profile.save(&broken)?;
+            drop(profile);
+        }
+        {
+            let profile = CanonicalIsolatedProfile::reopen(&mig)?;
+            let mut ctrl = CanonicalSettingsController::new(
+                Provider::WindowsOneCore,
+                sample_catalog(Provider::WindowsOneCore),
+                Some(profile),
+            );
+            let Some(ToUi::DialogShow { dialog }) = ctrl.open() else {
+                return Err(io::Error::other("expected DialogShow"));
+            };
+            // Ensure online-only Edge voice is NOT offered as a valid selectable local option,
+            // and availability note explains the block/fallback clearly.
+            let avail = dialog
+                .controls
+                .iter()
+                .find(|c| c.id == CTRL_ML_AVAILABILITY)
+                .ok_or_else(|| io::Error::other("missing availability note"))?;
+            let ControlKind::Note { text } = &avail.kind else {
+                return Err(io::Error::other("availability must be Note"));
+            };
+            assert!(text.contains("online-only blocked"), "avail={text}");
+            assert!(text.contains("not installed"), "avail={text}");
+        }
+
+        // 5. Corrupt settings.toml is reported cleanly and NEVER clobbered on Apply.
+        let corrupt = test_dir("corrupt")?;
+        let _cleanup_c = Cleanup(corrupt.clone());
+        {
+            let _p = CanonicalIsolatedProfile::create(&corrupt)?;
+            fs::write(corrupt.join("settings.toml"), "[voice\nrate = ???")?;
+        }
+        let reopened = CanonicalIsolatedProfile::reopen(&corrupt)?;
+        let mut ctrl = CanonicalSettingsController::new(
+            Provider::MacAvSpeech,
+            sample_catalog(Provider::MacAvSpeech),
+            Some(reopened),
+        );
+        assert_eq!(ctrl.load_status(), ProfileLoadStatus::CorruptPreserved);
+        assert!(ctrl.open().is_some());
+        assert!(ctrl.status_text().contains("Corrupt"));
+        ctrl.event(&change(1, "voice.rate", Value::Number(-4)));
+        ctrl.event(&press(1, "apply"));
+        assert!(ctrl.status_text().contains("Refused to overwrite corrupt"));
+        assert_eq!(
+            fs::read_to_string(corrupt.join("settings.toml"))?,
+            "[voice\nrate = ???"
+        );
+        Ok(())
+    }
+}

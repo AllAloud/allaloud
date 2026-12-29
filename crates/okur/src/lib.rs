@@ -27,6 +27,8 @@ mod preview_policy;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod run;
 #[cfg(windows)]
+mod settings_preview;
+#[cfg(windows)]
 pub mod sr;
 pub mod startup;
 #[cfg(windows)]

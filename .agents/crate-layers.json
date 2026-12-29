@@ -63,7 +63,7 @@
     },
     "okur-macos": {
       "kind": "platform",
-      "allow": ["okur-core", "okur-model", "xa11y-core", "xa11y-macos"]
+      "allow": ["okur-core", "okur-runtime", "okur-model", "xa11y-core", "xa11y-macos"]
     },
     "okur-macos-ui": {
       "kind": "program",

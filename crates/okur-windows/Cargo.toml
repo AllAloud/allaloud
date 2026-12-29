@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 okur-core = { workspace = true }
-okur-runtime = { workspace = true }
+okur-runtime = { workspace = true, features = ["multilingual-routing"] }
 okur-ui-model = { workspace = true }
 okur-windows-model = { workspace = true }
 okur-model = { workspace = true }

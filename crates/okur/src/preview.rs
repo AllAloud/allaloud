@@ -168,6 +168,41 @@ pub(crate) fn stop(lease_id: &str) -> i32 {
     0
 }
 
+/// Safe, zero-audio, zero-hook native Windows catalog & multilingual planning
+/// qualification printing a content-free JSON receipt.
+pub(crate) fn qualify_multilingual_catalog() -> i32 {
+    let r = okur_windows::tts::qualify_windows_multilingual_catalog();
+    let line = format!(
+        r#"{{"event":"qualify_multilingual_catalog","passed":{},"onecore_total":{},"onecore_verified_local":{},"onecore_en":{},"onecore_he":{},"onecore_ru":{},"sapi5_total":{},"sapi5_verified_local":{},"sapi5_remote_only_blocked":{},"planned_mixed_runs":{},"exact_reconstruction":{},"disappeared_voice_safe_fallback":{},"remote_voice_refused":{},"onecore_rate_readback_ok":{},"onecore_volume_readback_ok":{},"sapi5_rate_readback_ok":{},"sapi5_volume_readback_ok":{},"protected_refused":{},"audible_verified":false}}"#,
+        r.passed,
+        r.onecore_total,
+        r.onecore_verified_local,
+        r.onecore_en,
+        r.onecore_he,
+        r.onecore_ru,
+        r.sapi5_total,
+        r.sapi5_verified_local,
+        r.sapi5_remote_only_blocked,
+        r.planned_mixed_runs,
+        r.exact_reconstruction,
+        r.disappeared_voice_safe_fallback,
+        r.remote_voice_refused,
+        r.onecore_rate_readback_ok,
+        r.onecore_volume_readback_ok,
+        r.sapi5_rate_readback_ok,
+        r.sapi5_volume_readback_ok,
+        r.protected_refused
+    );
+    if receipt(&line).is_err() {
+        return 1;
+    }
+    if r.passed {
+        0
+    } else {
+        1
+    }
+}
+
 pub(crate) struct SessionArgs<'a> {
     pub awaited: bool,
     pub lease_id: &'a str,
@@ -178,6 +213,7 @@ pub(crate) struct SessionArgs<'a> {
     pub voice_en: Option<&'a str>,
     pub voice_he: Option<&'a str>,
     pub voice_ru: Option<&'a str>,
+    pub isolated_profile: Option<&'a str>,
     pub rate: Option<i32>,
     pub volume: Option<u16>,
     pub allow_hook: bool,
@@ -251,19 +287,47 @@ pub(crate) fn session(args: SessionArgs<'_>) -> i32 {
     let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
 
     let sapi_shared = if args.speak {
-        let started = match (args.voice_en, args.voice_he, args.voice_ru) {
-            (Some(en), Some(he), Some(ru)) => okur_windows::VerifiedSapi5::start_multilingual(
-                Arc::clone(&harness.gate),
-                en,
-                he,
-                ru,
-            ),
-            (None, None, None) => {
-                okur_windows::VerifiedSapi5::start(Arc::clone(&harness.gate), args.voice)
+        let started = if let Some(profile_dir) = args.isolated_profile {
+            let dir = std::path::Path::new(profile_dir);
+            let marker_ok = std::fs::read_to_string(dir.join(".allaloud-isolated-preview"))
+                .is_ok_and(|s| s == "allaloud-isolated-settings-preview-v1\n");
+            if !marker_ok {
+                target_gate::reset_unrestricted();
+                harness.gate.retire();
+                drop(lease);
+                return refuse("unmarked-profile");
             }
-            _ => Err(okur_windows::TtsError::InitFailed(
-                "all three --voice-en, --voice-he, and --voice-ru are required together".into(),
-            )),
+            let loaded = okur_runtime::settings_file::SettingsFolder::at(dir)
+                .load()
+                .resolve(None, None);
+            let provider = match loaded.voice.synthesizer {
+                okur_core::settings::Synthesizer::Sapi5 => {
+                    okur_core::settings::multilingual::Provider::WindowsSapi5
+                }
+                _ => okur_core::settings::multilingual::Provider::WindowsOneCore,
+            };
+            okur_windows::VerifiedSapi5::start_from_settings(
+                Arc::clone(&harness.gate),
+                &loaded.voice,
+                provider,
+                true,
+            )
+            .map(|(drv, _)| drv)
+        } else {
+            match (args.voice_en, args.voice_he, args.voice_ru) {
+                (Some(en), Some(he), Some(ru)) => okur_windows::VerifiedSapi5::start_multilingual(
+                    Arc::clone(&harness.gate),
+                    en,
+                    he,
+                    ru,
+                ),
+                (None, None, None) => {
+                    okur_windows::VerifiedSapi5::start(Arc::clone(&harness.gate), args.voice)
+                }
+                _ => Err(okur_windows::TtsError::InitFailed(
+                    "all three --voice-en, --voice-he, and --voice-ru are required together".into(),
+                )),
+            }
         };
         match started {
             Ok(mut sapi) => {

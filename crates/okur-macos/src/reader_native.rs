@@ -830,6 +830,11 @@ pub struct NativeSpeechDriver {
     ctx: *mut Arc<SpeechShared>,
     voice: Option<String>,
     script_voices: Option<ScriptVoices>,
+    canonical_resolution: Option<okur_runtime::speech::multilingual::SafeProfileResolution>,
+    allow_safe_fallback: bool,
+    source_revision: u64,
+    rate_logical: i16,
+    volume_logical: u8,
     rate: f32,
     volume: f32,
     pitch: f32,
@@ -900,6 +905,11 @@ impl NativeSpeechDriver {
             ctx,
             voice,
             script_voices: None,
+            canonical_resolution: None,
+            allow_safe_fallback: false,
+            source_revision: 1,
+            rate_logical: 0,
+            volume_logical: 100,
             rate: map_logical_rate_to_avspeech(0),
             volume: map_logical_volume_to_avspeech(100),
             pitch: 1.0,
@@ -909,17 +919,156 @@ impl NativeSpeechDriver {
 
     /// Apply explicit logical speech tuning (-10..=10 rate, 0..=100 volume).
     pub fn set_tuning(&mut self, tuning: SpeechTuning) {
-        self.rate = map_logical_rate_to_avspeech(tuning.rate);
-        self.volume = map_logical_volume_to_avspeech(tuning.volume);
+        self.rate_logical = tuning.rate.clamp(-10, 10);
+        self.volume_logical = tuning.volume.min(100);
+        self.rate = map_logical_rate_to_avspeech(self.rate_logical);
+        self.volume = map_logical_volume_to_avspeech(self.volume_logical);
+        if let Some(ref mut res) = self.canonical_resolution {
+            if let Some(ref mut def) = res.default_voice {
+                def.rate = self.rate_logical;
+            }
+            for slot in res.language_voices.iter_mut().flatten() {
+                slot.rate = self.rate_logical;
+            }
+        }
     }
 
-    /// Start with strictly verified local EN/HE/RU voices for automatic
-    /// script-run voice switching on the single AVSpeechSynthesizer owner.
+    /// Start from a canonical persisted [`okur_core::settings::VoiceSettings`]
+    /// profile, resolving against the live macOS `AVSpeechSynthesisVoice`
+    /// catalog via `okur-runtime::speech::multilingual` and verifying local
+    /// availability before any audio output.
+    pub fn start_from_settings(
+        settings: &okur_core::settings::VoiceSettings,
+        allow_safe_fallback: bool,
+    ) -> Result<
+        (
+            Self,
+            Vec<okur_runtime::speech::multilingual::VoiceFallbackNotice>,
+        ),
+        ReaderError,
+    > {
+        if !(-10..=10).contains(&settings.rate) || settings.volume > 100 {
+            return Err(ReaderError::Malformed);
+        }
+        let catalog = crate::catalog::enumerate_native_catalog();
+        let default_rate = i16::try_from(settings.rate).unwrap_or(0);
+        let resolution = okur_runtime::speech::multilingual::resolve_with_safe_fallback(
+            settings.multilingual.as_ref(),
+            settings.voice.as_deref(),
+            default_rate,
+            okur_core::settings::multilingual::Provider::MacAvSpeech,
+            &catalog,
+            1,
+            allow_safe_fallback,
+        )
+        .map_err(|_| ReaderError::InvalidVoice)?;
+
+        if resolution.mode != okur_core::settings::multilingual::Mode::Off {
+            for binding in resolution.language_voices.iter().flatten() {
+                if !voice_exists(&binding.opaque_id) {
+                    return Err(ReaderError::InvalidVoice);
+                }
+            }
+            if !allow_safe_fallback
+                && resolution
+                    .statuses
+                    .iter()
+                    .any(|s| *s != okur_runtime::speech::multilingual::VoiceStatus::Ready)
+                && resolution.fallback_language.is_none()
+            {
+                return Err(ReaderError::InvalidVoice);
+            }
+        }
+        let default_voice_id = resolution
+            .default_voice
+            .as_ref()
+            .map(|v| v.opaque_id.clone());
+        if let Some(ref id) = default_voice_id {
+            if !voice_exists(id) {
+                return Err(ReaderError::InvalidVoice);
+            }
+        } else if settings.voice.is_some() {
+            return Err(ReaderError::InvalidVoice);
+        }
+
+        let notices = resolution.fallback_notices.clone();
+        let mut drv = Self::start(default_voice_id)?;
+        drv.rate_logical = default_rate;
+        drv.volume_logical = u8::try_from(settings.volume.min(100)).unwrap_or(100);
+        drv.rate = map_logical_rate_to_avspeech(drv.rate_logical);
+        drv.volume = map_logical_volume_to_avspeech(drv.volume_logical);
+        drv.canonical_resolution = Some(resolution);
+        drv.allow_safe_fallback = allow_safe_fallback;
+        Ok((drv, notices))
+    }
+
+    /// Reload canonical `VoiceSettings` live: immediately stops active speech
+    /// (bumping the queue generation so stale callbacks are ignored) and
+    /// re-resolves against the live native catalog.
+    pub fn reload_settings(
+        &mut self,
+        settings: &okur_core::settings::VoiceSettings,
+        allow_safe_fallback: bool,
+    ) -> Result<Vec<okur_runtime::speech::multilingual::VoiceFallbackNotice>, ReaderError> {
+        if !(-10..=10).contains(&settings.rate) || settings.volume > 100 {
+            return Err(ReaderError::Malformed);
+        }
+        let _ = self.stop();
+        let catalog = crate::catalog::enumerate_native_catalog();
+        let default_rate = i16::try_from(settings.rate).unwrap_or(0);
+        let next_gen = self
+            .canonical_resolution
+            .as_ref()
+            .map_or(1, |r| r.generation.saturating_add(1).max(1));
+        let resolution = okur_runtime::speech::multilingual::resolve_with_safe_fallback(
+            settings.multilingual.as_ref(),
+            settings.voice.as_deref(),
+            default_rate,
+            okur_core::settings::multilingual::Provider::MacAvSpeech,
+            &catalog,
+            next_gen,
+            allow_safe_fallback,
+        )
+        .map_err(|_| ReaderError::InvalidVoice)?;
+        for binding in resolution.language_voices.iter().flatten() {
+            if !voice_exists(&binding.opaque_id) {
+                return Err(ReaderError::InvalidVoice);
+            }
+        }
+        let notices = resolution.fallback_notices.clone();
+        self.voice = resolution
+            .default_voice
+            .as_ref()
+            .map(|v| v.opaque_id.clone());
+        self.rate_logical = default_rate;
+        self.volume_logical = u8::try_from(settings.volume.min(100)).unwrap_or(100);
+        self.rate = map_logical_rate_to_avspeech(self.rate_logical);
+        self.volume = map_logical_volume_to_avspeech(self.volume_logical);
+        self.canonical_resolution = Some(resolution);
+        self.allow_safe_fallback = allow_safe_fallback;
+        Ok(notices)
+    }
+
+    /// Start with strictly verified local EN/HE/RU voices using the canonical
+    /// `okur-language` profile planner on the single `AVSpeechSynthesizer` owner.
     pub fn start_multilingual(voices: ScriptVoices) -> Result<Self, ReaderError> {
         if !voice_exists(&voices.en) || !voice_exists(&voices.he) || !voice_exists(&voices.ru) {
             return Err(ReaderError::InvalidVoice);
         }
-        let mut drv = Self::start(Some(voices.en.clone()))?;
+        let settings = okur_runtime::speech::multilingual::canonical_multilingual_settings(
+            okur_core::settings::multilingual::Provider::MacAvSpeech,
+            okur_core::settings::multilingual::Mode::Auto,
+            okur_core::settings::multilingual::Language::English,
+            Some(okur_core::settings::multilingual::Language::English),
+            Some(&voices.en),
+            Some(&voices.he),
+            Some(&voices.ru),
+            0,
+            0,
+            0,
+            100,
+        );
+        let (mut drv, _) = Self::start_from_settings(&settings, false)?;
         drv.script_voices = Some(voices);
         Ok(drv)
     }
@@ -929,16 +1078,40 @@ impl NativeSpeechDriver {
         if clean.trim().is_empty() {
             return true;
         }
-        let segments: Vec<(Option<String>, String)> = if let Some(ref sv) = self.script_voices {
-            split_script_runs(&clean, sv)
-                .into_iter()
-                .map(|(v, s)| (Some(v), s))
-                .collect()
-        } else {
-            vec![(self.voice.clone(), clean)]
-        };
+        self.source_revision = self.source_revision.saturating_add(1).max(1);
+        let segments: Vec<(Option<String>, i16, u8, String)> =
+            if let Some(ref res) = self.canonical_resolution {
+                match crate::catalog::plan_segments_for_resolution(
+                    &clean,
+                    res,
+                    self.volume_logical,
+                    self.source_revision,
+                    self.allow_safe_fallback,
+                ) {
+                    Some(planned) => planned
+                        .into_iter()
+                        .map(|s| (Some(s.voice_id), s.rate, s.volume, s.text))
+                        .collect(),
+                    None => {
+                        self.record_error();
+                        return false;
+                    }
+                }
+            } else if let Some(ref sv) = self.script_voices {
+                split_script_runs(&clean, sv)
+                    .into_iter()
+                    .map(|(v, s)| (Some(v), self.rate_logical, self.volume_logical, s))
+                    .collect()
+            } else {
+                vec![(
+                    self.voice.clone(),
+                    self.rate_logical,
+                    self.volume_logical,
+                    clean,
+                )]
+            };
         let mut all_ok = true;
-        for (idx, (voice_opt, seg)) in segments.into_iter().enumerate() {
+        for (idx, (voice_opt, seg_rate, seg_vol, seg)) in segments.into_iter().enumerate() {
             let mark = self.next_mark;
             self.next_mark = self.next_mark.saturating_add(1);
             let seg_interrupt = interrupt && idx == 0;
@@ -946,8 +1119,8 @@ impl NativeSpeechDriver {
                 q.push(Message::Speak(Utterance {
                     text: seg,
                     voice: voice_opt,
-                    rate: 0,
-                    volume: 100,
+                    rate: i32::from(seg_rate),
+                    volume: u16::from(seg_vol),
                     pitch: 0,
                     interrupt: seg_interrupt,
                     mark: Some(mark),
@@ -1009,6 +1182,12 @@ impl NativeSpeechDriver {
                 // SAFETY: UTF-8 slices live through synchronous GCD dispatch.
                 let mut applied_rate: f32 = 0.0;
                 let mut applied_volume: f32 = 0.0;
+                let utt_rate = map_logical_rate_to_avspeech(
+                    i16::try_from(utt.rate).unwrap_or(self.rate_logical),
+                );
+                let utt_volume = map_logical_volume_to_avspeech(
+                    u8::try_from(utt.volume.min(100)).unwrap_or(self.volume_logical),
+                );
                 let ok = unsafe {
                     aa_macos_speech_speak(
                         self.handle,
@@ -1016,8 +1195,8 @@ impl NativeSpeechDriver {
                         utt.text.len(),
                         v_ptr,
                         v_len,
-                        self.rate,
-                        self.volume,
+                        utt_rate,
+                        utt_volume,
                         self.pitch,
                         utt.interrupt,
                         generation,

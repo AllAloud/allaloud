@@ -7,7 +7,7 @@ use std::io::{self, BufRead};
 
 pub const MAX_FRAME_BYTES: usize = 256 * 1024;
 const MAX_CONTROLS: usize = 128;
-const MAX_OPTIONS: usize = 128;
+const MAX_OPTIONS: usize = 512;
 const MAX_TEXT_BYTES: usize = 4096;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
