@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 FAMILY = {"xa11y", "xa11y-core", "xa11y-windows", "xa11y-macos", "xa11y-linux"}
 SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
-VERSION = "0.17.1"
+VERSION = "0.17.2"
 TARGETS = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "aarch64-apple-darwin"]
 
 def verify(packages, where, require_all=False):

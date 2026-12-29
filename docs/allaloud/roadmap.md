@@ -12,7 +12,7 @@ One implementer owns `integration/xa11y-upstream`, the sole active development b
 
 | Sequence | Active change | Exit gate |
 |---|---|---|
-| 1 | [converge-xa11y-upstream-foundation](../../openspec/changes/converge-xa11y-upstream-foundation/proposal.md) | Official registry 0.17.1, evidence-backed capability and vendor-diff map, safe integrated Windows and macOS native vertical slices; independent acceptance |
+| 1 | [converge-xa11y-upstream-foundation](../../openspec/changes/converge-xa11y-upstream-foundation/proposal.md) | Official registry 0.17.2, evidence-backed capability and vendor-diff map, safe integrated Windows and macOS native vertical slices; independent acceptance |
 | 2 | [qualify-windows-closed-beta](../../openspec/changes/qualify-windows-closed-beta/proposal.md) | First ordinary Windows session, then practical x64/ARM64 app and multilingual acceptance, recovery and portable packaging |
 | 3 | [qualify-macos-closed-beta](../../openspec/changes/qualify-macos-closed-beta/proposal.md) | Apple Silicon native app/keyboard/speech/permission and settings acceptance, multilingual, coexistence and accessible package |
 

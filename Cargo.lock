@@ -2748,9 +2748,9 @@ checksum = "acf4d1bc32aa46eec18caa634ec3cf4c05bfa151f12b93b510b15190f69a1ca8"
 
 [[package]]
 name = "xa11y"
-version = "0.17.1"
+version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab73975355f791fc8dea878afd3aca8f8284bbb40efcf166abbf331ba0607dbc"
+checksum = "10f26e8c5c733f81abdada22cc5149a7ff75b84295163e61c31bc99a1acd85e4"
 dependencies = [
  "serde",
  "serde_json",
@@ -2762,9 +2762,9 @@ dependencies = [
 
 [[package]]
 name = "xa11y-core"
-version = "0.17.1"
+version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ba78cc2d89e29bedaa9f77de89be0547d3f6f648e6a5610a843df1b3a2e5ece"
+checksum = "38122a616be30004374a18ddcce5ff37fccade633fb587601b7228c662d2ae83"
 dependencies = [
  "png",
  "serde",
@@ -2775,9 +2775,9 @@ dependencies = [
 
 [[package]]
 name = "xa11y-linux"
-version = "0.17.1"
+version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc10812619b84827fe81d1c108180b486f38891af47de976606ea2e5b50e08ad"
+checksum = "f7fa602136bd2076740b7ab0cd27f6907c33d7c65432f7a5eec55a7fe37cf6fb"
 dependencies = [
  "async-io",
  "evdev",
@@ -2799,9 +2799,9 @@ dependencies = [
 
 [[package]]
 name = "xa11y-macos"
-version = "0.17.1"
+version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9167f48e1f0a1d9ffb83cb55995bd1ef7b48d6e1adb35c586555b4cce316ef1f"
+checksum = "c155a0d916aa3c3edd4299c7c43a6a98c33536beba32296084ebbc9d44c36243"
 dependencies = [
  "cc",
  "core-foundation",
@@ -2813,9 +2813,9 @@ dependencies = [
 
 [[package]]
 name = "xa11y-windows"
-version = "0.17.1"
+version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ee84033059cbad747ff2d99c01bbb66d9ec9fd71b45ea545c27a2faffffb2ea"
+checksum = "26dc019d3231ff5da0646b4cd87cbd370cf028583584be7323b221c5b5aad5f8"
 dependencies = [
  "rayon",
  "serde_json",

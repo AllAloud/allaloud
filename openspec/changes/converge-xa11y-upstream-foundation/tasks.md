@@ -1,6 +1,6 @@
 ## 1. Baseline and inventory
 - [ ] 1.1 Record immutable baseline, existing tree/provenance, selected candidate commit availability and file-level admission map (reuse/reimplement/defer/reject). Preserve old refs and worktrees.
-- [ ] 1.2 Verify official registry xa11y, xa11y-core, xa11y-windows, xa11y-macos, xa11y-linux 0.17.1 metadata/checksums/MIT licensing and feature/API inventory; map each necessary old vendor delta and native contract.
+- [ ] 1.2 Verify official registry xa11y, xa11y-core, xa11y-windows, xa11y-macos, xa11y-linux 0.17.2 metadata/checksums/MIT licensing and feature/API inventory; map each necessary old vendor delta and native contract.
 - [ ] 1.3 Record comparable baseline workload, known failures and exact evidence; no generic benchmark expansion.
 ## 2. Direct foundation
 - [ ] 2.1 Prove direct registry dependency graph and native x64/ARM64 Windows, Apple Silicon compile; Linux compatibility; cargo tree -d and metadata/lock identity for each native target/feature configuration. Assert no legacy path-based xa11y crate coexists on a target graph with its registry/fork family and no nominal type duplicates. Preserve notices.

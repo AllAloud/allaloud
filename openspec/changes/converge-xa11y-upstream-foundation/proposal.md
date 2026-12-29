@@ -1,6 +1,6 @@
 ## Why
 
-AllAloud has meaningful native implementation distributed across divergent engineering branches, while the default branch still vendors modified xa11y 0.15.2. Reconcile only admissible pieces on one implementation line, adopting upstream 0.17.1 before considering another framework or fork. The next milestone is actual integrated ordinary-reader behavior, not another synthetic-only preview.
+AllAloud has meaningful native implementation distributed across divergent engineering branches, while the default branch still vendors modified xa11y 0.15.2. Reconcile only admissible pieces on one implementation line, adopting upstream 0.17.2 before considering another framework or fork. The next milestone is actual integrated ordinary-reader behavior, not another synthetic-only preview.
 
 ## What Changes
 

@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Official upstream dependency admission
-The reader SHALL prefer direct in-process official registry xa11y packages at one coherent version, initially 0.17.1, with immutable provenance and preserved notices.
+The reader SHALL prefer direct in-process official registry xa11y packages at one coherent version, initially 0.17.2, with immutable provenance and preserved notices.
 
 #### Scenario: Foundation dependency verification
 - **WHEN** the workspace and native target dependency graph is qualified

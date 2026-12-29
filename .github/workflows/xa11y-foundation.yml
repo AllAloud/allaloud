@@ -146,6 +146,9 @@ jobs:
           exit $LASTEXITCODE
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
       - run: cargo test --locked --workspace
+      - name: Public xa11y subscription on owned synthetic UIA fixture
+        timeout-minutes: 3
+        run: cargo test --locked -p okur-windows --test xa11y_subscription public_uia_subscription_observes_owned_fixture -- --ignored --exact
       - name: Opt-in multilingual fence and portable source oracle
         run: |
           cargo test --locked -p okur-runtime --features multilingual-routing speech::multilingual
