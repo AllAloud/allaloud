@@ -933,6 +933,250 @@ pub(crate) fn web_session(args: SessionArgs<'_>) -> i32 {
     }
 }
 
+/// Unified opt-in `NativeReaderRuntime` session on Windows wired to real
+/// `WindowsForegroundDiscovery`, zero-value kernel-PID-scoped
+/// `WindowsWinEventMetadataSubscriptions`, `WindowsInputSafety`, and
+/// `WindowsNativeSpeechSink` (defaulting to silent-to-memory synthesis;
+/// `--allow-audible` strictly requires supervisor lease handshake).
+pub(crate) fn runtime_session(
+    hold_ms: u64,
+    scope_pid: Option<u32>,
+    isolated_profile: Option<&str>,
+    allow_audible: bool,
+    await_supervisor_flag: bool,
+    lease_id: Option<&str>,
+) -> i32 {
+    use okur_core::aom::Role;
+    use okur_core::event::FocusEvent;
+    use okur_core::settings::multilingual::{
+        Language as ConfigLanguage, Mode as ConfigMode, Provider,
+    };
+    use okur_runtime::lifecycle::{
+        DailyLifecyclePolicy, InputSafetyPort, LifecycleEventKind, SessionOwnerRegistry,
+    };
+    use okur_runtime::native_reader::{upstream_metadata_event, NativeReaderRuntime};
+    use okur_runtime::settings_controller::CanonicalIsolatedProfile;
+    use okur_runtime::speech::multilingual::{
+        canonical_multilingual_settings, Admission, NativeSpeechSink,
+    };
+    use okur_windows::runtime_adapter::{
+        WindowsForegroundDiscovery, WindowsInputSafety, WindowsNativeSpeechSink, WindowsSpeechMode,
+        WindowsWinEventMetadataSubscriptions,
+    };
+    use okur_windows::scoped_reader::{observe_scoped, ProcessIncarnation};
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    if !(1..=60_000).contains(&hold_ms) {
+        return refuse("bounded-duration");
+    }
+    let mut supervisor_lease = None;
+    let mut stop_rx = None;
+    if allow_audible {
+        if !await_supervisor_flag {
+            return refuse("audible-requires-supervisor");
+        }
+        let Some(lid) = lease_id else {
+            return refuse("lease-id");
+        };
+        let (Some(frame), Some(stop_name)) = (
+            preview_policy::session_frame_for(lid),
+            preview_policy::stop_name(lid),
+        ) else {
+            return refuse("lease-id");
+        };
+        if !await_supervisor(frame) {
+            return refuse("supervisor-frame");
+        }
+        match acquire(&stop_name) {
+            Ok((lease, rx)) => {
+                supervisor_lease = Some(lease);
+                stop_rx = Some(rx);
+            }
+            Err(reason) => return refuse(reason),
+        }
+    }
+
+    let mode = if allow_audible {
+        WindowsSpeechMode::LiveAudible
+    } else {
+        WindowsSpeechMode::SilentMemorySynthesis
+    };
+    let sink = match WindowsNativeSpeechSink::new(Provider::WindowsOneCore, mode) {
+        Ok(s) => s,
+        Err(_) => match WindowsNativeSpeechSink::new(Provider::WindowsSapi5, mode) {
+            Ok(s) => s,
+            Err(_) => {
+                drop(supervisor_lease);
+                return refuse("speech-startup");
+            }
+        },
+    };
+    let provider = sink.provider();
+    let catalog = sink.catalog();
+
+    let voice_settings = if let Some(dir) = isolated_profile {
+        let Ok(prof) = CanonicalIsolatedProfile::reopen(Path::new(dir)) else {
+            drop(supervisor_lease);
+            return refuse("unmarked-profile");
+        };
+        match prof.load_with_status() {
+            Ok((settings, _)) => settings.voice,
+            Err(_) => {
+                drop(supervisor_lease);
+                return refuse("profile-load");
+            }
+        }
+    } else {
+        let pick = |lang: ConfigLanguage| {
+            catalog
+                .iter()
+                .find(|v| v.is_verified_local() && v.supported_language() == Some(lang))
+                .map(|v| v.opaque_id.clone())
+        };
+        canonical_multilingual_settings(
+            provider,
+            ConfigMode::Auto,
+            ConfigLanguage::English,
+            Some(ConfigLanguage::English),
+            pick(ConfigLanguage::English).as_deref(),
+            pick(ConfigLanguage::Hebrew).as_deref(),
+            pick(ConfigLanguage::Russian).as_deref(),
+            0,
+            0,
+            0,
+            80,
+        )
+    };
+
+    let discovery = match scope_pid {
+        Some(pid) => WindowsForegroundDiscovery::scoped_to_fixtures(vec![pid]),
+        None => WindowsForegroundDiscovery::live_desktop(),
+    };
+    let reg = SessionOwnerRegistry::new();
+    let gate = okur_runtime::SessionGate::new(u64::from(std::process::id()));
+    let policy = DailyLifecyclePolicy {
+        opt_in_enabled: true,
+        ..DailyLifecyclePolicy::default()
+    };
+    let Ok((mut rt, _)) = NativeReaderRuntime::new(
+        policy,
+        Arc::clone(&reg),
+        gate,
+        discovery,
+        WindowsWinEventMetadataSubscriptions::new(),
+        WindowsInputSafety::new(),
+        sink,
+        voice_settings,
+    ) else {
+        drop(supervisor_lease);
+        return refuse("runtime-init");
+    };
+    if rt.start().is_err() {
+        drop(supervisor_lease);
+        return refuse("runtime-start");
+    }
+
+    let started = Instant::now();
+    let deadline = started + Duration::from_millis(hold_ms);
+    let mut winevents = 0u64;
+    let mut reads = 0u64;
+    let mut last_focus_hwnd = 0isize;
+    while Instant::now() < deadline {
+        if let Some(ref rx) = stop_rx {
+            if rx.try_recv().is_ok() {
+                break;
+            }
+        }
+        rt.poll_environment();
+        if let Some(att) = rt.active_attachment().cloned() {
+            while let Some((meta_ev, _dropped)) = rt
+                .lifecycle_mut()
+                .subscriptions_mut()
+                .try_pop_metadata(att.subscription_id)
+            {
+                winevents = winevents.saturating_add(1);
+                let ev = upstream_metadata_event(
+                    &att,
+                    meta_ev.sequence,
+                    u64::from(meta_ev.timestamp_ms),
+                    if meta_ev.is_window_opened() {
+                        LifecycleEventKind::WindowOpened
+                    } else {
+                        LifecycleEventKind::FocusChanged
+                    },
+                    meta_ev.hwnd_raw as u64,
+                );
+                let _ = rt.handle_upstream_metadata_event(ev);
+            }
+            let inc = ProcessIncarnation {
+                pid: att.app.pid,
+                creation_time_100ns: att.app.launch_epoch_ms,
+            };
+            let req_fg = scope_pid.is_none();
+            if let Ok(obs) = observe_scoped(inc, req_fg) {
+                reads = reads.saturating_add(1);
+                if obs.focus_hwnd_raw != last_focus_hwnd {
+                    last_focus_hwnd = obs.focus_hwnd_raw;
+                    let mut fe = obs
+                        .explorer_focus
+                        .unwrap_or_else(|| FocusEvent::new(Role::Edit));
+                    if fe.name.is_none() && !obs.window_title.is_empty() && !obs.is_protected {
+                        fe.name = Some(obs.window_title.clone());
+                    }
+                    fe.password = obs.is_protected;
+                    fe.content_denied = obs.is_protected;
+                    if !obs.is_protected {
+                        fe.text = obs.text;
+                    }
+                    let adm = if obs.is_protected {
+                        Admission::Protected
+                    } else {
+                        Admission::Ordinary
+                    };
+                    let _ = rt.handle_native_focus(
+                        &att.app,
+                        att.app_epoch,
+                        att.subscription_id,
+                        obs.focus_hwnd_raw as u64,
+                        reads,
+                        u64::try_from(started.elapsed().as_millis()).unwrap_or(0),
+                        adm,
+                        fe,
+                    );
+                }
+            }
+        }
+        while let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
+            let _ = rt.on_speech_callback(cb);
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    let samples = rt.speech().sink().samples.len();
+    let pcm_bytes: usize = rt.speech().sink().samples.iter().map(|s| s.pcm_bytes).sum();
+    let stopped_cleanly = rt.stop_normal().is_ok()
+        && rt.lifecycle_mut().subscriptions_mut().active_count() == 0
+        && rt.lifecycle().input_safety().is_fail_open()
+        && !reg.is_owned();
+    drop(supervisor_lease);
+    let _ = receipt(&format!(
+        r#"{{"event":"windows_runtime_session","passed":{stopped_cleanly},"provider":"{}","mode":"{}","hold_ms":{hold_ms},"zero_value_winevents":{winevents},"reads":{reads},"speech_samples":{samples},"pcm_bytes":{pcm_bytes},"stopped_cleanly":{stopped_cleanly},"audible_verified":false}}"#,
+        provider.key(),
+        if allow_audible {
+            "live-audible"
+        } else {
+            "silent-memory"
+        }
+    ));
+    if stopped_cleanly {
+        0
+    } else {
+        1
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

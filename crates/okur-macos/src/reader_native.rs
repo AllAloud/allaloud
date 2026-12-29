@@ -213,6 +213,35 @@ type VoiceEnumCallback =
     extern "C" fn(*const c_char, *const c_char, *const c_char, u8, bool, bool, bool, *mut c_void);
 type TapKeyCallback = extern "C" fn(u16, u64, bool, bool, *mut c_void) -> bool;
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct RawBufferSynthResult {
+    applied_rate: f32,
+    applied_volume: f32,
+    sample_rate: u32,
+    pcm_frames: u64,
+    pcm_bytes: u64,
+    submit_us: u64,
+    synth_us: u64,
+    completed: bool,
+    cancelled: bool,
+}
+
+/// Native macOS `AVSpeechSynthesizer` silent-to-memory synthesis receipt
+/// (`-writeUtterance:toBufferCallback:`). Proves real voice rendering and
+/// rate/volume readback without emitting audible sound.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SilentBufferReceipt {
+    pub voice_id: String,
+    pub applied_rate_milli: u32,
+    pub applied_volume_milli: u32,
+    pub sample_rate: u32,
+    pub pcm_frames: u64,
+    pub pcm_bytes: u64,
+    pub submit_us: u64,
+    pub synth_us: u64,
+}
+
 extern "C" {
     fn aa_macos_app_launch_epoch_ms(pid: i32) -> u64;
     fn aa_macos_is_pid_frontmost(expected_pid: i32) -> bool;
@@ -254,6 +283,19 @@ extern "C" {
         out_applied_volume: *mut f32,
     ) -> bool;
     fn aa_macos_speech_stop(handle: *mut c_void) -> bool;
+    fn aa_macos_speech_synthesize_buffer(
+        handle: *mut c_void,
+        text_utf8: *const u8,
+        text_len: usize,
+        voice_utf8: *const u8,
+        voice_len: usize,
+        rate: f32,
+        volume: f32,
+        pitch: f32,
+        interrupt: bool,
+        timeout_ms: u32,
+        out_res: *mut RawBufferSynthResult,
+    ) -> bool;
     fn aa_macos_speech_is_speaking(handle: *mut c_void) -> bool;
     fn aa_macos_pump_runloop_ms(ms: u32);
     fn aa_macos_speech_destroy(handle: *mut c_void) -> bool;
@@ -1142,6 +1184,93 @@ impl NativeSpeechDriver {
             .lock()
             .map(|mut q| q.push(Message::Control(0)));
         self.pump()
+    }
+
+    /// Stop active AVSpeech output immediately and return the native cancel
+    /// acknowledgement duration in microseconds.
+    pub fn cancel_ack_us(&mut self) -> Result<u64, ReaderError> {
+        let t0 = std::time::Instant::now();
+        let _ = self
+            .shared
+            .queue
+            .lock()
+            .map(|mut q| q.push(Message::Control(0)));
+        self.shared.busy.store(false, Ordering::Release);
+        // SAFETY: handle is valid for Self's lifetime.
+        let ok = unsafe { aa_macos_speech_stop(self.handle) };
+        let us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
+        if ok {
+            Ok(us)
+        } else {
+            self.record_error();
+            Err(ReaderError::Unavailable)
+        }
+    }
+
+    /// Synthesize one utterance strictly into memory PCM buffers using Apple's
+    /// native `AVSpeechSynthesizer -writeUtterance:toBufferCallback:`. Produces
+    /// ZERO audible output while verifying real voice selection, rate/volume
+    /// readback, and non-zero native PCM synthesis.
+    pub fn synthesize_silent_buffer(
+        &mut self,
+        text: &str,
+        voice_id: &str,
+        logical_rate: i16,
+        logical_volume: u16,
+        interrupt: bool,
+        timeout_ms: u32,
+    ) -> Result<SilentBufferReceipt, ReaderError> {
+        if !(-10..=10).contains(&logical_rate) || logical_volume > 100 {
+            return Err(ReaderError::Malformed);
+        }
+        let clean = text.replace(['\u{001d}', '\u{001e}'], "");
+        if clean.trim().is_empty() {
+            return Err(ReaderError::Malformed);
+        }
+        if !voice_exists(voice_id) {
+            return Err(ReaderError::InvalidVoice);
+        }
+        let av_rate = map_logical_rate_to_avspeech(logical_rate);
+        let av_vol = map_logical_volume_to_avspeech(u8::try_from(logical_volume).unwrap_or(100));
+        let mut raw = RawBufferSynthResult::default();
+        // SAFETY: UTF-8 slices and out_res live through the synchronous call.
+        let ok = unsafe {
+            aa_macos_speech_synthesize_buffer(
+                self.handle,
+                clean.as_ptr(),
+                clean.len(),
+                voice_id.as_ptr(),
+                voice_id.len(),
+                av_rate,
+                av_vol,
+                self.pitch,
+                interrupt,
+                timeout_ms,
+                &mut raw,
+            )
+        };
+        if !ok || !raw.completed || raw.pcm_frames == 0 || raw.pcm_bytes == 0 {
+            self.record_error();
+            return Err(ReaderError::Unavailable);
+        }
+        let applied_rate_milli = (raw.applied_rate * 1000.0).round().max(0.0) as u32;
+        let applied_volume_milli = (raw.applied_volume * 1000.0).round().max(0.0) as u32;
+        if let Ok(mut m) = self.shared.metrics.lock() {
+            m.started = m.started.saturating_add(1);
+            m.finished = m.finished.saturating_add(1);
+            m.applied_rate_milli = Some(applied_rate_milli);
+            m.applied_volume_milli = Some(applied_volume_milli);
+        }
+        Ok(SilentBufferReceipt {
+            voice_id: voice_id.to_owned(),
+            applied_rate_milli,
+            applied_volume_milli,
+            sample_rate: raw.sample_rate,
+            pcm_frames: raw.pcm_frames,
+            pcm_bytes: raw.pcm_bytes,
+            submit_us: raw.submit_us,
+            synth_us: raw.synth_us,
+        })
     }
 
     fn record_error(&self) {

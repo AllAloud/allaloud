@@ -828,3 +828,398 @@ fn lab_4_multi_app_editing_equal_text_positions_large_tree_and_failures() -> Res
     assert!(rt.lifecycle().input_safety().is_fail_open());
     Ok(())
 }
+
+/// 5. Negative pre-read privacy regression:
+///    Secrets hidden in Value, Name, Description, HelpText, Raw Attributes,
+///    TextChanged delta, AND SelectedTextChanged must NEVER be acquired (0 getter
+///    invocations) or spoken for BOTH Protected and Unknown controls.
+#[test]
+fn lab_5_negative_privacy_secrets_in_name_description_help_raw_text_change_and_selection(
+) -> Result<(), String> {
+    struct MultiFieldSecretProvider {
+        admission: Admission,
+        value_reads: AtomicU64,
+        name_reads: AtomicU64,
+        desc_reads: AtomicU64,
+        help_reads: AtomicU64,
+        raw_reads: AtomicU64,
+        text_delta_reads: AtomicU64,
+        selection_reads: AtomicU64,
+    }
+
+    impl MultiFieldSecretProvider {
+        fn new(admission: Admission) -> Self {
+            Self {
+                admission,
+                value_reads: AtomicU64::new(0),
+                name_reads: AtomicU64::new(0),
+                desc_reads: AtomicU64::new(0),
+                help_reads: AtomicU64::new(0),
+                raw_reads: AtomicU64::new(0),
+                text_delta_reads: AtomicU64::new(0),
+                selection_reads: AtomicU64::new(0),
+            }
+        }
+        fn read_value(&self) -> &'static str {
+            self.value_reads.fetch_add(1, Ordering::SeqCst);
+            "SYNTHETIC_SECRET_VALUE"
+        }
+        fn read_name(&self) -> &'static str {
+            self.name_reads.fetch_add(1, Ordering::SeqCst);
+            "SYNTHETIC_SECRET_NAME"
+        }
+        fn read_desc(&self) -> &'static str {
+            self.desc_reads.fetch_add(1, Ordering::SeqCst);
+            "SYNTHETIC_SECRET_DESC"
+        }
+        fn read_help(&self) -> &'static str {
+            self.help_reads.fetch_add(1, Ordering::SeqCst);
+            "SYNTHETIC_SECRET_HELP"
+        }
+        fn read_raw(&self) -> &'static str {
+            self.raw_reads.fetch_add(1, Ordering::SeqCst);
+            "SYNTHETIC_SECRET_RAW_ATTR"
+        }
+        fn read_text_delta(&self) -> &'static str {
+            self.text_delta_reads.fetch_add(1, Ordering::SeqCst);
+            "SYNTHETIC_SECRET_TEXT_DELTA"
+        }
+        fn read_selection(&self) -> &'static str {
+            self.selection_reads.fetch_add(1, Ordering::SeqCst);
+            "SYNTHETIC_SECRET_SELECTION"
+        }
+
+        /// Mirrors AllAloud's pre-acquisition privacy boundary: checks
+        /// protection classification BEFORE invoking ANY field getter.
+        fn build_focus_with_preread_gate(&self) -> FocusEvent {
+            if self.admission != Admission::Ordinary {
+                let mut denied = FocusEvent::new(Role::Edit);
+                denied.password = self.admission == Admission::Protected;
+                denied.content_denied = true;
+                return denied;
+            }
+            let mut fe = FocusEvent::new(Role::Edit);
+            fe.name = Some(self.read_name().into());
+            fe.value = Some(self.read_value().into());
+            fe.description = Some(self.read_desc().into());
+            let _ = self.read_help();
+            let _ = self.read_raw();
+            fe
+        }
+
+        fn build_delta_with_preread_gate(&self) -> Option<&'static str> {
+            if self.admission != Admission::Ordinary {
+                return None;
+            }
+            let _ = self.read_selection();
+            Some(self.read_text_delta())
+        }
+
+        fn total_reads(&self) -> u64 {
+            self.value_reads.load(Ordering::SeqCst)
+                + self.name_reads.load(Ordering::SeqCst)
+                + self.desc_reads.load(Ordering::SeqCst)
+                + self.help_reads.load(Ordering::SeqCst)
+                + self.raw_reads.load(Ordering::SeqCst)
+                + self.text_delta_reads.load(Ordering::SeqCst)
+                + self.selection_reads.load(Ordering::SeqCst)
+        }
+    }
+
+    let app = AppIdentity {
+        pid: 60501,
+        launch_epoch_ms: 50_000,
+        app_id: "synth-privacy-vault".into(),
+    };
+
+    for bad_admission in [Admission::Protected, Admission::Unknown] {
+        let mut rt = make_lab_runtime(app.clone())?;
+        let att = rt.active_attachment().cloned().ok_or("missing att")?;
+        let prov = MultiFieldSecretProvider::new(bad_admission);
+
+        // 1. Pre-read gate must NOT call ANY of the 7 getters.
+        let focus = prov.build_focus_with_preread_gate();
+        let delta = prov.build_delta_with_preread_gate();
+        assert_eq!(prov.total_reads(), 0);
+        assert!(delta.is_none());
+
+        // 2. Hostile smuggling attempt: even if a buggy provider puts secrets into
+        //    FocusEvent name/value/description or TextChanged delta, NativeReaderRuntime
+        //    refuses it before ScreenReaderEngine or speech, suspends, and revokes input.
+        let mut smuggled = focus;
+        smuggled.name = Some("SYNTHETIC_SECRET_NAME".into());
+        smuggled.value = Some("SYNTHETIC_SECRET_VALUE".into());
+        smuggled.description = Some("SYNTHETIC_SECRET_DESC".into());
+
+        assert_eq!(
+            rt.handle_native_focus(
+                &app,
+                att.app_epoch,
+                att.subscription_id,
+                0xBAD1,
+                1,
+                100,
+                bad_admission,
+                smuggled,
+            ),
+            EventDisposition::DroppedProtected
+        );
+        assert!(rt.lifecycle().input_safety().is_fail_open());
+        assert_eq!(
+            rt.state(),
+            &LifecycleState::Suspended {
+                reason: SuspendReason::ProtectedFocus
+            }
+        );
+
+        // 3. Re-activate and verify hostile TextChanged / SelectedTextChanged delta on
+        //    Protected/Unknown admission is ALSO strictly refused and never spoken.
+        rt.poll_environment();
+        let att2 = rt.active_attachment().cloned().ok_or("missing att2")?;
+        assert_eq!(
+            rt.handle_text_or_selection_signal(
+                &app,
+                att2.app_epoch,
+                att2.subscription_id,
+                0xBAD2,
+                2,
+                200,
+                bad_admission,
+                Some("SYNTHETIC_SECRET_TEXT_DELTA SYNTHETIC_SECRET_SELECTION"),
+            ),
+            EventDisposition::DroppedProtected
+        );
+        assert!(rt.lifecycle().input_safety().is_fail_open());
+
+        // 4. Verify ZERO synthetic secret markers ever reached the speech sink.
+        for rec in &rt.speech().sink().recorded {
+            assert!(
+                !rec.text.contains("SYNTHETIC_SECRET"),
+                "secret leaked to speech sink: {}",
+                rec.text
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 6. Comprehensive lifecycle fault & resilience matrix:
+///    - Dropped/disconnected subscriptions + bounded reattach + exhaustion
+///    - Permission loss & regrant
+///    - Secure desktop / unknown desktop suspension
+///    - Foreground app exit mid-speech & stale callback rejection
+///    - Foreground switch mid-Say All
+///    - Queue saturation (256-event burst > 128 cap)
+///    - Simulated keyboard/IME conflict (zero stuck/consumed input while suspended)
+///    - 10 repeated startup/stop/emergency-stop/restart cycles with 0 leaked subs/leases
+#[test]
+fn lab_6_dropped_disconnected_permission_secure_desktop_exit_mid_speech_ime_and_restart(
+) -> Result<(), String> {
+    let app_a = AppIdentity {
+        pid: 70101,
+        launch_epoch_ms: 100_001,
+        app_id: "synth-fault-a".into(),
+    };
+    let app_b = AppIdentity {
+        pid: 70102,
+        launch_epoch_ms: 100_002,
+        app_id: "synth-fault-b".into(),
+    };
+
+    let make_settings = || {
+        canonical_multilingual_settings(
+            Provider::MacAvSpeech,
+            ConfigMode::Auto,
+            ConfigLanguage::English,
+            Some(ConfigLanguage::English),
+            Some("lab-en"),
+            Some("lab-he"),
+            Some("lab-ru"),
+            0,
+            0,
+            0,
+            90,
+        )
+    };
+
+    // A. Provider disconnect + bounded reattach + exhaustion
+    {
+        let reg = SessionOwnerRegistry::new();
+        let gate = SessionGate::new(661);
+        let sink = FakeNativeSynthesizer::new(Provider::MacAvSpeech, lab_catalog());
+        let policy = DailyLifecyclePolicy {
+            opt_in_enabled: true,
+            max_reattach_attempts: 2,
+            ..DailyLifecyclePolicy::default()
+        };
+        let (mut rt, _) = NativeReaderRuntime::new(
+            policy,
+            Arc::clone(&reg),
+            gate,
+            LabDiscovery {
+                fg: Some(app_a.clone()),
+                permissions: true,
+                secure_input: false,
+            },
+            LabSubscriptions::new(),
+            LabInputSafety { fail_open: true },
+            sink,
+            make_settings(),
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        rt.start().map_err(|e| format!("{e:?}"))?;
+
+        let sub1 = rt.active_attachment().ok_or("sub1")?.subscription_id;
+        rt.lifecycle_mut().on_provider_disconnect(sub1);
+        let sub2 = rt.active_attachment().ok_or("sub2")?.subscription_id;
+        assert_ne!(sub1, sub2);
+        assert_eq!(rt.lifecycle_mut().subscriptions_mut().active.len(), 1);
+
+        rt.lifecycle_mut().on_provider_disconnect(sub2);
+        let sub3 = rt.active_attachment().ok_or("sub3")?.subscription_id;
+        assert_ne!(sub2, sub3);
+
+        // 3rd disconnect exceeds max_reattach_attempts (2) -> explicit Failed state, 0 leaked subs.
+        rt.lifecycle_mut().on_provider_disconnect(sub3);
+        assert!(matches!(
+            rt.state(),
+            LifecycleState::Failed {
+                reason: LifecycleFailure::ReattachExhausted
+            }
+        ));
+        assert!(rt.lifecycle_mut().subscriptions_mut().active.is_empty());
+        assert!(rt.lifecycle().input_safety().is_fail_open());
+        drop(rt);
+        assert!(!reg.is_owned());
+    }
+
+    // B. Foreground switch mid-Say All, process exit mid-speech, IME/secure-input conflict,
+    //    and queue saturation (256-event burst > 128 cap).
+    {
+        let mut rt = make_lab_runtime(app_a.clone())?;
+        let att_a = rt.active_attachment().cloned().ok_or("att_a")?;
+
+        // Start Say All, then switch foreground to App B MID-SPEECH!
+        assert_eq!(
+            rt.start_say_all(
+                att_a.app_epoch,
+                Some(vec![
+                    "English line 1".into(),
+                    "שורה בעברית 2".into(),
+                    "Русская строка 3".into(),
+                ]),
+            ),
+            EventDisposition::ProcessedSpoken
+        );
+        let old_stream = rt.speech().sink().last_stream().ok_or("old_stream")?;
+        assert!(rt.say_all().is_active());
+
+        rt.lifecycle_mut().discovery_mut().fg = Some(app_b.clone());
+        rt.poll_environment();
+        assert!(!rt.say_all().is_active());
+        // Late callback from App A's interrupted Say All stream must be rejected as stale!
+        let stale_cb = rt.on_speech_callback(NativeCallback {
+            output_epoch: old_stream.0,
+            stream_id: old_stream.1,
+            kind: NativeCallbackKind::Finished,
+        });
+        assert_eq!(stale_cb, CallbackOutcome::RejectedStale);
+        assert!(!rt.say_all().is_active());
+
+        // Queue saturation burst: enqueue 256 metadata events > 128 queue bound.
+        let att_b = rt.active_attachment().cloned().ok_or("att_b")?;
+        let mut overflow_dropped = 0u64;
+        for seq in 1..=256u64 {
+            let ev = upstream_metadata_event(
+                &att_b,
+                seq,
+                1000 + seq,
+                LifecycleEventKind::WindowOpened,
+                seq,
+            );
+            if rt.lifecycle_mut().enqueue_event_nonblocking(ev).is_err() {
+                overflow_dropped = overflow_dropped.saturating_add(1);
+            }
+        }
+        assert!(overflow_dropped >= 128);
+        assert!(rt.lifecycle().metrics().max_event_queue_depth <= 128);
+        while rt.lifecycle_mut().step_once().is_some() {}
+
+        // Simulated IME / Secure Input conflict: while suspended, key events are rejected
+        // (never consumed or stuck), and permission/secure-input recovery restores cleanly.
+        rt.lifecycle_mut().discovery_mut().secure_input = true;
+        rt.poll_environment();
+        assert!(rt.lifecycle().input_safety().is_fail_open());
+        let ime_key = KeyEvent::new(Key::Alpha('A'), Modifiers::none(), true);
+        assert_eq!(
+            rt.handle_key_command(att_b.app_epoch, att_b.target_generation, 1, 1, &ime_key),
+            EventDisposition::DroppedInactiveState
+        );
+
+        // Process exit (foreground disappears -> None): active subscription retired, fail-open.
+        rt.lifecycle_mut().discovery_mut().secure_input = false;
+        rt.poll_environment();
+        assert!(rt.active_attachment().is_some());
+        rt.lifecycle_mut().discovery_mut().fg = None;
+        rt.poll_environment();
+        assert!(rt.active_attachment().is_none());
+        assert!(rt.lifecycle_mut().subscriptions_mut().active.is_empty());
+        assert!(rt.lifecycle().input_safety().is_fail_open());
+
+        rt.stop_normal().map_err(|e| format!("{e:?}"))?;
+    }
+
+    // C. 10 consecutive start / speak / stop (alternating normal & emergency) / restart cycles:
+    //    verify zero leaked subscriptions, zero stuck owner leases, zero stale generations.
+    let shared_reg = SessionOwnerRegistry::new();
+    for cycle in 0..10u64 {
+        let (mut rt, _) = NativeReaderRuntime::new(
+            DailyLifecyclePolicy {
+                opt_in_enabled: true,
+                ..DailyLifecyclePolicy::default()
+            },
+            Arc::clone(&shared_reg),
+            SessionGate::new(900 + cycle),
+            LabDiscovery {
+                fg: Some(app_a.clone()),
+                permissions: true,
+                secure_input: false,
+            },
+            LabSubscriptions::new(),
+            LabInputSafety { fail_open: true },
+            FakeNativeSynthesizer::new(Provider::MacAvSpeech, lab_catalog()),
+            make_settings(),
+        )
+        .map_err(|e| format!("cycle {cycle} new: {e:?}"))?;
+        rt.start()
+            .map_err(|e| format!("cycle {cycle} start: {e:?}"))?;
+        let att = rt.active_attachment().cloned().ok_or("cycle att")?;
+        let mut fe = FocusEvent::new(Role::Button);
+        fe.name = Some(format!("Cycle {cycle} button"));
+        assert_eq!(
+            rt.handle_native_focus(
+                &app_a,
+                att.app_epoch,
+                att.subscription_id,
+                100 + cycle,
+                cycle,
+                2000 + cycle * 100,
+                Admission::Ordinary,
+                fe,
+            ),
+            EventDisposition::ProcessedSpoken
+        );
+        drain_fake_pipeline(rt.speech_mut());
+        if cycle % 2 == 0 {
+            rt.stop_normal()
+                .map_err(|e| format!("cycle {cycle} stop: {e:?}"))?;
+        } else {
+            rt.emergency_retire(EmergencyReason::WorkerHung);
+        }
+        assert!(rt.lifecycle_mut().subscriptions_mut().active.is_empty());
+        assert!(rt.lifecycle().input_safety().is_fail_open());
+        drop(rt);
+        assert!(!shared_reg.is_owned());
+    }
+    Ok(())
+}

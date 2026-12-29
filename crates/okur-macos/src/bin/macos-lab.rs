@@ -148,7 +148,7 @@ fn run() -> i32 {
                 app_launch_epoch_ms, scoped_read, AxNotification, TapAuthority,
             };
             use okur_macos::runtime_adapter::{
-                MacForegroundDiscovery, MacInputSafety, MacMetadataSpeechSink,
+                MacAvSpeechMode, MacAvSpeechSink, MacForegroundDiscovery, MacInputSafety,
                 MacPerAppSubscriptions,
             };
             use okur_runtime::lifecycle::{
@@ -157,8 +157,7 @@ fn run() -> i32 {
             };
             use okur_runtime::native_reader::NativeReaderRuntime;
             use okur_runtime::speech::multilingual::{
-                canonical_multilingual_settings, Admission, NativeCallback, NativeCallbackKind,
-                NativeSpeechSink,
+                canonical_multilingual_settings, Admission, NativeSpeechSink,
             };
             use okur_runtime::SessionGate;
             use std::sync::{mpsc, Arc};
@@ -182,7 +181,12 @@ fn run() -> i32 {
                 app_id: "mac-beta-fixture-b".into(),
             };
 
-            let sink = MacMetadataSpeechSink::new_from_live_catalog();
+            let Ok(sink) = MacAvSpeechSink::new(MacAvSpeechMode::SilentBufferQualification) else {
+                println!(
+                    "{{\"event\":\"macos_owned_fixture_lab\",\"passed\":false,\"reason\":\"avspeech-init-failed\"}}"
+                );
+                return 1;
+            };
             let catalog = sink.catalog();
             let pick = |lang: ConfigLanguage| {
                 catalog
@@ -250,10 +254,15 @@ fn run() -> i32 {
                 return 1;
             };
             let observer_a_attached = rt.lifecycle_mut().subscriptions_mut().active_count() == 1;
+            // Before a verified non-protected focus snapshot arrives, input safety MUST stay fail-open.
+            let fail_open_before_focus = rt.lifecycle().input_safety().is_fail_open();
 
             // Real scoped AX read of owned App A (non-focus-stealing background read, zero audio/tap).
             let mut ax_a_ok = false;
+            let mut admitted_on_verified_focus = false;
             let mut spoke_en_he_ru = false;
+            let mut total_pcm_bytes = 0u64;
+            let mut real_synth_samples = 0usize;
             if let Ok(snap_a) = scoped_read(pid_a, epoch_a, false) {
                 let focus_a = snap_a.to_focus_event(1);
                 let disp = rt.handle_native_focus(
@@ -271,7 +280,12 @@ fn run() -> i32 {
                     focus_a,
                 );
                 ax_a_ok = disp == EventDisposition::ProcessedSpoken;
-                // Also test mixed EN/HE/RU text from real AX snapshot through the real MacMetadataSpeechSink!
+                admitted_on_verified_focus = !rt.lifecycle().input_safety().is_fail_open();
+                // Drain real callbacks from the first focus announcement.
+                while let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
+                    let _ = rt.on_speech_callback(cb);
+                }
+                // Now synthesize mixed EN/HE/RU text from real AX snapshot through real AVSpeechSynthesizer to memory!
                 if let Some(ref tc) = snap_a.text {
                     let _ = rt.speech_mut().enqueue(
                         okur_runtime::speech::multilingual::SpeechKind::Document,
@@ -282,38 +296,23 @@ fn run() -> i32 {
                         None,
                         true,
                     );
-                    for _ in 0..12 {
-                        let Some((ep, sid)) = rt.speech().sink().last_stream() else {
+                    for _ in 0..32 {
+                        let Some(cb) = rt.speech_mut().sink_mut().pop_callback() else {
                             break;
                         };
-                        if !rt.speech().is_busy() {
-                            break;
-                        }
-                        let _ = rt.on_speech_callback(NativeCallback {
-                            output_epoch: ep,
-                            stream_id: sid,
-                            kind: NativeCallbackKind::Started,
-                        });
-                        let _ = rt.on_speech_callback(NativeCallback {
-                            output_epoch: ep,
-                            stream_id: sid,
-                            kind: NativeCallbackKind::Finished,
-                        });
-                        rt.speech_mut().sink_mut().mark_idle();
-                        let _ = rt.on_speech_callback(NativeCallback {
-                            output_epoch: ep,
-                            stream_id: sid,
-                            kind: NativeCallbackKind::BackingReleased,
-                        });
+                        let _ = rt.on_speech_callback(cb);
                     }
                     let recs = &rt.speech().sink().recorded;
                     spoke_en_he_ru = recs.iter().any(|r| r.voice_id == en_id)
                         && recs.iter().any(|r| r.voice_id == he_id)
                         && recs.iter().any(|r| r.voice_id == ru_id);
+                    real_synth_samples = rt.speech().sink().samples.len();
+                    total_pcm_bytes = rt.speech().sink().samples.iter().map(|s| s.pcm_bytes).sum();
                 }
             }
 
-            // Switch A -> B: real AXObserver teardown on A, fresh AXObserver on B, stale A1 rejected!
+            // Switch A -> B: real AXObserver teardown on A, fresh AXObserver on B,
+            // stale focus authority revoked to fail-open, and stale A1 rejected!
             rt.lifecycle_mut()
                 .discovery_mut()
                 .set_owned_fixture_target(Some(app_b.clone()));
@@ -322,7 +321,8 @@ fn run() -> i32 {
                 return 1;
             };
             let switched_to_b = att_b.app_epoch != att_a1.app_epoch
-                && rt.lifecycle_mut().subscriptions_mut().active_count() == 1;
+                && rt.lifecycle_mut().subscriptions_mut().active_count() == 1
+                && rt.lifecycle().input_safety().is_fail_open();
             let stale_a_rejected = rt.handle_native_focus(
                 &app_a,
                 att_a1.app_epoch,
@@ -351,21 +351,56 @@ fn run() -> i32 {
             ) == EventDisposition::DroppedProtected
                 && rt.lifecycle().input_safety().is_fail_open();
 
+            // Collect real AVSpeech submission/synthesis/cancel latency stats before teardown.
+            let mut sub_us: Vec<u64> = rt
+                .speech()
+                .sink()
+                .samples
+                .iter()
+                .map(|s| s.submit_us)
+                .collect();
+            let mut syn_us: Vec<u64> = rt
+                .speech()
+                .sink()
+                .samples
+                .iter()
+                .map(|s| s.synth_us)
+                .collect();
+            let cancel_acks = rt.speech().sink().cancel_ack_samples_us.clone();
+            sub_us.sort_unstable();
+            syn_us.sort_unstable();
+            let pct = |v: &[u64], p: usize| -> u64 {
+                if v.is_empty() {
+                    return 0;
+                }
+                let idx = (v.len().saturating_mul(p)).saturating_sub(1) / 100;
+                v.get(idx).copied().unwrap_or(0)
+            };
+            let submit_p50_us = pct(&sub_us, 50);
+            let submit_p95_us = pct(&sub_us, 95);
+            let synth_p50_us = pct(&syn_us, 50);
+            let synth_p95_us = pct(&syn_us, 95);
+            let cancel_ack_max_us = cancel_acks.iter().copied().max().unwrap_or(0);
+
             // Clean normal stop retires all AXObservers and releases owner lease.
             let stopped_cleanly = rt.stop_normal().is_ok()
                 && rt.lifecycle_mut().subscriptions_mut().active_count() == 0
                 && !reg.is_owned();
 
             let passed = observer_a_attached
+                && fail_open_before_focus
                 && ax_a_ok
+                && admitted_on_verified_focus
                 && spoke_en_he_ru
+                && real_synth_samples >= 3
+                && total_pcm_bytes > 0
                 && switched_to_b
                 && stale_a_rejected
                 && ax_b_ok
                 && protected_refused
                 && stopped_cleanly;
             println!(
-                "{{\"event\":\"macos_owned_fixture_lab\",\"passed\":{passed},\"observer_a_attached\":{observer_a_attached},\"ax_a_ok\":{ax_a_ok},\"spoke_en_he_ru\":{spoke_en_he_ru},\"switched_to_b\":{switched_to_b},\"stale_a_rejected\":{stale_a_rejected},\"ax_b_ok\":{ax_b_ok},\"protected_refused\":{protected_refused},\"stopped_cleanly\":{stopped_cleanly},\"audible_verified\":false}}"
+                "{{\"event\":\"macos_owned_fixture_lab\",\"passed\":{passed},\"observer_a_attached\":{observer_a_attached},\"fail_open_before_focus\":{fail_open_before_focus},\"ax_a_ok\":{ax_a_ok},\"admitted_on_verified_focus\":{admitted_on_verified_focus},\"spoke_en_he_ru\":{spoke_en_he_ru},\"real_avspeech_silent_buffers\":{real_synth_samples},\"total_pcm_bytes\":{total_pcm_bytes},\"submit_p50_us\":{submit_p50_us},\"submit_p95_us\":{submit_p95_us},\"synth_p50_us\":{synth_p50_us},\"synth_p95_us\":{synth_p95_us},\"cancel_ack_max_us\":{cancel_ack_max_us},\"switched_to_b\":{switched_to_b},\"stale_a_rejected\":{stale_a_rejected},\"ax_b_ok\":{ax_b_ok},\"protected_refused\":{protected_refused},\"stopped_cleanly\":{stopped_cleanly},\"audible_verified\":false}}"
             );
             if passed {
                 0
@@ -753,6 +788,234 @@ fn run() -> i32 {
                         1
                     }
                 }
+            }
+        }
+        Some("--runtime-session") => {
+            use okur_core::settings::multilingual::{
+                Language as ConfigLanguage, Mode as ConfigMode, Provider,
+            };
+            use okur_macos::reader_native::{scoped_read, AxNotification, TapAuthority};
+            use okur_macos::runtime_adapter::{
+                MacAvSpeechMode, MacAvSpeechSink, MacForegroundDiscovery, MacInputSafety,
+                MacPerAppSubscriptions,
+            };
+            use okur_runtime::lifecycle::{
+                DailyLifecyclePolicy, InputSafetyPort, SessionOwnerRegistry,
+            };
+            use okur_runtime::native_reader::NativeReaderRuntime;
+            use okur_runtime::settings_controller::CanonicalIsolatedProfile;
+            use okur_runtime::speech::multilingual::{
+                canonical_multilingual_settings, Admission, NativeSpeechSink,
+            };
+            use okur_runtime::SessionGate;
+            use std::path::PathBuf;
+            use std::sync::{mpsc, Arc};
+            use std::time::{Duration, Instant};
+
+            let mut duration_ms = 2000u64;
+            let mut scope_pid: Option<i32> = None;
+            let mut isolated_profile: Option<PathBuf> = None;
+            let mut allow_audible = false;
+            let mut await_supervisor = false;
+            let mut lease_id: Option<String> = None;
+
+            while let Some(flag) = args.next() {
+                match flag.as_str() {
+                    "--duration-ms" => {
+                        let Some(v) = args.next().and_then(|s| s.parse::<u64>().ok()) else {
+                            return 2;
+                        };
+                        if !(1..=60_000).contains(&v) {
+                            return 2;
+                        }
+                        duration_ms = v;
+                    }
+                    "--scope-pid" => {
+                        let Some(v) = args.next().and_then(|s| s.parse::<i32>().ok()) else {
+                            return 2;
+                        };
+                        if v <= 0 {
+                            return 2;
+                        }
+                        scope_pid = Some(v);
+                    }
+                    "--isolated-profile" => {
+                        let Some(p) = args.next() else { return 2 };
+                        isolated_profile = Some(PathBuf::from(p));
+                    }
+                    "--allow-audible" => allow_audible = true,
+                    "--await-supervisor" => await_supervisor = true,
+                    "--lease-id" => {
+                        let Some(v) = args.next() else { return 2 };
+                        lease_id = Some(v);
+                    }
+                    _ => return 2,
+                }
+            }
+
+            if allow_audible {
+                if !await_supervisor {
+                    println!(
+                        "{{\"event\":\"macos_runtime_session\",\"status\":\"refused\",\"reason\":\"audible-requires-supervisor\"}}"
+                    );
+                    return 2;
+                }
+                let Some(expected) = lease_id
+                    .as_deref()
+                    .and_then(okur_macos::session::session_frame_for)
+                else {
+                    println!(
+                        "{{\"event\":\"macos_runtime_session\",\"status\":\"refused\",\"reason\":\"lease-id\"}}"
+                    );
+                    return 2;
+                };
+                if !okur_macos::session::verify_session_frame(std::io::stdin().lock(), &expected) {
+                    println!(
+                        "{{\"event\":\"macos_runtime_session\",\"status\":\"refused\",\"reason\":\"supervisor-frame\"}}"
+                    );
+                    return 1;
+                }
+            }
+
+            let mode = if allow_audible {
+                MacAvSpeechMode::LiveAudible
+            } else {
+                MacAvSpeechMode::SilentBufferQualification
+            };
+            let Ok(sink) = MacAvSpeechSink::new(mode) else {
+                println!(
+                    "{{\"event\":\"macos_runtime_session\",\"status\":\"error\",\"reason\":\"avspeech-init\"}}"
+                );
+                return 1;
+            };
+            let catalog = sink.catalog();
+            let voice_settings = if let Some(ref dir) = isolated_profile {
+                let Ok(prof) = CanonicalIsolatedProfile::reopen(dir) else {
+                    println!(
+                        "{{\"event\":\"macos_runtime_session\",\"status\":\"refused\",\"reason\":\"unmarked-profile\"}}"
+                    );
+                    return 2;
+                };
+                match prof.load_with_status() {
+                    Ok((settings, _)) => settings.voice,
+                    Err(_) => return 1,
+                }
+            } else {
+                let pick = |lang: ConfigLanguage| {
+                    catalog
+                        .iter()
+                        .find(|v| {
+                            v.is_verified_local()
+                                && !v.is_novelty
+                                && v.supported_language() == Some(lang)
+                        })
+                        .map(|v| v.opaque_id.clone())
+                };
+                canonical_multilingual_settings(
+                    Provider::MacAvSpeech,
+                    ConfigMode::Auto,
+                    ConfigLanguage::English,
+                    Some(ConfigLanguage::English),
+                    pick(ConfigLanguage::English).as_deref(),
+                    pick(ConfigLanguage::Hebrew).as_deref(),
+                    pick(ConfigLanguage::Russian).as_deref(),
+                    0,
+                    0,
+                    0,
+                    80,
+                )
+            };
+
+            let discovery = match scope_pid {
+                Some(pid) => MacForegroundDiscovery::scoped_to_fixtures(vec![pid]),
+                None => MacForegroundDiscovery::live_desktop(),
+            };
+            let (ax_tx, ax_rx) = mpsc::sync_channel::<AxNotification>(64);
+            let reg = SessionOwnerRegistry::new();
+            let gate = SessionGate::new(u64::from(std::process::id()));
+            let authority = Arc::new(TapAuthority::new());
+            let policy = DailyLifecyclePolicy {
+                opt_in_enabled: true,
+                ..DailyLifecyclePolicy::default()
+            };
+            let Ok((mut rt, _notices)) = NativeReaderRuntime::new(
+                policy,
+                Arc::clone(&reg),
+                gate,
+                discovery,
+                MacPerAppSubscriptions::new(ax_tx),
+                MacInputSafety::new(authority),
+                sink,
+                voice_settings,
+            ) else {
+                println!(
+                    "{{\"event\":\"macos_runtime_session\",\"status\":\"error\",\"reason\":\"runtime-init\"}}"
+                );
+                return 1;
+            };
+            if rt.start().is_err() {
+                println!(
+                    "{{\"event\":\"macos_runtime_session\",\"status\":\"error\",\"reason\":\"runtime-start\"}}"
+                );
+                return 1;
+            }
+
+            let started = Instant::now();
+            let deadline = started + Duration::from_millis(duration_ms);
+            let mut ax_events = 0u64;
+            let mut ax_reads = 0u64;
+            let mut last_focus_hash = 0u64;
+            while Instant::now() < deadline {
+                rt.poll_environment();
+                while ax_rx.try_recv().is_ok() {
+                    ax_events = ax_events.saturating_add(1);
+                }
+                if let Some(att) = rt.active_attachment().cloned() {
+                    if let Ok(pid_i32) = i32::try_from(att.app.pid) {
+                        let req_fg = scope_pid.is_none();
+                        if let Ok(snap) = scoped_read(pid_i32, att.app.launch_epoch_ms, req_fg) {
+                            ax_reads = ax_reads.saturating_add(1);
+                            if snap.element_hash != last_focus_hash {
+                                last_focus_hash = snap.element_hash;
+                                let adm = if snap.is_protected {
+                                    Admission::Protected
+                                } else {
+                                    Admission::Ordinary
+                                };
+                                let _ = rt.handle_native_focus(
+                                    &att.app,
+                                    att.app_epoch,
+                                    att.subscription_id,
+                                    snap.element_hash,
+                                    ax_reads,
+                                    u64::try_from(started.elapsed().as_millis()).unwrap_or(0),
+                                    adm,
+                                    snap.to_focus_event(att.app_epoch),
+                                );
+                            }
+                        }
+                    }
+                }
+                while let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
+                    let _ = rt.on_speech_callback(cb);
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+
+            let synth_count = rt.speech().sink().samples.len();
+            let pcm_bytes: u64 = rt.speech().sink().samples.iter().map(|s| s.pcm_bytes).sum();
+            let stopped_cleanly = rt.stop_normal().is_ok()
+                && rt.lifecycle_mut().subscriptions_mut().active_count() == 0
+                && rt.lifecycle().input_safety().is_fail_open()
+                && !reg.is_owned();
+            println!(
+                "{{\"event\":\"macos_runtime_session\",\"passed\":{stopped_cleanly},\"mode\":\"{}\",\"duration_ms\":{duration_ms},\"ax_events\":{ax_events},\"ax_reads\":{ax_reads},\"speech_samples\":{synth_count},\"pcm_bytes\":{pcm_bytes},\"stopped_cleanly\":{stopped_cleanly},\"audible_verified\":false}}",
+                if allow_audible { "live-audible" } else { "silent-buffer" }
+            );
+            if stopped_cleanly {
+                0
+            } else {
+                1
             }
         }
         _ => {

@@ -313,6 +313,25 @@ pub trait PerAppSubscriptionPort {
 /// Global keyboard safety / protected-input fail-open guard port.
 pub trait InputSafetyPort {
     fn admit_app(&mut self, app: &AppIdentity, app_epoch: u64, target_generation: u64) -> bool;
+    /// Admit keyboard authority ONLY for a verified non-protected focused control
+    /// (`focus_identity != 0`) belonging to `app`. Default delegates to `admit_app`
+    /// for simple mock ports; real native adapters bind the OS hook/tap gate here.
+    fn admit_verified_focus(
+        &mut self,
+        app: &AppIdentity,
+        app_epoch: u64,
+        target_generation: u64,
+        focus_identity: u64,
+    ) -> bool {
+        if focus_identity == 0 {
+            self.revoke_fail_open();
+            return false;
+        }
+        self.admit_app(app, app_epoch, target_generation)
+    }
+    fn revoke_focus_fail_open(&mut self) {
+        self.revoke_fail_open();
+    }
     fn revoke_fail_open(&mut self);
     fn is_fail_open(&self) -> bool;
 }
@@ -507,6 +526,10 @@ where
 
     pub fn input_safety(&self) -> &I {
         &self.input_safety
+    }
+
+    pub fn input_safety_mut(&mut self) -> &mut I {
+        &mut self.input_safety
     }
 
     pub fn gate(&self) -> &Arc<SessionGate> {
@@ -782,9 +805,16 @@ where
                 self.metrics.reattach_successes = self.metrics.reattach_successes.saturating_add(1);
                 let target_generation = self.gate.generation();
                 let document_epoch = self.gate.document_epoch();
-                let _ = self
+                if !self
                     .input_safety
-                    .admit_app(&current.app, next_epoch, target_generation);
+                    .admit_app(&current.app, next_epoch, target_generation)
+                {
+                    let _ = self.subscriptions.retire(new_sub_id);
+                    self.metrics.subscriptions_retired =
+                        self.metrics.subscriptions_retired.saturating_add(1);
+                    self.enter_failed(LifecycleFailure::InputSafetyFailed);
+                    return;
+                }
                 self.state = LifecycleState::Active {
                     attachment: AppAttachment {
                         app: current.app,

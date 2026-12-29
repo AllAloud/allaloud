@@ -2,24 +2,36 @@
 //! primitives directly to the shared `okur_runtime::native_reader::NativeReaderRuntime`
 //! and `DailySessionLifecycle` contracts.
 //!
-//! No global tap or audio is activated unless explicitly constructed and opted in.
+//! Production paths use:
+//! - [`MacForegroundDiscovery`] (live AX frontmost + kernel `sysctl` launch epoch + TCC/Secure-Input)
+//! - [`MacPerAppSubscriptions`] (real bounded per-PID `ScopedAxObserver`)
+//! - [`MacInputSafety`] (strictly verified focused-element `TapAuthority`, never hardcoded,
+//!   querying live `TapAuthority::snapshot().admitted` rather than a stale boolean)
+//! - [`MacAvSpeechSink`] (real persistent `AVSpeechSynthesizer` supporting both silent
+//!   to-memory buffer synthesis `-writeUtterance:toBufferCallback:` and explicit opt-in
+//!   live audible synthesis)
+//!
+//! No global tap or audible playback is activated unless explicitly constructed and opted in.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{mpsc, Arc};
+use std::time::Instant;
 
 use okur_core::settings::multilingual::Provider;
 use okur_runtime::lifecycle::{
     AppIdentity, ForegroundDiscoveryPort, InputSafetyPort, LifecycleFailure, PerAppSubscriptionPort,
 };
 use okur_runtime::speech::multilingual::{
-    NativeSpeechSink, OwnedCatalogVoice, RecordedSpeech, SinkError, VerifiedTuning,
+    NativeCallback, NativeCallbackKind, NativeSpeechSink, OwnedCatalogVoice, RecordedSpeech,
+    SinkError, VerifiedTuning,
 };
 
 use crate::catalog::enumerate_native_catalog;
 use crate::native::preflight;
 use crate::reader_native::{
-    app_launch_epoch_ms, frontmost_pid, voice_exists, AxNotification, ScopedAxObserver,
-    TapAuthority,
+    app_launch_epoch_ms, frontmost_pid, live_focus_identity, map_logical_rate_to_avspeech,
+    map_logical_volume_to_avspeech, voice_exists, AxNotification, NativeSpeechDriver, ReaderError,
+    ScopedAxObserver, SpeechTuning, TapAuthority,
 };
 
 /// Real macOS foreground discovery port backed by live bounded AX frontmost
@@ -116,6 +128,13 @@ impl MacPerAppSubscriptions {
     pub fn active_count(&self) -> usize {
         self.active.len()
     }
+
+    /// Check whether a live observer thread spontaneously exited or died.
+    pub fn is_alive(&self, subscription_id: u64) -> bool {
+        self.active
+            .get(&subscription_id)
+            .is_some_and(ScopedAxObserver::is_alive)
+    }
 }
 
 impl PerAppSubscriptionPort for MacPerAppSubscriptions {
@@ -139,11 +158,17 @@ impl PerAppSubscriptionPort for MacPerAppSubscriptions {
     }
 }
 
-/// Real macOS keyboard input-safety port backed by `TapAuthority`.
-/// Fails open immediately whenever revoked, suspended, switching, or stopped.
+/// Real macOS keyboard input-safety port backed directly by [`TapAuthority`].
+///
+/// Guarantees:
+/// - Never fabricates or hardcodes an `element_hash`.
+/// - `is_fail_open()` always reads the live native gate (`!authority.snapshot().admitted`),
+///   never a stale local boolean that could diverge from native tap state.
+/// - Attaching an app revokes stale focus and stays strictly fail-open until a
+///   non-zero, non-protected focused AX element is positively verified.
 pub struct MacInputSafety {
     authority: Arc<TapAuthority>,
-    fail_open: bool,
+    scoped_app: Option<(i32, u64)>,
 }
 
 impl MacInputSafety {
@@ -151,65 +176,197 @@ impl MacInputSafety {
         let _ = authority.revoke();
         Self {
             authority,
-            fail_open: true,
+            scoped_app: None,
         }
+    }
+
+    pub fn authority(&self) -> &Arc<TapAuthority> {
+        &self.authority
+    }
+
+    /// Directly verify whether the native tap gate currently admits the exact
+    /// `(pid, launch_epoch_ms, element_hash)` tuple.
+    pub fn verify_native_focus(
+        &self,
+        pid: i32,
+        launch_epoch_ms: u64,
+        element_hash: u64,
+    ) -> Option<u64> {
+        self.authority
+            .verify_live(pid, launch_epoch_ms, element_hash)
     }
 }
 
 impl InputSafetyPort for MacInputSafety {
-    fn admit_app(&mut self, app: &AppIdentity, _app_epoch: u64, _target_generation: u64) -> bool {
+    fn admit_app(&mut self, app: &AppIdentity, _app_epoch: u64, target_generation: u64) -> bool {
         let Ok(pid) = i32::try_from(app.pid) else {
             self.revoke_fail_open();
             return false;
         };
-        let _ = self.authority.admit(pid, app.launch_epoch_ms, 1);
-        self.fail_open = false;
+        if pid <= 0 || app.launch_epoch_ms == 0 || target_generation == 0 {
+            self.revoke_fail_open();
+            return false;
+        }
+        // Revoke any previous application's focus authority first so cross-app
+        // transitions cannot carry an old element hash forward.
+        let _ = self.authority.revoke();
+        self.scoped_app = Some((pid, app.launch_epoch_ms));
+
+        // Attempt live focused-element admission only if the live foreground
+        // non-protected AX focused element resolves right now; otherwise stay
+        // safely fail-open until `admit_verified_focus` receives a real snapshot.
+        if let Some(live_hash) = live_focus_identity(pid, app.launch_epoch_ms) {
+            if live_hash != 0 {
+                let gen = self.authority.admit(pid, app.launch_epoch_ms, live_hash);
+                let snap = self.authority.snapshot();
+                if !(snap.admitted
+                    && snap.pid == pid
+                    && snap.launch_epoch_ms == app.launch_epoch_ms
+                    && snap.element_hash == live_hash
+                    && snap.generation == gen
+                    && gen != 0)
+                {
+                    let _ = self.authority.revoke();
+                }
+            }
+        }
         true
     }
 
-    fn revoke_fail_open(&mut self) {
-        let _ = self.authority.revoke();
-        self.fail_open = true;
-    }
-
-    fn is_fail_open(&self) -> bool {
-        self.fail_open
-    }
-}
-
-/// Non-speaking macOS native speech sink for automated fixture qualification:
-/// queries the REAL installed `AVSpeechSynthesisVoice` catalog, verifies live
-/// `voice_exists` + monotonic logical rate/volume mapping, and records exact
-/// dispatched utterances without producing unsolicited audio.
-pub struct MacMetadataSpeechSink {
-    catalog: Vec<OwnedCatalogVoice>,
-    next_stream_id: u64,
-    busy: bool,
-    pub recorded: Vec<RecordedSpeech>,
-    pub cancel_calls: u64,
-}
-
-impl MacMetadataSpeechSink {
-    pub fn new_from_live_catalog() -> Self {
-        Self {
-            catalog: enumerate_native_catalog(),
-            next_stream_id: 1,
-            busy: false,
-            recorded: Vec::new(),
-            cancel_calls: 0,
+    fn admit_verified_focus(
+        &mut self,
+        app: &AppIdentity,
+        _app_epoch: u64,
+        target_generation: u64,
+        focus_identity: u64,
+    ) -> bool {
+        let Ok(pid) = i32::try_from(app.pid) else {
+            self.revoke_focus_fail_open();
+            return false;
+        };
+        if pid <= 0
+            || app.launch_epoch_ms == 0
+            || target_generation == 0
+            || focus_identity == 0
+            || self.scoped_app != Some((pid, app.launch_epoch_ms))
+        {
+            self.revoke_focus_fail_open();
+            return false;
+        }
+        let gen = self
+            .authority
+            .admit(pid, app.launch_epoch_ms, focus_identity);
+        let snap = self.authority.snapshot();
+        if snap.admitted
+            && snap.pid == pid
+            && snap.launch_epoch_ms == app.launch_epoch_ms
+            && snap.element_hash == focus_identity
+            && snap.generation == gen
+            && gen != 0
+        {
+            true
+        } else {
+            let _ = self.authority.revoke();
+            false
         }
     }
 
-    pub fn mark_idle(&mut self) {
-        self.busy = false;
+    fn revoke_focus_fail_open(&mut self) {
+        let _ = self.authority.revoke();
+    }
+
+    fn revoke_fail_open(&mut self) {
+        self.scoped_app = None;
+        let _ = self.authority.revoke();
+    }
+
+    fn is_fail_open(&self) -> bool {
+        !self.authority.snapshot().admitted
+    }
+}
+
+/// Output mode for [`MacAvSpeechSink`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MacAvSpeechMode {
+    /// Real native `AVSpeechSynthesizer -writeUtterance:toBufferCallback:` to
+    /// memory buffers: verifies real voice selection, rate/volume readback,
+    /// non-zero PCM rendering, and cancellation without emitting audible sound.
+    SilentBufferQualification,
+    /// Real native `AVSpeechSynthesizer -speakUtterance:` audio output.
+    /// Requires explicit owner authorization.
+    LiveAudible,
+}
+
+/// Measured real native `AVSpeechSynthesizer` submission/synthesis/buffer sample
+/// (strictly distinguished from in-process pipeline latency and human-confirmed
+/// acoustic speech onset).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MacNativeSpeechSample {
+    pub stream_id: u64,
+    pub output_epoch: u64,
+    pub voice_id: String,
+    pub applied_rate_milli: u32,
+    pub applied_volume_milli: u32,
+    pub sample_rate: u32,
+    pub pcm_frames: u64,
+    pub pcm_bytes: u64,
+    pub submit_us: u64,
+    pub synth_us: u64,
+}
+
+/// Real production macOS [`NativeSpeechSink`] backed by a persistent native
+/// `AVSpeechSynthesizer` (`NativeSpeechDriver`).
+///
+/// Engine initialization failure, invalid/missing voices, and failed synthesis
+/// calls propagate explicitly as [`SinkError`] — never silently succeeding.
+pub struct MacAvSpeechSink {
+    mode: MacAvSpeechMode,
+    driver: NativeSpeechDriver,
+    catalog: Vec<OwnedCatalogVoice>,
+    next_stream_id: u64,
+    pending_callbacks: VecDeque<NativeCallback>,
+    pub samples: Vec<MacNativeSpeechSample>,
+    pub recorded: Vec<RecordedSpeech>,
+    pub cancel_ack_samples_us: Vec<u64>,
+    pub cancel_calls: u64,
+}
+
+impl MacAvSpeechSink {
+    pub fn new(mode: MacAvSpeechMode) -> Result<Self, SinkError> {
+        let driver = NativeSpeechDriver::start(None).map_err(|_| SinkError::Unavailable)?;
+        let catalog = enumerate_native_catalog();
+        Ok(Self {
+            mode,
+            driver,
+            catalog,
+            next_stream_id: 1,
+            pending_callbacks: VecDeque::with_capacity(64),
+            samples: Vec::new(),
+            recorded: Vec::new(),
+            cancel_ack_samples_us: Vec::new(),
+            cancel_calls: 0,
+        })
+    }
+
+    pub fn mode(&self) -> MacAvSpeechMode {
+        self.mode
+    }
+
+    /// Pop the next native lifecycle callback produced by real AVSpeech execution.
+    pub fn pop_callback(&mut self) -> Option<NativeCallback> {
+        self.pending_callbacks.pop_front()
     }
 
     pub fn last_stream(&self) -> Option<(u64, u64)> {
         self.recorded.last().map(|r| (r.output_epoch, r.stream_id))
     }
+
+    pub fn shutdown(self) -> bool {
+        self.driver.shutdown()
+    }
 }
 
-impl NativeSpeechSink for MacMetadataSpeechSink {
+impl NativeSpeechSink for MacAvSpeechSink {
     fn provider(&self) -> Provider {
         Provider::MacAvSpeech
     }
@@ -237,6 +394,17 @@ impl NativeSpeechSink for MacMetadataSpeechSink {
         if !entry.is_verified_local() || !voice_exists(voice_id) {
             return Err(SinkError::VoiceNotFound);
         }
+        let vol_u8 = u8::try_from(volume).map_err(|_| SinkError::TuningRejected)?;
+        self.driver.set_tuning(SpeechTuning {
+            rate,
+            volume: vol_u8,
+        });
+        // Verify AVSpeech rate/volume mapping bounds stay valid.
+        let av_rate = map_logical_rate_to_avspeech(rate);
+        let av_vol = map_logical_volume_to_avspeech(vol_u8);
+        if !(0.0..=1.0).contains(&av_rate) || !(0.0..=1.0).contains(&av_vol) {
+            return Err(SinkError::ReadbackMismatch);
+        }
         Ok(VerifiedTuning {
             provider: Provider::MacAvSpeech,
             voice_id: entry.opaque_id.clone(),
@@ -245,6 +413,173 @@ impl NativeSpeechSink for MacMetadataSpeechSink {
         })
     }
 
+    fn submit(
+        &mut self,
+        text: &str,
+        voice_id: &str,
+        rate: i16,
+        volume: u16,
+        interrupt: bool,
+        output_epoch: u64,
+        mark: Option<u64>,
+    ) -> Result<u64, SinkError> {
+        let stream_id = self.next_stream_id;
+        self.next_stream_id = self.next_stream_id.saturating_add(1).max(1);
+
+        match self.mode {
+            MacAvSpeechMode::SilentBufferQualification => {
+                let receipt = self
+                    .driver
+                    .synthesize_silent_buffer(text, voice_id, rate, volume, interrupt, 4000)
+                    .map_err(|e| match e {
+                        ReaderError::InvalidVoice => SinkError::VoiceNotFound,
+                        ReaderError::Malformed => SinkError::TuningRejected,
+                        _ => SinkError::SubmitFailed,
+                    })?;
+                self.samples.push(MacNativeSpeechSample {
+                    stream_id,
+                    output_epoch,
+                    voice_id: receipt.voice_id,
+                    applied_rate_milli: receipt.applied_rate_milli,
+                    applied_volume_milli: receipt.applied_volume_milli,
+                    sample_rate: receipt.sample_rate,
+                    pcm_frames: receipt.pcm_frames,
+                    pcm_bytes: receipt.pcm_bytes,
+                    submit_us: receipt.submit_us,
+                    synth_us: receipt.synth_us,
+                });
+                self.pending_callbacks.push_back(NativeCallback {
+                    stream_id,
+                    output_epoch,
+                    kind: NativeCallbackKind::Started,
+                });
+                self.pending_callbacks.push_back(NativeCallback {
+                    stream_id,
+                    output_epoch,
+                    kind: NativeCallbackKind::Finished,
+                });
+                self.pending_callbacks.push_back(NativeCallback {
+                    stream_id,
+                    output_epoch,
+                    kind: NativeCallbackKind::BackingReleased,
+                });
+            }
+            MacAvSpeechMode::LiveAudible => {
+                let t0 = Instant::now();
+                let vol_u8 = u8::try_from(volume.min(100)).unwrap_or(100);
+                self.driver.set_tuning(SpeechTuning {
+                    rate,
+                    volume: vol_u8,
+                });
+                if !self.driver.speak(text, interrupt) {
+                    return Err(SinkError::SubmitFailed);
+                }
+                let submit_us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
+                let metrics = self.driver.metrics();
+                self.samples.push(MacNativeSpeechSample {
+                    stream_id,
+                    output_epoch,
+                    voice_id: voice_id.to_owned(),
+                    applied_rate_milli: metrics.applied_rate_milli.unwrap_or(0),
+                    applied_volume_milli: metrics.applied_volume_milli.unwrap_or(0),
+                    sample_rate: 0,
+                    pcm_frames: 0,
+                    pcm_bytes: 0,
+                    submit_us,
+                    synth_us: 0,
+                });
+            }
+        }
+
+        self.recorded.push(RecordedSpeech {
+            stream_id,
+            output_epoch,
+            voice_id: voice_id.to_owned(),
+            rate,
+            volume,
+            text: text.to_owned(),
+            interrupt,
+            mark,
+        });
+        Ok(stream_id)
+    }
+
+    fn cancel_active(&mut self) -> Result<(), SinkError> {
+        let ack_us = self
+            .driver
+            .cancel_ack_us()
+            .map_err(|_| SinkError::CancelFailed)?;
+        self.cancel_ack_samples_us.push(ack_us);
+        self.cancel_calls = self.cancel_calls.saturating_add(1);
+        Ok(())
+    }
+
+    fn is_busy(&self) -> bool {
+        match self.mode {
+            MacAvSpeechMode::SilentBufferQualification => !self.pending_callbacks.is_empty(),
+            MacAvSpeechMode::LiveAudible => self.driver.has_pending_or_active(),
+        }
+    }
+}
+
+/// Strictly test-only non-speaking recording sink; never used by production
+/// runtime entrypoints (which use [`MacAvSpeechSink`]).
+#[cfg(test)]
+pub struct MacMetadataSpeechSink {
+    catalog: Vec<OwnedCatalogVoice>,
+    next_stream_id: u64,
+    busy: bool,
+    pub recorded: Vec<RecordedSpeech>,
+    pub cancel_calls: u64,
+}
+
+#[cfg(test)]
+impl MacMetadataSpeechSink {
+    pub fn new_from_live_catalog() -> Self {
+        Self {
+            catalog: enumerate_native_catalog(),
+            next_stream_id: 1,
+            busy: false,
+            recorded: Vec::new(),
+            cancel_calls: 0,
+        }
+    }
+}
+
+#[cfg(test)]
+impl NativeSpeechSink for MacMetadataSpeechSink {
+    fn provider(&self) -> Provider {
+        Provider::MacAvSpeech
+    }
+    fn catalog(&self) -> Vec<OwnedCatalogVoice> {
+        self.catalog.clone()
+    }
+    fn select_and_verify(
+        &mut self,
+        voice_id: &str,
+        rate: i16,
+        volume: u16,
+    ) -> Result<VerifiedTuning, SinkError> {
+        if !(-10..=10).contains(&rate) || volume > 100 {
+            return Err(SinkError::TuningRejected);
+        }
+        let Some(entry) = self
+            .catalog
+            .iter()
+            .find(|v| v.provider == Provider::MacAvSpeech && v.opaque_id == voice_id)
+        else {
+            return Err(SinkError::VoiceNotFound);
+        };
+        if !entry.is_verified_local() || !voice_exists(voice_id) {
+            return Err(SinkError::VoiceNotFound);
+        }
+        Ok(VerifiedTuning {
+            provider: Provider::MacAvSpeech,
+            voice_id: entry.opaque_id.clone(),
+            applied_rate: rate,
+            applied_volume: volume,
+        })
+    }
     fn submit(
         &mut self,
         text: &str,
@@ -270,14 +605,107 @@ impl NativeSpeechSink for MacMetadataSpeechSink {
         });
         Ok(stream_id)
     }
-
     fn cancel_active(&mut self) -> Result<(), SinkError> {
         self.busy = false;
         self.cancel_calls = self.cancel_calls.saturating_add(1);
         Ok(())
     }
-
     fn is_busy(&self) -> bool {
         self.busy
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mac_input_safety_refuses_zero_hash_invalid_pid_and_tracks_live_gate() {
+        let auth = Arc::new(TapAuthority::new());
+        let mut safety = MacInputSafety::new(Arc::clone(&auth));
+        assert!(safety.is_fail_open());
+
+        let invalid_app = AppIdentity {
+            pid: 0,
+            launch_epoch_ms: 0,
+            app_id: "invalid".into(),
+        };
+        assert!(!safety.admit_app(&invalid_app, 1, 1));
+        assert!(safety.is_fail_open());
+
+        let app = AppIdentity {
+            pid: 99999,
+            launch_epoch_ms: 123_456,
+            app_id: "fixture-a".into(),
+        };
+        // Attaching an app whose focused AX element cannot be verified must NOT
+        // fabricate element_hash = 1 or claim tap admission.
+        assert!(safety.admit_app(&app, 1, 1));
+        assert!(safety.is_fail_open());
+        assert!(!auth.snapshot().admitted);
+
+        // Zero focus hash is refused.
+        assert!(!safety.admit_verified_focus(&app, 1, 1, 0));
+        assert!(safety.is_fail_open());
+
+        // Real non-zero verified focus hash admits the exact element.
+        assert!(safety.admit_verified_focus(&app, 1, 1, 0xCAFE_1234));
+        assert!(!safety.is_fail_open());
+        let snap = auth.snapshot();
+        assert!(snap.admitted);
+        assert_eq!(snap.element_hash, 0xCAFE_1234);
+
+        // External revocation on the native TapAuthority immediately reflects in is_fail_open().
+        let _ = auth.revoke();
+        assert!(safety.is_fail_open());
+
+        // Wrong app identity cannot admit focus for another scoped app.
+        let other = AppIdentity {
+            pid: 99998,
+            launch_epoch_ms: 123_456,
+            app_id: "fixture-b".into(),
+        };
+        assert!(!safety.admit_verified_focus(&other, 1, 1, 0xBEEF));
+        assert!(safety.is_fail_open());
+    }
+
+    #[test]
+    fn mac_avspeech_sink_validates_local_voices_tuning_and_cancel_ack() {
+        let Ok(mut sink) = MacAvSpeechSink::new(MacAvSpeechMode::SilentBufferQualification) else {
+            return;
+        };
+        let catalog = sink.catalog();
+        let Some(en) = catalog
+            .iter()
+            .find(|v| {
+                v.is_verified_local()
+                    && !v.is_novelty
+                    && v.supported_language()
+                        == Some(okur_core::settings::multilingual::Language::English)
+            })
+            .cloned()
+        else {
+            return;
+        };
+
+        // Invalid voice and out-of-range tuning must be refused explicitly, never silently accepted.
+        assert_eq!(
+            sink.select_and_verify("com.apple.voice.nonexistent.invalid", 0, 80),
+            Err(SinkError::VoiceNotFound)
+        );
+        assert_eq!(
+            sink.select_and_verify(&en.opaque_id, 25, 80),
+            Err(SinkError::TuningRejected)
+        );
+        assert_eq!(
+            sink.select_and_verify(&en.opaque_id, 0, 150),
+            Err(SinkError::TuningRejected)
+        );
+        // Valid local voice selects cleanly with verified rate/volume mapping and real cancel ack.
+        let tuned = sink.select_and_verify(&en.opaque_id, 2, 75);
+        assert!(tuned.is_ok());
+        assert!(sink.cancel_active().is_ok());
+        assert_eq!(sink.cancel_ack_samples_us.len(), 1);
+        assert!(sink.shutdown());
     }
 }

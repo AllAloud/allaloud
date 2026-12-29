@@ -11,7 +11,7 @@ pub use catalog::{
     qualify_windows_multilingual_catalog, WindowsCatalogQualificationReceipt,
 };
 pub use okur_runtime::{NoSpeechEngine, SynthesizerFactory, TtsEngine, TtsError, VoiceInfo};
-pub use onecore::OneCoreEngine;
+pub use onecore::{OneCoreEngine, SilentSynthReceipt};
 pub use sapi5::Sapi5Engine;
 pub use verified::{VerifiedSapi5, VerifiedSapiReceipt};
 

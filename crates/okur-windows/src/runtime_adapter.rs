@@ -1,55 +1,145 @@
-//! Real Windows platform adapters wiring `okur-windows` discovery, `xa11y`
-//! 0.17.2 metadata-only subscriptions, `target_gate` fail-open input safety,
-//! and OneCore/SAPI 5 offline voice catalogs directly to the shared
-//! `okur_runtime::native_reader::NativeReaderRuntime` and `DailySessionLifecycle`.
+//! Real Windows platform adapters wiring `okur-windows` live foreground
+//! discovery, truly zero-value kernel-PID-scoped WinEvent metadata-only
+//! subscriptions, `target_gate` fail-open input safety, and real OneCore/SAPI 5
+//! native speech sinks directly to `okur_runtime::native_reader::NativeReaderRuntime`
+//! and `DailySessionLifecycle`.
 //!
-//! Respects ADR 001 and `xa11y-subscription-0172-checkpoint.md`:
-//! - Upstream `xa11y` 0.17.2 `App::subscribe_with` is used ONLY for safe
-//!   metadata-only window invalidations (`window_opened`, `window_closed`),
-//!   NEVER for unprotected content/value reads.
+//! Privacy & ADR 001 discipline:
+//! - Published crates.io `xa11y 0.17.2` remains our normal foundation for
+//!   read-only non-sensitive queries and capability inspection.
+//! - However, audit of `xa11y-windows-0.17.2/src/uia.rs:9955,10281` proved that
+//!   even `App::subscribe_with(["window_opened", "window_closed"])` registers
+//!   on the desktop root with `BATCH_PROPERTIES` (which includes
+//!   `UIA_ValueValuePropertyId`, `Name`, `FullDescription`, `HelpText`) and
+//!   calls `snapshot_or_log(el)` inside the callback BEFORE returning.
+//! - Therefore, production runtime event invalidation uses
+//!   [`WindowsWinEventMetadataSubscriptions`], a strictly zero-value,
+//!   zero-COM, kernel-PID-scoped `SetWinEventHook` subscription that reads
+//!   ZERO target properties inside the callback.
 //! - Zero new `cfg(windows)` sites (gated once at crate root).
 //! - Zero new `IUIAutomation` call sites outside `uia_bridge`.
 
-use std::collections::HashMap;
-use std::time::Duration;
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use okur_core::settings::multilingual::Provider;
 use okur_runtime::lifecycle::{
     AppIdentity, ForegroundDiscoveryPort, InputSafetyPort, LifecycleFailure, PerAppSubscriptionPort,
 };
 use okur_runtime::speech::multilingual::{
-    NativeSpeechSink, OwnedCatalogVoice, RecordedSpeech, SinkError, VerifiedTuning,
+    NativeCallback, NativeCallbackKind, NativeSpeechSink, OwnedCatalogVoice, RecordedSpeech,
+    SinkError, VerifiedTuning,
 };
-use xa11y::{App, EventKind, RecvStatus, SubscribeOptions, Subscription};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, PeekMessageW, PostThreadMessageW,
+    MSG, PM_NOREMOVE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_QUIT,
+};
 
 use crate::desktop;
-use crate::hook::target_gate::{self, TargetAuthority};
+use crate::hook::target_gate::{self, TargetAuthority, VerifiedTarget};
 use crate::scoped_reader::process_incarnation;
 use crate::tts::catalog::enumerate_provider_catalog;
 use crate::tts::{OneCoreEngine, Sapi5Engine, TtsEngine};
 
-/// Real Windows foreground discovery port backed by `desktop` secure-desktop
-/// checks and process incarnation verification. Optionally pinned to explicitly
-/// owned synthetic fixture targets for non-focus-stealing automated testing.
+const MAX_WINEVENT_RING: usize = 64;
+const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
+const EVENT_OBJECT_CREATE: u32 = 0x8000;
+const EVENT_OBJECT_DESTROY: u32 = 0x8001;
+const EVENT_OBJECT_FOCUS: u32 = 0x8005;
+const EVENT_OBJECT_SELECTION: u32 = 0x8006;
+const EVENT_OBJECT_NAMECHANGE: u32 = 0x800C;
+const EVENT_OBJECT_VALUECHANGE: u32 = 0x800E;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DiscoveryMode {
+    LiveDesktop,
+    ScopedFixtures,
+}
+
+/// Real Windows foreground discovery port backed by live `GetForegroundWindow`,
+/// `GetWindowThreadProcessId`, kernel `GetProcessTimes` process incarnation,
+/// and `desktop` secure/unknown desktop checks.
+///
+/// Explicitly distinguishes production [`Self::live_desktop`] from fixture-only
+/// [`Self::scoped_to_fixtures`]. Any missing/unknown input desktop, secure
+/// desktop (`Winlogon` / `Screen-saver`), expired PID, or reused PID fails
+/// closed (`Ok(None)` / `secure_input_or_desktop_active() == true`).
 pub struct WindowsForegroundDiscovery {
+    mode: DiscoveryMode,
+    allowed_pids: Option<Vec<u32>>,
     forced_fixture_target: Option<AppIdentity>,
+    last_fg_hwnd: isize,
 }
 
 impl WindowsForegroundDiscovery {
-    pub fn scoped_to_fixtures() -> Self {
+    /// Production opt-in foreground discovery observing real desktop foreground
+    /// transitions with live process-incarnation and desktop-authority checks.
+    pub fn live_desktop() -> Self {
         Self {
+            mode: DiscoveryMode::LiveDesktop,
+            allowed_pids: None,
             forced_fixture_target: None,
+            last_fg_hwnd: 0,
         }
     }
 
+    /// Constrain discovery strictly to explicitly owned synthetic fixture PIDs
+    /// so automated qualification never inspects unrelated user applications.
+    pub fn scoped_to_fixtures(allowed_pids: Vec<u32>) -> Self {
+        Self {
+            mode: DiscoveryMode::ScopedFixtures,
+            allowed_pids: Some(allowed_pids),
+            forced_fixture_target: None,
+            last_fg_hwnd: 0,
+        }
+    }
+
+    /// For non-focus-stealing fixture tests, explicitly select which owned
+    /// fixture process is logically active without taking foreground focus.
     pub fn set_owned_fixture_target(&mut self, target: Option<AppIdentity>) {
         self.forced_fixture_target = target;
+    }
+
+    pub fn last_foreground_hwnd(&self) -> isize {
+        self.last_fg_hwnd
+    }
+
+    fn desktop_is_untrusted_or_secure() -> bool {
+        let Some(input_name) = desktop::input_desktop() else {
+            // Missing or inaccessible input desktop (e.g. Winlogon/UAC/lock screen)
+            // MUST be treated conservatively as secure/untrusted.
+            return true;
+        };
+        if input_name.trim().is_empty()
+            || desktop::is_secure_desktop(&input_name)
+            || input_name.eq_ignore_ascii_case("Screen-saver")
+        {
+            return true;
+        }
+        let Some(thread_name) = desktop::thread_desktop() else {
+            return true;
+        };
+        !thread_name.eq_ignore_ascii_case(&input_name)
     }
 }
 
 impl ForegroundDiscoveryPort for WindowsForegroundDiscovery {
     fn current_foreground(&mut self) -> Result<Option<AppIdentity>, LifecycleFailure> {
+        if Self::desktop_is_untrusted_or_secure() {
+            self.last_fg_hwnd = 0;
+            return Ok(None);
+        }
+
         if let Some(ref forced) = self.forced_fixture_target {
+            if forced.pid == 0 || forced.launch_epoch_ms == 0 {
+                return Ok(None);
+            }
             let Some(inc) = process_incarnation(forced.pid) else {
                 return Ok(None);
             };
@@ -58,33 +148,308 @@ impl ForegroundDiscoveryPort for WindowsForegroundDiscovery {
             }
             return Ok(Some(forced.clone()));
         }
-        Ok(None)
+
+        if self.mode == DiscoveryMode::ScopedFixtures
+            && self.allowed_pids.as_ref().is_none_or(Vec::is_empty)
+        {
+            return Ok(None);
+        }
+
+        // SAFETY: read-only Win32 foreground window & owner PID queries.
+        let fg = unsafe { GetForegroundWindow() };
+        if fg.is_invalid() || fg.0.is_null() {
+            self.last_fg_hwnd = 0;
+            return Ok(None);
+        }
+        let mut pid = 0u32;
+        // SAFETY: valid out-pointer to u32.
+        let _tid = unsafe { GetWindowThreadProcessId(fg, Some(&mut pid)) };
+        if pid == 0 {
+            self.last_fg_hwnd = 0;
+            return Ok(None);
+        }
+        if let Some(ref allowed) = self.allowed_pids {
+            if !allowed.contains(&pid) {
+                self.last_fg_hwnd = 0;
+                return Ok(None);
+            }
+        }
+        let Some(inc) = process_incarnation(pid) else {
+            self.last_fg_hwnd = 0;
+            return Ok(None);
+        };
+        self.last_fg_hwnd = fg.0 as isize;
+        Ok(Some(AppIdentity {
+            pid,
+            launch_epoch_ms: inc.creation_time_100ns,
+            app_id: format!("win-pid-{pid}"),
+        }))
     }
 
     fn permissions_granted(&self) -> bool {
-        desktop::thread_desktop().is_some()
+        desktop::thread_desktop().is_some() && desktop::input_desktop().is_some()
     }
 
     fn secure_input_or_desktop_active(&self) -> bool {
-        desktop::input_desktop().is_some_and(|name| desktop::is_secure_desktop(&name))
+        Self::desktop_is_untrusted_or_secure()
     }
 }
 
-/// Real Windows per-application metadata-only subscription port backed by
-/// official registry `xa11y` 0.17.2 (`App::by_pid_with` + `App::subscribe_with`
-/// restricted strictly to `window_opened` / `window_closed`).
-pub struct WindowsXa11yMetadataSubscriptions {
-    next_id: u64,
-    active: HashMap<u64, Subscription>,
+/// Pure zero-value WinEvent metadata item captured without any COM, UIA, MSAA,
+/// `GetWindowTextW`, or `SendMessageW` calls.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WinEventMeta {
+    pub event_id: u32,
+    pub hwnd_raw: isize,
+    pub id_object: i32,
+    pub id_child: i32,
+    pub sequence: u64,
+    pub timestamp_ms: u32,
 }
 
-impl Default for WindowsXa11yMetadataSubscriptions {
+impl WinEventMeta {
+    pub fn is_window_opened(self) -> bool {
+        self.event_id == EVENT_OBJECT_CREATE && self.id_object == 0
+    }
+
+    pub fn is_window_closed(self) -> bool {
+        self.event_id == EVENT_OBJECT_DESTROY && self.id_object == 0
+    }
+
+    pub fn is_focus_or_foreground(self) -> bool {
+        self.event_id == EVENT_OBJECT_FOCUS || self.event_id == EVENT_SYSTEM_FOREGROUND
+    }
+
+    pub fn is_selection_or_change(self) -> bool {
+        matches!(
+            self.event_id,
+            EVENT_OBJECT_SELECTION | EVENT_OBJECT_NAMECHANGE | EVENT_OBJECT_VALUECHANGE
+        )
+    }
+}
+
+struct WinEventRing {
+    target_pid: u32,
+    next_seq: u64,
+    dropped: u64,
+    events: VecDeque<WinEventMeta>,
+}
+
+impl WinEventRing {
+    fn new(target_pid: u32) -> Self {
+        Self {
+            target_pid,
+            next_seq: 1,
+            dropped: 0,
+            events: VecDeque::with_capacity(MAX_WINEVENT_RING),
+        }
+    }
+
+    fn push(&mut self, event_id: u32, hwnd: HWND, id_object: i32, id_child: i32, time_ms: u32) {
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+        if self.events.len() >= MAX_WINEVENT_RING {
+            let _ = self.events.pop_front();
+            self.dropped = self.dropped.saturating_add(1);
+        }
+        self.events.push_back(WinEventMeta {
+            event_id,
+            hwnd_raw: hwnd.0 as isize,
+            id_object,
+            id_child,
+            sequence: seq,
+            timestamp_ms: time_ms,
+        });
+    }
+}
+
+thread_local! {
+    static META_RING: RefCell<Option<Arc<Mutex<WinEventRing>>>> = const { RefCell::new(None) };
+}
+
+/// Strictly non-blocking, zero-value WinEvent callback.
+/// NEVER calls `AccessibleObjectFromEvent`, `GetWindowTextW`, `SendMessageW`,
+/// or any UIA/IA2 property getter. Records only kernel-supplied integer metadata.
+unsafe extern "system" fn on_meta_winevent(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _event_thread: u32,
+    event_time_ms: u32,
+) {
+    META_RING.with(|cell| {
+        let Ok(slot) = cell.try_borrow() else {
+            return;
+        };
+        let Some(ring) = slot.as_ref() else {
+            return;
+        };
+        let Ok(mut guard) = ring.try_lock() else {
+            return;
+        };
+        if guard.target_pid == 0 {
+            return;
+        }
+        guard.push(event, hwnd, id_object, id_child, event_time_ms);
+    });
+}
+
+struct WinEventWorker {
+    thread_id: u32,
+    alive: Arc<AtomicBool>,
+    ring: Arc<Mutex<WinEventRing>>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl WinEventWorker {
+    fn start(target_pid: u32) -> Result<Self, LifecycleFailure> {
+        if target_pid == 0 {
+            return Err(LifecycleFailure::SubscriptionAttachFailed);
+        }
+        let ring = Arc::new(Mutex::new(WinEventRing::new(target_pid)));
+        let alive = Arc::new(AtomicBool::new(false));
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<u32, ()>>();
+
+        let worker_ring = Arc::clone(&ring);
+        let worker_alive = Arc::clone(&alive);
+        let handle = std::thread::Builder::new()
+            .name(format!("aa-winevent-meta-{target_pid}"))
+            .spawn(move || {
+                // Ensure the thread message queue exists before publishing tid.
+                let mut init_msg = MSG::default();
+                // SAFETY: thread-local message queue initialization.
+                let _ = unsafe { PeekMessageW(&mut init_msg, None, 0, 0, PM_NOREMOVE) };
+                // SAFETY: plain kernel thread ID lookup.
+                let tid = unsafe { GetCurrentThreadId() };
+
+                META_RING.with(|cell| {
+                    *cell.borrow_mut() = Some(worker_ring);
+                });
+
+                let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+                // Kernel-PID-scoped hooks: Windows delivers events ONLY for `target_pid`.
+                // SAFETY: valid out-of-context callback; unhooked before thread exits.
+                let h_fg = unsafe {
+                    SetWinEventHook(
+                        EVENT_SYSTEM_FOREGROUND,
+                        EVENT_SYSTEM_FOREGROUND,
+                        None,
+                        Some(on_meta_winevent),
+                        target_pid,
+                        0,
+                        flags,
+                    )
+                };
+                // SAFETY: valid out-of-context callback; unhooked before thread exits.
+                let h_obj = unsafe {
+                    SetWinEventHook(
+                        EVENT_OBJECT_CREATE,
+                        EVENT_OBJECT_VALUECHANGE,
+                        None,
+                        Some(on_meta_winevent),
+                        target_pid,
+                        0,
+                        flags,
+                    )
+                };
+
+                if h_fg.is_invalid() || h_obj.is_invalid() {
+                    // Roll back any partial hook registration cleanly.
+                    if !h_fg.is_invalid() {
+                        // SAFETY: hook registered above on this thread.
+                        let _ = unsafe { UnhookWinEvent(h_fg) };
+                    }
+                    if !h_obj.is_invalid() {
+                        // SAFETY: hook registered above on this thread.
+                        let _ = unsafe { UnhookWinEvent(h_obj) };
+                    }
+                    META_RING.with(|cell| {
+                        *cell.borrow_mut() = None;
+                    });
+                    let _ = ready_tx.send(Err(()));
+                    return;
+                }
+
+                worker_alive.store(true, Ordering::Release);
+                let _ = ready_tx.send(Ok(tid));
+
+                let mut msg = MSG::default();
+                // SAFETY: standard thread-local message loop until WM_QUIT.
+                while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {}
+
+                worker_alive.store(false, Ordering::Release);
+                // SAFETY: hooks registered on this thread above.
+                let _ = unsafe { UnhookWinEvent(h_obj) };
+                let _ = unsafe { UnhookWinEvent(h_fg) };
+                META_RING.with(|cell| {
+                    *cell.borrow_mut() = None;
+                });
+            })
+            .map_err(|_| LifecycleFailure::SubscriptionAttachFailed)?;
+
+        match ready_rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(Ok(thread_id)) => Ok(Self {
+                thread_id,
+                alive,
+                ring,
+                join: Some(handle),
+            }),
+            _ => {
+                let _ = handle.join();
+                Err(LifecycleFailure::SubscriptionAttachFailed)
+            }
+        }
+    }
+
+    fn stop_bounded(&mut self) -> bool {
+        if self.thread_id != 0 {
+            // SAFETY: posting WM_QUIT to our own worker thread ID.
+            let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        }
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        while self.alive.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !self.alive.load(Ordering::Acquire) {
+            if let Some(handle) = self.join.take() {
+                let _ = handle.join();
+            }
+            true
+        } else {
+            // Never hang indefinitely on an unresponsive worker; caller reports failure.
+            let _ = self.join.take();
+            false
+        }
+    }
+}
+
+impl Drop for WinEventWorker {
+    fn drop(&mut self) {
+        let _ = self.stop_bounded();
+    }
+}
+
+/// Truly zero-value, kernel-PID-scoped Windows per-application metadata
+/// subscription port backed by Win32 `SetWinEventHook`.
+///
+/// Guarantees ZERO pre-read acquisition of `Value`, `Name`, `Description`,
+/// `HelpText`, `SelectedText`, or any COM/UIA/IA2 attribute inside the event
+/// callback. Replaces `xa11y 0.17.2` window subscriptions in production until
+/// upstream `xa11y` ships `EventTargetPolicy::MetadataOnly`.
+pub struct WindowsWinEventMetadataSubscriptions {
+    next_id: u64,
+    active: HashMap<u64, WinEventWorker>,
+}
+
+impl Default for WindowsWinEventMetadataSubscriptions {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl WindowsXa11yMetadataSubscriptions {
+impl WindowsWinEventMetadataSubscriptions {
     pub fn new() -> Self {
         Self {
             next_id: 1,
@@ -96,55 +461,70 @@ impl WindowsXa11yMetadataSubscriptions {
         self.active.len()
     }
 
-    /// Non-blocking bounded poll returning `(app_pid, sequence, dropped, is_window_opened)`
-    /// without retaining any raw target payload.
+    pub fn is_alive(&self, subscription_id: u64) -> bool {
+        self.active
+            .get(&subscription_id)
+            .is_some_and(|w| w.alive.load(Ordering::Acquire))
+    }
+
+    /// Pop the next metadata-only WinEvent and current drop count without blocking.
+    pub fn try_pop_metadata(&self, subscription_id: u64) -> Option<(WinEventMeta, u64)> {
+        let worker = self.active.get(&subscription_id)?;
+        let mut guard = worker.ring.lock().ok()?;
+        let ev = guard.events.pop_front()?;
+        Some((ev, guard.dropped))
+    }
+
+    /// Bounded poll waiting up to `timeout` for a zero-value WinEvent metadata item.
     pub fn poll_metadata(
         &self,
         subscription_id: u64,
         timeout: Duration,
-    ) -> Option<(u32, u64, u64, bool)> {
-        let sub = self.active.get(&subscription_id)?;
-        match sub.recv_status(timeout) {
-            RecvStatus::Event(ev) => Some((
-                ev.app_pid,
-                ev.sequence,
-                sub.dropped(),
-                matches!(ev.kind, EventKind::WindowOpened),
-            )),
-            RecvStatus::Timeout | RecvStatus::Disconnected => None,
+    ) -> Option<(WinEventMeta, u64)> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(hit) = self.try_pop_metadata(subscription_id) {
+                return Some(hit);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }
 
-impl PerAppSubscriptionPort for WindowsXa11yMetadataSubscriptions {
+impl PerAppSubscriptionPort for WindowsWinEventMetadataSubscriptions {
     fn attach(&mut self, app: &AppIdentity, _app_epoch: u64) -> Result<u64, LifecycleFailure> {
-        let provider = xa11y::provider_for_backend("uia")
-            .map_err(|_| LifecycleFailure::SubscriptionAttachFailed)?;
-        let xa_app = App::by_pid_with(provider, app.pid, Duration::from_secs(3))
-            .map_err(|_| LifecycleFailure::SubscriptionAttachFailed)?;
-        let subscription = xa_app
-            .subscribe_with(
-                &SubscribeOptions::new()
-                    .kinds(["window_opened", "window_closed"])
-                    .buffer(32),
-            )
-            .map_err(|_| LifecycleFailure::SubscriptionAttachFailed)?;
+        let worker = WinEventWorker::start(app.pid)?;
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1).max(1);
-        self.active.insert(id, subscription);
+        self.active.insert(id, worker);
         Ok(id)
     }
 
     fn retire(&mut self, subscription_id: u64) -> Result<(), LifecycleFailure> {
-        let _ = self.active.remove(&subscription_id);
+        if let Some(mut worker) = self.active.remove(&subscription_id) {
+            if !worker.stop_bounded() {
+                return Err(LifecycleFailure::WorkerUnresponsive);
+            }
+        }
         Ok(())
     }
 }
 
-/// Real Windows input-safety port governed by `hook::target_gate`.
-/// Defaults to fail-open and revokes immediately on suspend/switch/stop.
+/// Real Windows keyboard input-safety port governed directly by
+/// [`target_gate`].
+///
+/// Guarantees:
+/// - `is_fail_open()` always queries `target_gate::current() != TargetAuthority::Admitted`,
+///   never a stale local boolean.
+/// - Attaching an application revokes stale focus and stays strictly fail-open
+///   until a verified non-zero `(fg_hwnd, focus_hwnd, pid, creation_time_100ns)`
+///   is positively admitted via `target_gate::admit_target`.
 pub struct WindowsInputSafety {
-    fail_open: bool,
+    scoped_app: Option<(u32, u64)>,
+    last_verified: Option<VerifiedTarget>,
 }
 
 impl Default for WindowsInputSafety {
@@ -156,56 +536,186 @@ impl Default for WindowsInputSafety {
 impl WindowsInputSafety {
     pub fn new() -> Self {
         let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
-        Self { fail_open: true }
+        Self {
+            scoped_app: None,
+            last_verified: None,
+        }
+    }
+
+    /// Admit keyboard authority ONLY for a live verified non-protected focused
+    /// control belonging to the currently scoped application.
+    pub fn admit_verified_windows_focus(
+        &mut self,
+        pid: u32,
+        creation_time_100ns: u64,
+        fg_hwnd: isize,
+        focus_hwnd: isize,
+    ) -> bool {
+        if pid == 0
+            || creation_time_100ns == 0
+            || fg_hwnd == 0
+            || focus_hwnd == 0
+            || self.scoped_app != Some((pid, creation_time_100ns))
+        {
+            self.revoke_focus_fail_open();
+            return false;
+        }
+        let verified = target_gate::admit_target(pid, creation_time_100ns, fg_hwnd, focus_hwnd);
+        if verified.authority == TargetAuthority::Admitted
+            && verified.pid == pid
+            && verified.creation_time_100ns == creation_time_100ns
+            && verified.fg_hwnd == fg_hwnd
+            && verified.focus_hwnd == focus_hwnd
+            && verified.generation != 0
+        {
+            self.last_verified = Some(verified);
+            true
+        } else {
+            self.revoke_focus_fail_open();
+            false
+        }
+    }
+
+    pub fn last_verified(&self) -> Option<VerifiedTarget> {
+        self.last_verified
     }
 }
 
 impl InputSafetyPort for WindowsInputSafety {
-    fn admit_app(&mut self, _app: &AppIdentity, _app_epoch: u64, _target_generation: u64) -> bool {
-        // Explicit HWND binding stays governed by scoped live focus revalidation;
-        // lifecycle attachment keeps hooks strictly fail-open until focus admits.
-        self.fail_open = false;
+    fn admit_app(&mut self, app: &AppIdentity, _app_epoch: u64, target_generation: u64) -> bool {
+        if app.pid == 0 || app.launch_epoch_ms == 0 || target_generation == 0 {
+            self.revoke_fail_open();
+            return false;
+        }
+        // Revoke any stale focus binding from a prior app; remain strictly
+        // fail-open until verified focus HWND admission succeeds.
+        let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
+        self.last_verified = None;
+        self.scoped_app = Some((app.pid, app.launch_epoch_ms));
         true
     }
 
+    fn admit_verified_focus(
+        &mut self,
+        app: &AppIdentity,
+        _app_epoch: u64,
+        target_generation: u64,
+        focus_identity: u64,
+    ) -> bool {
+        if target_generation == 0 || focus_identity == 0 {
+            self.revoke_focus_fail_open();
+            return false;
+        }
+        let focus_hwnd = focus_identity as isize;
+        // Require non-zero foreground/focus HWND; when a caller provides a
+        // focused HWND identity directly without a separate fg HWND, bind both
+        // to the verified handle (exact split fg/focus binding is available via
+        // `admit_verified_windows_focus`).
+        self.admit_verified_windows_focus(app.pid, app.launch_epoch_ms, focus_hwnd, focus_hwnd)
+    }
+
+    fn revoke_focus_fail_open(&mut self) {
+        let _ = target_gate::revoke(TargetAuthority::ProtectedFailOpen);
+        self.last_verified = None;
+    }
+
     fn revoke_fail_open(&mut self) {
+        self.scoped_app = None;
+        self.last_verified = None;
         let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
-        self.fail_open = true;
     }
 
     fn is_fail_open(&self) -> bool {
-        self.fail_open
+        target_gate::current() != TargetAuthority::Admitted
     }
 }
 
-/// Non-speaking Windows native speech sink for automated fixture qualification:
-/// queries the REAL Windows OneCore / SAPI 5 catalog (blocking `RemoteOnly`
-/// Edge/Natural voices), verifies real COM/WinRT rate & volume readback without
-/// producing audio, and records exact dispatched utterances.
-pub struct WindowsMetadataSpeechSink {
+/// Output mode for [`WindowsNativeSpeechSink`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WindowsSpeechMode {
+    /// Real native OneCore (`SynthesizeTextToStreamAsync`) or SAPI 5
+    /// (`SpMemoryStream`) synthesis strictly to memory buffers: verifies exact
+    /// voice selection, COM/WinRT rate/volume readback, non-zero PCM output,
+    /// and cancellation without emitting audible sound.
+    SilentMemorySynthesis,
+    /// Real native OneCore WASAPI / SAPI 5 speaker audio output.
+    /// Requires explicit owner authorization.
+    LiveAudible,
+}
+
+/// Measured real native Windows synthesizer sample (strictly distinguished from
+/// in-process pipeline latency and human-confirmed acoustic onset).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowsNativeSpeechSample {
+    pub stream_id: u64,
+    pub output_epoch: u64,
+    pub voice_id: String,
+    pub applied_rate_milli: u32,
+    pub applied_volume: u16,
+    pub sample_rate: u32,
+    pub pcm_bytes: usize,
+    pub submit_us: u64,
+    pub synth_us: u64,
+}
+
+enum RealWindowsEngine {
+    OneCore(OneCoreEngine),
+    Sapi5(Sapi5Engine),
+}
+
+/// Real production Windows [`NativeSpeechSink`] owning a live persistent
+/// [`OneCoreEngine`] or [`Sapi5Engine`].
+///
+/// Guarantees:
+/// - Engine initialization failure returns `Err(SinkError::Unavailable)` and
+///   NEVER pretends tuning or submission succeeded.
+/// - Refuses `RemoteOnly` (Edge/Natural) voices before any engine call.
+/// - Performs live WinRT/COM voice, rate, and volume readback verification.
+pub struct WindowsNativeSpeechSink {
     provider: Provider,
+    mode: WindowsSpeechMode,
+    engine: RealWindowsEngine,
     catalog: Vec<OwnedCatalogVoice>,
     next_stream_id: u64,
-    busy: bool,
+    pending_callbacks: VecDeque<NativeCallback>,
+    pub samples: Vec<WindowsNativeSpeechSample>,
     pub recorded: Vec<RecordedSpeech>,
+    pub cancel_ack_samples_us: Vec<u64>,
     pub cancel_calls: u64,
 }
 
-impl WindowsMetadataSpeechSink {
-    pub fn new_from_live_catalog(provider: Provider) -> Self {
-        let catalog = enumerate_provider_catalog(provider).unwrap_or_default();
-        Self {
+impl WindowsNativeSpeechSink {
+    pub fn new(provider: Provider, mode: WindowsSpeechMode) -> Result<Self, SinkError> {
+        let engine = match provider {
+            Provider::WindowsOneCore => RealWindowsEngine::OneCore(
+                OneCoreEngine::new().map_err(|_| SinkError::Unavailable)?,
+            ),
+            Provider::WindowsSapi5 => {
+                RealWindowsEngine::Sapi5(Sapi5Engine::new().map_err(|_| SinkError::Unavailable)?)
+            }
+            Provider::MacAvSpeech => return Err(SinkError::Unavailable),
+        };
+        let catalog = enumerate_provider_catalog(provider).map_err(|_| SinkError::Unavailable)?;
+        Ok(Self {
             provider,
+            mode,
+            engine,
             catalog,
             next_stream_id: 1,
-            busy: false,
+            pending_callbacks: VecDeque::with_capacity(64),
+            samples: Vec::new(),
             recorded: Vec::new(),
+            cancel_ack_samples_us: Vec::new(),
             cancel_calls: 0,
-        }
+        })
     }
 
-    pub fn mark_idle(&mut self) {
-        self.busy = false;
+    pub fn mode(&self) -> WindowsSpeechMode {
+        self.mode
+    }
+
+    pub fn pop_callback(&mut self) -> Option<NativeCallback> {
+        self.pending_callbacks.pop_front()
     }
 
     pub fn last_stream(&self) -> Option<(u64, u64)> {
@@ -213,7 +723,7 @@ impl WindowsMetadataSpeechSink {
     }
 }
 
-impl NativeSpeechSink for WindowsMetadataSpeechSink {
+impl NativeSpeechSink for WindowsNativeSpeechSink {
     fn provider(&self) -> Provider {
         self.provider
     }
@@ -241,29 +751,41 @@ impl NativeSpeechSink for WindowsMetadataSpeechSink {
         if !entry.is_verified_local() {
             return Err(SinkError::RemoteVoiceRefused);
         }
-        // Perform real silent WinRT/COM tuning readback verification when available.
-        match self.provider {
-            Provider::WindowsOneCore => {
-                if let Ok(mut oc) = OneCoreEngine::new() {
-                    if oc.set_rate_verified(i32::from(rate)).is_err()
-                        || oc.set_volume_verified(volume).is_err()
-                    {
-                        return Err(SinkError::ReadbackMismatch);
-                    }
+        match &mut self.engine {
+            RealWindowsEngine::OneCore(oc) => {
+                let actual_id = oc
+                    .set_voice_verified(voice_id)
+                    .map_err(|_| SinkError::VoiceNotFound)?;
+                if actual_id != voice_id {
+                    return Err(SinkError::ReadbackMismatch);
+                }
+                let _rate_milli = oc
+                    .set_rate_verified(i32::from(rate))
+                    .map_err(|_| SinkError::ReadbackMismatch)?;
+                let actual_vol = oc
+                    .set_volume_verified(volume)
+                    .map_err(|_| SinkError::ReadbackMismatch)?;
+                if actual_vol.abs_diff(volume) > 1 {
+                    return Err(SinkError::ReadbackMismatch);
                 }
             }
-            Provider::WindowsSapi5 => {
-                if let Ok(mut s5) = Sapi5Engine::new() {
-                    if s5.set_rate(i32::from(rate)).is_err()
-                        || s5.get_rate() != i32::from(rate)
-                        || s5.set_volume(volume).is_err()
-                        || s5.get_volume() != volume
-                    {
-                        return Err(SinkError::ReadbackMismatch);
-                    }
+            RealWindowsEngine::Sapi5(s5) => {
+                s5.set_voice(voice_id)
+                    .map_err(|_| SinkError::VoiceNotFound)?;
+                if s5.active_voice_id().as_deref() != Some(voice_id) {
+                    return Err(SinkError::ReadbackMismatch);
+                }
+                s5.set_rate(i32::from(rate))
+                    .map_err(|_| SinkError::ReadbackMismatch)?;
+                if s5.get_rate() != i32::from(rate) {
+                    return Err(SinkError::ReadbackMismatch);
+                }
+                s5.set_volume(volume)
+                    .map_err(|_| SinkError::ReadbackMismatch)?;
+                if s5.get_volume() != volume {
+                    return Err(SinkError::ReadbackMismatch);
                 }
             }
-            Provider::MacAvSpeech => return Err(SinkError::Unavailable),
         }
         Ok(VerifiedTuning {
             provider: self.provider,
@@ -285,7 +807,75 @@ impl NativeSpeechSink for WindowsMetadataSpeechSink {
     ) -> Result<u64, SinkError> {
         let stream_id = self.next_stream_id;
         self.next_stream_id = self.next_stream_id.saturating_add(1).max(1);
-        self.busy = true;
+
+        match self.mode {
+            WindowsSpeechMode::SilentMemorySynthesis => {
+                let receipt = match &mut self.engine {
+                    RealWindowsEngine::OneCore(oc) => oc
+                        .synthesize_silent(text, interrupt)
+                        .map_err(|_| SinkError::SubmitFailed)?,
+                    RealWindowsEngine::Sapi5(s5) => s5
+                        .synthesize_silent_pcm(text)
+                        .map_err(|_| SinkError::SubmitFailed)?,
+                };
+                if receipt.pcm_bytes == 0 {
+                    return Err(SinkError::SubmitFailed);
+                }
+                self.samples.push(WindowsNativeSpeechSample {
+                    stream_id,
+                    output_epoch,
+                    voice_id: receipt.voice_id,
+                    applied_rate_milli: receipt.applied_rate_milli,
+                    applied_volume: receipt.applied_volume,
+                    sample_rate: receipt.sample_rate,
+                    pcm_bytes: receipt.pcm_bytes,
+                    submit_us: receipt.submit_us,
+                    synth_us: receipt.synth_us,
+                });
+                self.pending_callbacks.push_back(NativeCallback {
+                    stream_id,
+                    output_epoch,
+                    kind: NativeCallbackKind::Started,
+                });
+                self.pending_callbacks.push_back(NativeCallback {
+                    stream_id,
+                    output_epoch,
+                    kind: NativeCallbackKind::Finished,
+                });
+                self.pending_callbacks.push_back(NativeCallback {
+                    stream_id,
+                    output_epoch,
+                    kind: NativeCallbackKind::BackingReleased,
+                });
+            }
+            WindowsSpeechMode::LiveAudible => {
+                let t0 = Instant::now();
+                let res = match &mut self.engine {
+                    RealWindowsEngine::OneCore(oc) => match mark {
+                        Some(m) => oc.speak_marked(text, m, 0, interrupt),
+                        None => oc.speak(text, interrupt),
+                    },
+                    RealWindowsEngine::Sapi5(s5) => match mark {
+                        Some(m) => s5.speak_marked(text, m, 0, interrupt),
+                        None => s5.speak(text, interrupt),
+                    },
+                };
+                res.map_err(|_| SinkError::SubmitFailed)?;
+                let submit_us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
+                self.samples.push(WindowsNativeSpeechSample {
+                    stream_id,
+                    output_epoch,
+                    voice_id: voice_id.to_owned(),
+                    applied_rate_milli: 0,
+                    applied_volume: volume,
+                    sample_rate: 0,
+                    pcm_bytes: 0,
+                    submit_us,
+                    synth_us: 0,
+                });
+            }
+        }
+
         self.recorded.push(RecordedSpeech {
             stream_id,
             output_epoch,
@@ -300,12 +890,162 @@ impl NativeSpeechSink for WindowsMetadataSpeechSink {
     }
 
     fn cancel_active(&mut self) -> Result<(), SinkError> {
-        self.busy = false;
+        let ack_us = match &mut self.engine {
+            RealWindowsEngine::OneCore(oc) => {
+                oc.cancel_ack_us().map_err(|_| SinkError::CancelFailed)?
+            }
+            RealWindowsEngine::Sapi5(s5) => {
+                s5.cancel_ack_us().map_err(|_| SinkError::CancelFailed)?
+            }
+        };
+        self.cancel_ack_samples_us.push(ack_us);
         self.cancel_calls = self.cancel_calls.saturating_add(1);
         Ok(())
     }
 
     fn is_busy(&self) -> bool {
-        self.busy
+        match self.mode {
+            WindowsSpeechMode::SilentMemorySynthesis => !self.pending_callbacks.is_empty(),
+            WindowsSpeechMode::LiveAudible => match &self.engine {
+                RealWindowsEngine::OneCore(oc) => oc.is_speaking(),
+                RealWindowsEngine::Sapi5(s5) => s5.is_speaking(),
+            },
+        }
+    }
+}
+
+/// Test-only synthetic fixture wrapper around upstream `xa11y 0.17.2`
+/// `App::subscribe_with(["window_opened", "window_closed"])`.
+///
+/// NOT USED IN PRODUCTION: audit of `xa11y-windows-0.17.2/src/uia.rs:9955,10281`
+/// confirmed `WatchHandler` registers on the desktop root with `BATCH_PROPERTIES`
+/// (including `UIA_ValueValuePropertyId`, `Name`, `FullDescription`, `HelpText`)
+/// and snapshots before returning. Production code uses
+/// [`WindowsWinEventMetadataSubscriptions`] until upstream ships
+/// `EventTargetPolicy::MetadataOnly`.
+#[cfg(test)]
+pub struct WindowsXa11yMetadataSubscriptions {
+    next_id: u64,
+    active: HashMap<u64, xa11y::Subscription>,
+}
+
+#[cfg(test)]
+impl Default for WindowsXa11yMetadataSubscriptions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+impl WindowsXa11yMetadataSubscriptions {
+    pub fn new() -> Self {
+        Self {
+            next_id: 1,
+            active: HashMap::new(),
+        }
+    }
+    pub fn active_count(&self) -> usize {
+        self.active.len()
+    }
+}
+
+#[cfg(test)]
+impl PerAppSubscriptionPort for WindowsXa11yMetadataSubscriptions {
+    fn attach(&mut self, app: &AppIdentity, _app_epoch: u64) -> Result<u64, LifecycleFailure> {
+        let provider = xa11y::provider_for_backend("uia")
+            .map_err(|_| LifecycleFailure::SubscriptionAttachFailed)?;
+        let xa_app = xa11y::App::by_pid_with(provider, app.pid, Duration::from_secs(3))
+            .map_err(|_| LifecycleFailure::SubscriptionAttachFailed)?;
+        let subscription = xa_app
+            .subscribe_with(
+                &xa11y::SubscribeOptions::new()
+                    .kinds(["window_opened", "window_closed"])
+                    .buffer(32),
+            )
+            .map_err(|_| LifecycleFailure::SubscriptionAttachFailed)?;
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1).max(1);
+        self.active.insert(id, subscription);
+        Ok(id)
+    }
+    fn retire(&mut self, subscription_id: u64) -> Result<(), LifecycleFailure> {
+        let _ = self.active.remove(&subscription_id);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_input_safety_refuses_unknown_focus_and_tracks_live_target_gate() {
+        let mut safety = WindowsInputSafety::new();
+        assert!(safety.is_fail_open());
+
+        let invalid = AppIdentity {
+            pid: 0,
+            launch_epoch_ms: 0,
+            app_id: "invalid".into(),
+        };
+        assert!(!safety.admit_app(&invalid, 1, 1));
+        assert!(safety.is_fail_open());
+
+        let app = AppIdentity {
+            pid: 4242,
+            launch_epoch_ms: 99_001,
+            app_id: "win-app-a".into(),
+        };
+        // App attach MUST stay strictly fail-open until verified non-zero focus HWND arrives.
+        assert!(safety.admit_app(&app, 1, 1));
+        assert!(safety.is_fail_open());
+
+        // Zero HWND is refused.
+        assert!(!safety.admit_verified_windows_focus(4242, 99_001, 0x100, 0));
+        assert!(safety.is_fail_open());
+
+        // Verified focus HWND admits cleanly.
+        assert!(safety.admit_verified_windows_focus(4242, 99_001, 0x100, 0x200));
+        assert!(!safety.is_fail_open());
+
+        // External target_gate revoke immediately reflects in is_fail_open().
+        let _ = target_gate::revoke(TargetAuthority::ProtectedFailOpen);
+        assert!(safety.is_fail_open());
+
+        // Different app cannot hijack scoped app admission.
+        assert!(!safety.admit_verified_windows_focus(4243, 99_001, 0x100, 0x200));
+        assert!(safety.is_fail_open());
+
+        target_gate::reset_unrestricted();
+    }
+
+    #[test]
+    fn windows_foreground_discovery_rejects_expired_or_mismatched_pid() {
+        let mut disc = WindowsForegroundDiscovery::scoped_to_fixtures(vec![std::process::id()]);
+        // Mismatched creation timestamp must fail closed to None.
+        disc.set_owned_fixture_target(Some(AppIdentity {
+            pid: std::process::id(),
+            launch_epoch_ms: 1,
+            app_id: "stale-pid".into(),
+        }));
+        assert_eq!(disc.current_foreground(), Ok(None));
+
+        // Exact live incarnation succeeds when on an ordinary interactive desktop.
+        if let Some(inc) = process_incarnation(std::process::id()) {
+            let live = AppIdentity {
+                pid: inc.pid,
+                launch_epoch_ms: inc.creation_time_100ns,
+                app_id: "self-live".into(),
+            };
+            disc.set_owned_fixture_target(Some(live.clone()));
+            if disc.permissions_granted() && !disc.secure_input_or_desktop_active() {
+                assert_eq!(disc.current_foreground(), Ok(Some(live)));
+            }
+        }
+
+        // Live desktop mode never panics and returns valid PID+incarnation when foreground exists.
+        let mut live_disc = WindowsForegroundDiscovery::live_desktop();
+        let res = live_disc.current_foreground();
+        assert!(res.is_ok());
     }
 }

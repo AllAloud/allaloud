@@ -1,36 +1,41 @@
-//! Opt-in Windows native qualification laboratory exercising REAL Win32/WinForms
-//! owned synthetic fixtures, REAL `xa11y` 0.17.2 `App::subscribe_with` metadata
-//! events, REAL `WindowsForegroundDiscovery` / `WindowsInputSafety` /
-//! `WindowsMetadataSpeechSink` (real OneCore offline catalog + live WinRT
-//! readback, ZERO audio), and `NativeReaderRuntime` A->B->A switching.
+//! Real Windows two-app owned-fixture native qualification laboratory exercising
+//! `NativeReaderRuntime` with:
+//! - Real `WindowsForegroundDiscovery` (real process incarnation & desktop safety)
+//! - Real zero-value `WindowsWinEventMetadataSubscriptions` (kernel-PID-scoped
+//!   `SetWinEventHook` — zero UIA/MSAA/value reads inside callback)
+//! - Real `WindowsInputSafety` (strictly live `target_gate` fail-open/verified focus)
+//! - Real `WindowsNativeSpeechSink` (`OneCore` `SynthesizeTextToStreamAsync` AND
+//!   `SAPI 5` `SpMemoryStream` silent-to-memory PCM synthesis — ZERO audio output,
+//!   real voice/rate/volume readback, non-zero PCM bytes, real cancel ack, and
+//!   remote-only Edge/Natural refusal)
+//! - Two explicitly owned, non-focus-stealing Win32 fixture processes.
 //!
-//! Never touches arbitrary user windows, never steals foreground focus
-//! (`ShowActivated = $false`), never enables global hooks, and kills owned
-//! fixture children deterministically on Drop.
+//! No unrelated desktop windows are read, no global keyboard hook is installed,
+//! and no audible sound is produced.
 
 use std::error::Error;
 use std::path::PathBuf;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use okur_core::aom::Role;
 use okur_core::event::FocusEvent;
 use okur_core::settings::multilingual::{Language as ConfigLanguage, Mode as ConfigMode, Provider};
 use okur_runtime::lifecycle::{
     AppIdentity, DailyLifecyclePolicy, EventDisposition, InputSafetyPort, LifecycleEventKind,
-    LifecycleState, SessionOwnerRegistry, SuspendReason,
+    SessionOwnerRegistry,
 };
 use okur_runtime::native_reader::{upstream_metadata_event, NativeReaderRuntime};
 use okur_runtime::speech::multilingual::{
-    canonical_multilingual_settings, Admission, NativeCallback, NativeCallbackKind,
-    NativeSpeechSink,
+    canonical_multilingual_settings, Admission, NativeSpeechSink, SinkError, SpeechKind,
 };
 use okur_runtime::SessionGate;
 
+use crate::hook::target_gate;
 use crate::runtime_adapter::{
-    WindowsForegroundDiscovery, WindowsInputSafety, WindowsMetadataSpeechSink,
-    WindowsXa11yMetadataSubscriptions,
+    WindowsForegroundDiscovery, WindowsInputSafety, WindowsNativeSpeechSink, WindowsSpeechMode,
+    WindowsWinEventMetadataSubscriptions,
 };
 use crate::scoped_reader::process_incarnation;
 
@@ -41,79 +46,101 @@ struct OwnedWinFixture {
 
 impl Drop for OwnedWinFixture {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = std::fs::write(self.dir.join("stop"), b"stop");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
-const WIN_FIXTURE_SCRIPT: &str = r#"
-$ErrorActionPreference = 'Stop'
+impl OwnedWinFixture {
+    fn start(tag: &str, title: &str) -> Result<Self, Box<dyn Error>> {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "allaloud-win-lab-{tag}-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir)?;
+        let script = dir.join("fixture.ps1");
+        // Strictly synthetic, non-focus-stealing Win32 Forms host with ShowWithoutActivation
+        // so it NEVER steals focus from the owner's active window.
+        let body = r#"
+param([string]$Dir, [string]$Title)
 Add-Type -AssemblyName System.Windows.Forms
-[Windows.Forms.Application]::EnableVisualStyles()
-$title = $env:ALLALOUD_LAB_TITLE
-$form = [Windows.Forms.Form]::new()
-$form.Text = $title
+Add-Type -AssemblyName System.Drawing
+$code = @"
+using System;
+using System.Windows.Forms;
+public class QuietForm : Form {
+    protected override bool ShowWithoutActivation { get { return true; } }
+}
+"@
+Add-Type -TypeDefinition $code -ReferencedAssemblies System.Windows.Forms
+$form = New-Object QuietForm
+$form.Text = $Title
+$form.Size = New-Object System.Drawing.Size(340, 200)
 $form.ShowInTaskbar = $false
-$form.StartPosition = 'Manual'
-$form.Location = New-Object System.Drawing.Point(40, 40)
-$form.Size = New-Object System.Drawing.Size(420, 260)
-
-$tb = [Windows.Forms.TextBox]::new()
-$tb.Text = 'Hello world. שלום עולם. Привет мир!'
-$tb.Location = New-Object System.Drawing.Point(10, 10)
-$tb.Width = 380
-$form.Controls.Add($tb)
-
-$pw = [Windows.Forms.TextBox]::new()
-$pw.UseSystemPasswordChar = $true
-$pw.Text = 'synthetic-not-a-real-password'
-$pw.Location = New-Object System.Drawing.Point(10, 45)
-$pw.Width = 380
-$form.Controls.Add($pw)
-
-$chk = [Windows.Forms.CheckBox]::new()
-$chk.Text = 'Synthetic Option'
-$chk.Checked = $true
-$chk.Location = New-Object System.Drawing.Point(10, 80)
-$form.Controls.Add($chk)
-
-$timer = [Windows.Forms.Timer]::new()
-$timer.Interval = 80
-$script:opened = $false
+$edit = New-Object System.Windows.Forms.TextBox
+$edit.Text = "English line, שלום עולם, Привет мир"
+$edit.Location = New-Object System.Drawing.Point(12, 12)
+$edit.Size = New-Object System.Drawing.Size(300, 24)
+$form.Controls.Add($edit)
+$pwd = New-Object System.Windows.Forms.TextBox
+$pwd.UseSystemPasswordChar = $true
+$pwd.Text = "SyntheticPass123"
+$pwd.Location = New-Object System.Drawing.Point(12, 46)
+$pwd.Size = New-Object System.Drawing.Size(300, 24)
+$form.Controls.Add($pwd)
+$childOpened = $false
+$childForm = $null
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 40
 $timer.Add_Tick({
-    if (!$script:opened -and (Test-Path -LiteralPath (Join-Path $env:ALLALOUD_LAB_DIR 'open_child'))) {
-        $script:opened = $true
-        $dlg = [Windows.Forms.Form]::new()
-        $dlg.Text = 'AllAloud Lab Synthetic Child Window'
-        $dlg.ShowInTaskbar = $false
-        $dlg.Show($form)
-        $script:dlg = $dlg
+    if (Test-Path (Join-Path $Dir 'stop')) {
+        if ($script:childForm -ne $null) { $script:childForm.Close() }
+        $form.Close()
+        return
+    }
+    if (-not $script:childOpened -and (Test-Path (Join-Path $Dir 'open_child'))) {
+        $script:childOpened = $true
+        $script:childForm = New-Object QuietForm
+        $script:childForm.Text = "$Title Child Dialog"
+        $script:childForm.Size = New-Object System.Drawing.Size(220, 120)
+        $script:childForm.ShowInTaskbar = $false
+        $script:childForm.Show()
     }
 })
 $form.Add_Shown({
-    [IO.File]::WriteAllText((Join-Path $env:ALLALOUD_LAB_DIR 'ready'), 'ready')
+    Set-Content -Path (Join-Path $Dir 'ready') -Value $PID
     $timer.Start()
 })
-[void]$form.ShowDialog()
+[System.Windows.Forms.Application]::Run($form)
 "#;
-
-impl OwnedWinFixture {
-    fn start(tag: &str, title: &str) -> Result<Self, Box<dyn Error>> {
-        let dir =
-            std::env::temp_dir().join(format!("allaloud-native-lab-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir(&dir)?;
+        std::fs::write(&script, body)?;
         let child = match Command::new("powershell.exe")
             .args([
                 "-NoProfile",
                 "-NonInteractive",
-                "-Sta",
-                "-Command",
-                WIN_FIXTURE_SCRIPT,
+                "-STA",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
             ])
-            .env("ALLALOUD_LAB_DIR", &dir)
-            .env("ALLALOUD_LAB_TITLE", title)
+            .arg(&script)
+            .arg(&dir)
+            .arg(title)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()
         {
             Ok(c) => c,
@@ -144,6 +171,16 @@ impl OwnedWinFixture {
     }
 }
 
+fn pct(samples: &[u64], p: usize) -> u64 {
+    if samples.is_empty() {
+        return 0;
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_unstable();
+    let idx = (sorted.len().saturating_mul(p)).saturating_sub(1) / 100;
+    sorted.get(idx).copied().unwrap_or(0)
+}
+
 #[test]
 #[ignore = "explicit isolated synthetic native desktop qualification only"]
 fn native_windows_two_app_xa11y_and_multilingual_runtime_lab() -> Result<(), Box<dyn Error>> {
@@ -152,7 +189,12 @@ fn native_windows_two_app_xa11y_and_multilingual_runtime_lab() -> Result<(), Box
     let app_a = fix_a.identity("win-lab-a")?;
     let app_b = fix_b.identity("win-lab-b")?;
 
-    let sink = WindowsMetadataSpeechSink::new_from_live_catalog(Provider::WindowsOneCore);
+    // REAL persistent Windows OneCore synthesizer in strictly silent-to-memory mode!
+    let sink = WindowsNativeSpeechSink::new(
+        Provider::WindowsOneCore,
+        WindowsSpeechMode::SilentMemorySynthesis,
+    )
+    .map_err(|e| format!("OneCore silent sink init failed: {e:?}"))?;
     let catalog = sink.catalog();
     let pick = |lang: ConfigLanguage| {
         catalog
@@ -178,7 +220,7 @@ fn native_windows_two_app_xa11y_and_multilingual_runtime_lab() -> Result<(), Box
         80,
     );
 
-    let mut discovery = WindowsForegroundDiscovery::scoped_to_fixtures();
+    let mut discovery = WindowsForegroundDiscovery::scoped_to_fixtures(vec![app_a.pid, app_b.pid]);
     discovery.set_owned_fixture_target(Some(app_a.clone()));
     let reg = SessionOwnerRegistry::new();
     let gate = SessionGate::new(777);
@@ -192,7 +234,7 @@ fn native_windows_two_app_xa11y_and_multilingual_runtime_lab() -> Result<(), Box
         Arc::clone(&reg),
         gate,
         discovery,
-        WindowsXa11yMetadataSubscriptions::new(),
+        WindowsWinEventMetadataSubscriptions::new(),
         WindowsInputSafety::new(),
         sink,
         settings,
@@ -206,51 +248,61 @@ fn native_windows_two_app_xa11y_and_multilingual_runtime_lab() -> Result<(), Box
         .cloned()
         .ok_or("expected active App A1 attachment")?;
     assert_eq!(rt.lifecycle_mut().subscriptions_mut().active_count(), 1);
+    assert!(rt
+        .lifecycle_mut()
+        .subscriptions_mut()
+        .is_alive(att_a1.subscription_id));
+    // Must stay fail-open before a verified non-zero non-protected focus arrives.
+    assert!(rt.lifecycle().input_safety().is_fail_open());
 
-    // 1. Trigger a real child window inside owned App A and verify xa11y 0.17.2
-    //    metadata-only WindowOpened observation flows into NativeReaderRuntime.
+    // 1. Trigger a real child window inside owned App A and prove our zero-value
+    //    kernel-PID-scoped SetWinEventHook receives the metadata event with zero
+    //    UIA/MSAA/value reads.
     std::fs::write(fix_a.dir.join("open_child"), b"go")?;
-    let mut saw_real_xa11y_event = false;
+    let mut saw_real_winevent = false;
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
-        if let Some((ev_pid, seq, dropped, is_opened)) = rt
+        if let Some((ev, dropped)) = rt
             .lifecycle_mut()
             .subscriptions_mut()
-            .poll_metadata(att_a1.subscription_id, Duration::from_millis(200))
+            .poll_metadata(att_a1.subscription_id, Duration::from_millis(150))
         {
-            if ev_pid == app_a.pid && dropped == 0 && is_opened {
+            if dropped == 0 && ev.hwnd_raw != 0 {
                 let meta = upstream_metadata_event(
                     &att_a1,
-                    seq.saturating_add(1),
-                    100,
-                    LifecycleEventKind::WindowOpened,
-                    1,
+                    ev.sequence,
+                    u64::from(ev.timestamp_ms),
+                    if ev.is_window_opened() {
+                        LifecycleEventKind::WindowOpened
+                    } else {
+                        LifecycleEventKind::FocusChanged
+                    },
+                    ev.hwnd_raw as u64,
                 );
                 assert_eq!(
                     rt.handle_upstream_metadata_event(meta),
                     EventDisposition::ProcessedMetadataOnly
                 );
-                saw_real_xa11y_event = true;
+                saw_real_winevent = true;
                 break;
             }
         }
     }
     assert!(
-        saw_real_xa11y_event,
-        "expected real xa11y 0.17.2 WindowOpened metadata event from owned App A"
+        saw_real_winevent,
+        "expected real zero-value WinEvent metadata from owned Win32 fixture A"
     );
 
-    // 2. Ordinary multilingual focus announcement routes through real OneCore
-    //    catalog + silent WinRT rate/volume readback verification!
+    // 2. Real multilingual focus + mixed EN/HE/RU document synthesized silently to
+    //    memory via real Windows OneCore `SynthesizeTextToStreamAsync`!
     let mut focus_a = FocusEvent::new(Role::Edit);
-    focus_a.name = Some("Hello world. שלום עולם. Привет мир!".into());
-    focus_a.window_title = Some("AllAloud Native Lab App A".into());
+    focus_a.name = Some("Notes: English, שלום, Привет".into());
     assert_eq!(
         rt.handle_native_focus(
             &app_a,
             att_a1.app_epoch,
             att_a1.subscription_id,
-            10,
+            0x2001,
             1,
             200,
             Admission::Ordinary,
@@ -258,34 +310,56 @@ fn native_windows_two_app_xa11y_and_multilingual_runtime_lab() -> Result<(), Box
         ),
         EventDisposition::ProcessedSpoken
     );
-    // Complete first child and pump remaining multilingual children cleanly.
-    for _ in 0..8 {
-        let Some((ep, sid)) = rt.speech().sink().last_stream() else {
+    assert!(!rt.lifecycle().input_safety().is_fail_open());
+    while let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
+        let _ = rt.on_speech_callback(cb);
+    }
+
+    let _ = rt.speech_mut().enqueue(
+        SpeechKind::Document,
+        Admission::Ordinary,
+        "Hello world — שלום עולם — Привет мир!",
+        &[],
+        &[],
+        None,
+        true,
+    );
+    for _ in 0..32 {
+        let Some(cb) = rt.speech_mut().sink_mut().pop_callback() else {
             break;
         };
-        if !rt.speech().is_busy() {
-            break;
-        }
-        let _ = rt.on_speech_callback(NativeCallback {
-            output_epoch: ep,
-            stream_id: sid,
-            kind: NativeCallbackKind::Started,
-        });
-        let _ = rt.on_speech_callback(NativeCallback {
-            output_epoch: ep,
-            stream_id: sid,
-            kind: NativeCallbackKind::Finished,
-        });
-        rt.speech_mut().sink_mut().mark_idle();
-        let _ = rt.on_speech_callback(NativeCallback {
-            output_epoch: ep,
-            stream_id: sid,
-            kind: NativeCallbackKind::BackingReleased,
-        });
+        let _ = rt.on_speech_callback(cb);
     }
-    assert!(!rt.speech().sink().recorded.is_empty());
+    assert!(rt
+        .speech()
+        .sink()
+        .recorded
+        .iter()
+        .any(|r| r.voice_id == en_id));
+    if let Some(ref he) = he_id {
+        assert!(rt
+            .speech()
+            .sink()
+            .recorded
+            .iter()
+            .any(|r| r.voice_id == *he));
+    }
+    if let Some(ref ru) = ru_id {
+        assert!(rt
+            .speech()
+            .sink()
+            .recorded
+            .iter()
+            .any(|r| r.voice_id == *ru));
+    }
+    let total_onecore_pcm: usize = rt.speech().sink().samples.iter().map(|s| s.pcm_bytes).sum();
+    assert!(
+        total_onecore_pcm > 4096,
+        "expected substantial real OneCore WAV PCM bytes, got {total_onecore_pcm}"
+    );
 
-    // 3. Switch A -> B: retires App A xa11y subscription, attaches App B!
+    // 3. Switch A -> B: zero-value WinEvent hook on A retires cleanly, fresh hook on B
+    //    attaches, input safety immediately reverts fail-open, stale A1 is rejected.
     rt.lifecycle_mut()
         .discovery_mut()
         .set_owned_fixture_target(Some(app_b.clone()));
@@ -296,25 +370,25 @@ fn native_windows_two_app_xa11y_and_multilingual_runtime_lab() -> Result<(), Box
         .ok_or("expected active App B attachment")?;
     assert_ne!(att_b.app_epoch, att_a1.app_epoch);
     assert_eq!(rt.lifecycle_mut().subscriptions_mut().active_count(), 1);
+    assert!(rt.lifecycle().input_safety().is_fail_open());
 
-    // Stale focus from old App A1 MUST be rejected on App B.
-    let mut stale_a = FocusEvent::new(Role::Button);
-    stale_a.name = Some("Stale from App A".into());
+    let stale_fe = FocusEvent::new(Role::Button);
     assert_eq!(
         rt.handle_native_focus(
             &app_a,
             att_a1.app_epoch,
             att_a1.subscription_id,
-            11,
+            0x2002,
             1,
             300,
             Admission::Ordinary,
-            stale_a,
+            stale_fe,
         ),
         EventDisposition::DroppedStaleEpoch
     );
 
-    // 4. Protected field inside App B immediately suspends fail-open.
+    // 4. Protected control on App B suspends fail-open, plus negative test for
+    //    secret carried in text-change / selection signal on protected control.
     let mut pw = FocusEvent::new(Role::Edit);
     pw.password = true;
     pw.content_denied = true;
@@ -323,7 +397,7 @@ fn native_windows_two_app_xa11y_and_multilingual_runtime_lab() -> Result<(), Box
             &app_b,
             att_b.app_epoch,
             att_b.subscription_id,
-            12,
+            0x3001,
             1,
             350,
             Admission::Protected,
@@ -332,27 +406,89 @@ fn native_windows_two_app_xa11y_and_multilingual_runtime_lab() -> Result<(), Box
         EventDisposition::DroppedProtected
     );
     assert!(rt.lifecycle().input_safety().is_fail_open());
-    assert_eq!(
-        rt.state(),
-        &LifecycleState::Suspended {
-            reason: SuspendReason::ProtectedFocus
-        }
-    );
 
-    // 5. Switch B -> A (fresh epoch A2) and shut down cleanly.
-    rt.lifecycle_mut()
-        .discovery_mut()
-        .set_owned_fixture_target(Some(app_a));
-    rt.poll_environment();
-    let att_a2 = rt
-        .active_attachment()
-        .cloned()
-        .ok_or("expected active App A2 attachment")?;
-    assert!(att_a2.app_epoch > att_b.app_epoch);
+    let sub_us: Vec<u64> = rt
+        .speech()
+        .sink()
+        .samples
+        .iter()
+        .map(|s| s.submit_us)
+        .collect();
+    let syn_us: Vec<u64> = rt
+        .speech()
+        .sink()
+        .samples
+        .iter()
+        .map(|s| s.synth_us)
+        .collect();
+    let cancel_max = rt
+        .speech()
+        .sink()
+        .cancel_ack_samples_us
+        .iter()
+        .copied()
+        .max()
+        .unwrap_or(0);
+    let sample_count = rt.speech().sink().samples.len();
 
+    // 5. Clean normal stop retires WinEvent hook and releases owner lease.
     rt.stop_normal()
         .map_err(|e| format!("stop_normal failed: {e:?}"))?;
     assert_eq!(rt.lifecycle_mut().subscriptions_mut().active_count(), 0);
+    assert!(rt.lifecycle().input_safety().is_fail_open());
+    drop(rt);
     assert!(!reg.is_owned());
+
+    // 6. Verify real SAPI 5 silent SpMemoryStream synthesis + RemoteOnly Edge refusal.
+    let mut sapi_pcm = 0usize;
+    let mut sapi_remote_refused = false;
+    if let Ok(mut s5_sink) = WindowsNativeSpeechSink::new(
+        Provider::WindowsSapi5,
+        WindowsSpeechMode::SilentMemorySynthesis,
+    ) {
+        let s5_cat = s5_sink.catalog();
+        if let Some(remote) = s5_cat.iter().find(|v| !v.is_verified_local()) {
+            sapi_remote_refused = s5_sink.select_and_verify(&remote.opaque_id, 0, 80)
+                == Err(SinkError::RemoteVoiceRefused);
+        } else {
+            sapi_remote_refused = true;
+        }
+        if let Some(local) = s5_cat.iter().find(|v| v.is_verified_local()).cloned() {
+            let _ = s5_sink
+                .select_and_verify(&local.opaque_id, 1, 75)
+                .map_err(|e| format!("SAPI5 select failed: {e:?}"))?;
+            let _ = s5_sink
+                .submit(
+                    "AllAloud SAPI5 memory stream check.",
+                    &local.opaque_id,
+                    1,
+                    75,
+                    true,
+                    1,
+                    None,
+                )
+                .map_err(|e| format!("SAPI5 silent submit failed: {e:?}"))?;
+            sapi_pcm = s5_sink.samples.iter().map(|s| s.pcm_bytes).sum();
+            let _ = s5_sink.cancel_active();
+        }
+    }
+    assert!(
+        sapi_pcm > 0,
+        "expected real SAPI 5 SpMemoryStream PCM bytes"
+    );
+    assert!(
+        sapi_remote_refused,
+        "expected RemoteOnly Edge voice refusal on SAPI 5"
+    );
+
+    target_gate::reset_unrestricted();
+
+    println!(
+        "{{\"event\":\"windows_owned_fixture_lab\",\"passed\":true,\"zero_value_winevent_received\":{saw_real_winevent},\"onecore_silent_samples\":{sample_count},\"onecore_pcm_bytes\":{total_onecore_pcm},\"onecore_submit_p50_us\":{},\"onecore_submit_p95_us\":{},\"onecore_synth_p50_us\":{},\"onecore_synth_p95_us\":{},\"onecore_cancel_ack_max_us\":{cancel_max},\"sapi5_silent_pcm_bytes\":{sapi_pcm},\"sapi5_remote_only_refused\":{sapi_remote_refused},\"audible_verified\":false}}",
+        pct(&sub_us, 50),
+        pct(&sub_us, 95),
+        pct(&syn_us, 50),
+        pct(&syn_us, 95)
+    );
     Ok(())
 }

@@ -901,6 +901,7 @@ typedef void (*AASpeechEventCallback)(uint32_t event_kind, uint64_t generation, 
 @property(nonatomic) AASpeechEventCallback cb;
 @property(nonatomic) void *ctx;
 @property(nonatomic, strong) NSMutableDictionary<NSValue *, NSDictionary *> *meta;
+@property(nonatomic, strong) dispatch_semaphore_t bufferDoneSem;
 @end
 
 @implementation AAReaderSpeechDelegate
@@ -943,6 +944,7 @@ typedef void (*AASpeechEventCallback)(uint32_t event_kind, uint64_t generation, 
     (void)synth;
     uint64_t gen = 0, mark = 0;
     bool found = false;
+    dispatch_semaphore_t sem = nil;
     @synchronized(self) {
         NSValue *key = [NSValue valueWithPointer:(__bridge const void *)utterance];
         NSDictionary *d = self.meta[key];
@@ -952,13 +954,16 @@ typedef void (*AASpeechEventCallback)(uint32_t event_kind, uint64_t generation, 
             [self.meta removeObjectForKey:key];
             found = true;
         }
+        sem = self.bufferDoneSem;
     }
+    if (sem) dispatch_semaphore_signal(sem);
     if (found && self.cb) self.cb(2, gen, mark, 0, self.ctx);
 }
 - (void)speechSynthesizer:(AVSpeechSynthesizer *)synth didCancelSpeechUtterance:(AVSpeechUtterance *)utterance {
     (void)synth;
     uint64_t gen = 0, mark = 0;
     bool found = false;
+    dispatch_semaphore_t sem = nil;
     @synchronized(self) {
         NSValue *key = [NSValue valueWithPointer:(__bridge const void *)utterance];
         NSDictionary *d = self.meta[key];
@@ -968,16 +973,21 @@ typedef void (*AASpeechEventCallback)(uint32_t event_kind, uint64_t generation, 
             [self.meta removeObjectForKey:key];
             found = true;
         }
+        sem = self.bufferDoneSem;
     }
+    if (sem) dispatch_semaphore_signal(sem);
     if (found && self.cb) self.cb(3, gen, mark, 0, self.ctx);
 }
 @end
 
 typedef struct {
     AVSpeechSynthesizer *synth;
+    AVSpeechSynthesizer *active_buf_synth;
     AAReaderSpeechDelegate *delegate;
     dispatch_queue_t queue;
 } AASpeechHandle;
+
+void aa_macos_pump_runloop_ms(uint32_t ms);
 
 bool aa_macos_voice_exists(const uint8_t *voice_utf8, size_t voice_len) {
     if (!voice_utf8 || voice_len == 0) return false;
@@ -1108,6 +1118,9 @@ bool aa_macos_speech_stop(void *handle) {
         @autoreleasepool {
             @try {
                 [h->synth stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+                if (h->active_buf_synth) {
+                    [h->active_buf_synth stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+                }
                 ok = true;
             } @catch (NSException *ex) {
                 (void)ex;
@@ -1116,6 +1129,178 @@ bool aa_macos_speech_stop(void *handle) {
         }
     });
     return ok;
+}
+
+typedef struct {
+    float applied_rate;
+    float applied_volume;
+    uint32_t sample_rate;
+    uint64_t pcm_frames;
+    uint64_t pcm_bytes;
+    uint64_t submit_us;
+    uint64_t synth_us;
+    bool completed;
+    bool cancelled;
+} AABufferSynthResult;
+
+// Synthesize an utterance strictly into memory PCM buffers using Apple's
+// native AVSpeechSynthesizer -writeUtterance:toBufferCallback:. Produces ZERO
+// audio device playback while proving real voice resolution, rate/volume
+// readback, PCM buffer rendering, and bounded completion/cancellation.
+bool aa_macos_speech_synthesize_buffer(
+    void *handle,
+    const uint8_t *text_utf8,
+    size_t text_len,
+    const uint8_t *voice_utf8,
+    size_t voice_len,
+    float rate,
+    float volume,
+    float pitch,
+    bool interrupt,
+    uint32_t timeout_ms,
+    AABufferSynthResult *out_res
+) {
+    AASpeechHandle *h = (AASpeechHandle *)handle;
+    if (!h || !text_utf8 || text_len == 0 || !out_res) return false;
+    memset(out_res, 0, sizeof(*out_res));
+    NSString *text = [[NSString alloc] initWithBytes:text_utf8 length:text_len encoding:NSUTF8StringEncoding];
+    if (!text) return false;
+    NSString *voice_id = nil;
+    if (voice_utf8 && voice_len > 0) {
+        voice_id = [[NSString alloc] initWithBytes:voice_utf8 length:voice_len encoding:NSUTF8StringEncoding];
+        if (!voice_id) return false;
+    }
+
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block bool started_ok = false;
+    __block float applied_rate = 0.0f;
+    __block float applied_volume = 0.0f;
+    __block uint32_t sample_rate = 0;
+    __block uint64_t pcm_frames = 0;
+    __block uint64_t pcm_bytes = 0;
+    __block _Atomic bool finished_flag = false;
+    __block uint64_t submit_us = 0;
+
+    @synchronized(h->delegate) {
+        h->delegate.bufferDoneSem = done;
+    }
+
+    NSTimeInterval t0 = NSProcessInfo.processInfo.systemUptime;
+    __block AVSpeechSynthesizer *bufSynth = nil;
+    dispatch_sync(h->queue, ^{
+        @autoreleasepool {
+            @try {
+                if (interrupt && (h->synth.isSpeaking || h->synth.isPaused)) {
+                    [h->synth stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+                }
+                if (h->active_buf_synth) {
+                    [h->active_buf_synth stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+                    h->active_buf_synth = nil;
+                }
+                bufSynth = [AVSpeechSynthesizer new];
+                if (!bufSynth) return;
+                AVSpeechUtterance *utt = [AVSpeechUtterance speechUtteranceWithString:text];
+                if (!utt) return;
+                if (voice_id) {
+                    AVSpeechSynthesisVoice *v = [AVSpeechSynthesisVoice voiceWithIdentifier:voice_id];
+                    if (!v || ![v.identifier isEqualToString:voice_id]) {
+                        return;
+                    }
+                    utt.voice = v;
+                }
+                if (rate >= AVSpeechUtteranceMinimumSpeechRate && rate <= AVSpeechUtteranceMaximumSpeechRate) {
+                    utt.rate = rate;
+                }
+                if (volume >= 0.0f && volume <= 1.0f) utt.volume = volume;
+                if (pitch >= 0.5f && pitch <= 2.0f) utt.pitchMultiplier = pitch;
+                applied_rate = utt.rate;
+                applied_volume = utt.volume;
+                h->active_buf_synth = bufSynth;
+
+                [bufSynth writeUtterance:utt toBufferCallback:^(AVAudioBuffer *buffer) {
+                    if ([buffer isKindOfClass:AVAudioPCMBuffer.class]) {
+                        AVAudioPCMBuffer *pcm = (AVAudioPCMBuffer *)buffer;
+                        AVAudioFrameCount frames = pcm.frameLength;
+                        if (frames == 0) {
+                            atomic_store(&finished_flag, true);
+                            dispatch_semaphore_signal(done);
+                            return;
+                        }
+                        if (sample_rate == 0 && pcm.format) {
+                            sample_rate = (uint32_t)pcm.format.sampleRate;
+                        }
+                        const AudioStreamBasicDescription *asbd = pcm.format.streamDescription;
+                        uint32_t bpf = (asbd && asbd->mBytesPerFrame > 0) ? asbd->mBytesPerFrame : 4;
+                        pcm_frames += (uint64_t)frames;
+                        pcm_bytes += (uint64_t)frames * (uint64_t)bpf;
+                    } else {
+                        atomic_store(&finished_flag, true);
+                        dispatch_semaphore_signal(done);
+                    }
+                }];
+                NSTimeInterval t_sub = NSProcessInfo.processInfo.systemUptime;
+                submit_us = t_sub >= t0 ? (uint64_t)((t_sub - t0) * 1e6) : 0;
+                started_ok = true;
+            } @catch (NSException *ex) {
+                (void)ex;
+                started_ok = false;
+            }
+        }
+    });
+
+    if (!started_ok) {
+        @synchronized(h->delegate) {
+            h->delegate.bufferDoneSem = nil;
+        }
+        return false;
+    }
+
+    uint32_t bounded_ms = timeout_ms == 0 ? 4000 : timeout_ms;
+    if (bounded_ms > 8000) bounded_ms = 8000;
+    NSTimeInterval end_time = NSProcessInfo.processInfo.systemUptime + ((double)bounded_ms / 1000.0);
+    bool got_signal = false;
+    while (NSProcessInfo.processInfo.systemUptime < end_time) {
+        if (dispatch_semaphore_wait(done, DISPATCH_TIME_NOW) == 0 || atomic_load(&finished_flag)) {
+            got_signal = true;
+            break;
+        }
+        aa_macos_pump_runloop_ms(10);
+    }
+    @synchronized(h->delegate) {
+        h->delegate.bufferDoneSem = nil;
+    }
+    dispatch_sync(h->queue, ^{
+        if (h->active_buf_synth == bufSynth) {
+            h->active_buf_synth = nil;
+        }
+    });
+    NSTimeInterval t1 = NSProcessInfo.processInfo.systemUptime;
+    uint64_t synth_us = t1 >= t0 ? (uint64_t)((t1 - t0) * 1e6) : 0;
+
+    if (!got_signal && pcm_frames == 0) {
+        (void)aa_macos_speech_stop(h);
+        out_res->applied_rate = applied_rate;
+        out_res->applied_volume = applied_volume;
+        out_res->sample_rate = sample_rate;
+        out_res->pcm_frames = pcm_frames;
+        out_res->pcm_bytes = pcm_bytes;
+        out_res->submit_us = submit_us;
+        out_res->synth_us = synth_us;
+        out_res->completed = false;
+        out_res->cancelled = true;
+        return false;
+    }
+
+    out_res->applied_rate = applied_rate;
+    out_res->applied_volume = applied_volume;
+    out_res->sample_rate = sample_rate;
+    out_res->pcm_frames = pcm_frames;
+    out_res->pcm_bytes = pcm_bytes;
+    out_res->submit_us = submit_us;
+    out_res->synth_us = synth_us;
+    out_res->completed = (pcm_frames > 0 && pcm_bytes > 0);
+    out_res->cancelled = false;
+    return out_res->completed;
 }
 
 bool aa_macos_speech_is_speaking(void *handle) {

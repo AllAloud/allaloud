@@ -472,10 +472,19 @@ where
         }
         if admission != Admission::Ordinary || event.password || event.content_denied {
             self.metrics.protected_refusals = self.metrics.protected_refusals.saturating_add(1);
+            self.lifecycle.input_safety_mut().revoke_focus_fail_open();
             self.clear_reading_context();
             self.lifecycle.suspend_with(SuspendReason::ProtectedFocus);
             return EventDisposition::DroppedProtected;
         }
+        // Bind live input safety strictly to the verified non-zero focused control
+        // identity. Unknown focus (`target_fingerprint == 0`) remains fail-open.
+        let _ = self.lifecycle.input_safety_mut().admit_verified_focus(
+            app,
+            app_epoch,
+            att.target_generation,
+            target_fingerprint,
+        );
 
         // Cancel any active Say All when focus moves to a new target.
         if self.say_all.is_active() {
@@ -555,6 +564,70 @@ where
         }
         let _ = timestamp_ms;
         EventDisposition::ProcessedMetadataOnly
+    }
+
+    /// Handle a pre-read-classified text-change or selection-change signal.
+    /// Any protected or unknown admission immediately revokes focus authority,
+    /// clears snapshots, cancels speech, and refuses text acquisition or output
+    /// (covering secrets carried in text deltas, selection ranges, or names).
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_text_or_selection_signal(
+        &mut self,
+        app: &AppIdentity,
+        app_epoch: u64,
+        subscription_id: u64,
+        target_fingerprint: u64,
+        caret_witness: u64,
+        timestamp_ms: u64,
+        admission: Admission,
+        text_delta: Option<&str>,
+    ) -> EventDisposition {
+        self.sync_app_epoch();
+        let Some(att) = self.active_attachment().cloned() else {
+            self.metrics.stale_inputs_rejected =
+                self.metrics.stale_inputs_rejected.saturating_add(1);
+            return EventDisposition::DroppedInactiveState;
+        };
+        if app != &att.app || app_epoch != att.app_epoch || subscription_id != att.subscription_id {
+            self.metrics.stale_inputs_rejected =
+                self.metrics.stale_inputs_rejected.saturating_add(1);
+            return EventDisposition::DroppedStaleEpoch;
+        }
+        if admission != Admission::Ordinary {
+            self.metrics.protected_refusals = self.metrics.protected_refusals.saturating_add(1);
+            self.lifecycle.input_safety_mut().revoke_focus_fail_open();
+            self.clear_reading_context();
+            self.lifecycle.suspend_with(SuspendReason::ProtectedFocus);
+            return EventDisposition::DroppedProtected;
+        }
+        let Some(delta) = text_delta.filter(|t| !t.trim().is_empty()) else {
+            return EventDisposition::ProcessedMetadataOnly;
+        };
+        if self.semantic_dedup.is_duplicate(
+            app_epoch,
+            target_fingerprint,
+            caret_witness,
+            delta,
+            timestamp_ms,
+        ) {
+            self.metrics.semantic_duplicates_suppressed = self
+                .metrics
+                .semantic_duplicates_suppressed
+                .saturating_add(1);
+            return EventDisposition::Deduplicated;
+        }
+        match self.lifecycle.speech_mut().enqueue(
+            SpeechKind::Ordinary,
+            Admission::Ordinary,
+            delta,
+            &[],
+            &[],
+            None,
+            true,
+        ) {
+            Ok(_) => EventDisposition::ProcessedSpoken,
+            Err(_) => EventDisposition::SpeechFaulted,
+        }
     }
 
     /// Feed a metadata-only upstream `xa11y` 0.17.2 event (e.g. `WindowOpened`)

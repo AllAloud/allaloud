@@ -225,6 +225,32 @@ enum Commands {
         #[arg(long)]
         volume: Option<u16>,
     },
+    #[cfg(windows)]
+    /// Explicitly opted-in unified `NativeReaderRuntime` session using real
+    /// Windows foreground discovery, zero-value kernel-PID-scoped WinEvent
+    /// subscriptions, fail-open target_gate input safety, and real OneCore/SAPI 5
+    /// speech (defaults to silent-to-memory synthesis; `--allow-audible` requires
+    /// supervisor lease handshake).
+    RuntimeSession {
+        /// Bounded session duration in milliseconds (1–60000).
+        #[arg(long, default_value_t = 2000)]
+        hold_ms: u64,
+        /// Optional PID scoping discovery strictly to an owned fixture process.
+        #[arg(long)]
+        scope_pid: Option<u32>,
+        /// Optional marked isolated settings preview directory.
+        #[arg(long)]
+        isolated_profile: Option<String>,
+        /// Explicitly authorize audible output (requires `--await-supervisor` + `--lease-id`).
+        #[arg(long)]
+        allow_audible: bool,
+        /// Require external supervisor's exact redirected readiness frame.
+        #[arg(long)]
+        await_supervisor: bool,
+        /// Unique 32-character lowercase hexadecimal lease ID.
+        #[arg(long)]
+        lease_id: Option<String>,
+    },
 }
 
 fn init_logging(cli: &Cli) {
@@ -328,6 +354,23 @@ pub async fn main() -> i32 {
                 require_foreground: true,
             });
         }
+        Some(Commands::RuntimeSession {
+            hold_ms,
+            scope_pid,
+            isolated_profile,
+            allow_audible,
+            await_supervisor,
+            lease_id,
+        }) => {
+            return crate::preview::runtime_session(
+                *hold_ms,
+                *scope_pid,
+                isolated_profile.as_deref(),
+                *allow_audible,
+                *await_supervisor,
+                lease_id.as_deref(),
+            );
+        }
         _ => {}
     }
     init_logging(&cli);
@@ -419,7 +462,8 @@ pub async fn main() -> i32 {
             | Commands::QualifyMultilingualCatalog
             | Commands::SettingsPreview { .. }
             | Commands::SupervisedSession { .. }
-            | Commands::SupervisedWeb { .. },
+            | Commands::SupervisedWeb { .. }
+            | Commands::RuntimeSession { .. },
         ) => return 1,
         None => {
             println!("No command specified. Use `okur --help` for available options.");

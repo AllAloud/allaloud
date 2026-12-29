@@ -16,6 +16,24 @@ pub struct WavFormat {
     pub block_align: u16,
 }
 
+/// Receipt from real native silent-to-memory synthesis (OneCore
+/// `SynthesizeTextToStreamAsync` or SAPI 5 `SpMemoryStream`), producing zero
+/// speaker playback while verifying voice selection, rate/volume readback, and
+/// non-zero PCM generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SilentSynthReceipt {
+    pub voice_id: String,
+    pub applied_rate_milli: u32,
+    pub applied_volume: u16,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub bits_per_sample: u16,
+    pub wav_bytes: usize,
+    pub pcm_bytes: usize,
+    pub submit_us: u64,
+    pub synth_us: u64,
+}
+
 /// The format and the `data` chunk of a RIFF WAVE file (what OneCore synthesizes).
 pub fn parse_wav(bytes: &[u8]) -> Option<(WavFormat, &[u8])> {
     if bytes.get(0..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
@@ -172,10 +190,16 @@ mod engine {
             mark: Option<u64>,
         },
         Voice(String),
+        VoiceVerified(String, Sender<Result<String, TtsError>>),
         Rate(f64),
         Volume(f64),
         RateVerified(f64, Sender<Result<u32, TtsError>>),
         VolumeVerified(f64, Sender<Result<u16, TtsError>>),
+        SynthesizeSilent {
+            text: String,
+            generation: u64,
+            reply: Sender<Result<super::SilentSynthReceipt, TtsError>>,
+        },
     }
 
     #[derive(Default)]
@@ -321,6 +345,54 @@ mod engine {
                 .ok()
                 .and_then(|tx| tx.send(command).ok())
                 .ok_or_else(|| TtsError::SynthesisFailed("OneCore worker stopped".into()))
+        }
+
+        /// Set exact voice ID on the WinRT `SpeechSynthesizer` and return live
+        /// readback of `synth.Voice().Id()`. Never falls back by substring match.
+        pub fn set_voice_verified(&mut self, voice_id: &str) -> Result<String, TtsError> {
+            if !self.voices.iter().any(|v| v.id == voice_id) {
+                return Err(TtsError::VoiceNotFound(voice_id.to_owned()));
+            }
+            let (tx, rx) = channel();
+            self.send(Command::VoiceVerified(voice_id.to_owned(), tx))?;
+            rx.recv_timeout(Duration::from_secs(2))
+                .map_err(|_| TtsError::SynthesisFailed("OneCore voice readback timed out".into()))?
+        }
+
+        /// Synthesize `text` strictly to in-memory WAV PCM via WinRT
+        /// `SynthesizeTextToStreamAsync` without opening WASAPI or emitting
+        /// audible sound. Verifies non-zero PCM output and live voice/rate/volume.
+        pub fn synthesize_silent(
+            &mut self,
+            text: &str,
+            interrupt: bool,
+        ) -> Result<super::SilentSynthReceipt, TtsError> {
+            let generation = if interrupt {
+                self.shared.generation.fetch_add(1, Ordering::SeqCst) + 1
+            } else {
+                self.shared.generation.load(Ordering::SeqCst)
+            };
+            let clean = text.replace(['\u{001d}', '\u{001e}'], "");
+            if clean.trim().is_empty() {
+                return Err(TtsError::SynthesisFailed("empty utterance".into()));
+            }
+            let (tx, rx) = channel();
+            self.send(Command::SynthesizeSilent {
+                text: clean,
+                generation,
+                reply: tx,
+            })?;
+            rx.recv_timeout(Duration::from_secs(6)).map_err(|_| {
+                TtsError::SynthesisFailed("OneCore silent synthesis timed out".into())
+            })?
+        }
+
+        /// Bump the active generation to cancel any in-flight synthesis or
+        /// playback immediately and return the acknowledgement time in µs.
+        pub fn cancel_ack_us(&mut self) -> Result<u64, TtsError> {
+            let t0 = Instant::now();
+            self.stop()?;
+            Ok(u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX))
         }
 
         /// Set logical speaking rate (-10..=10) on the WinRT `SpeechSynthesizerOptions`
@@ -706,6 +778,91 @@ mod engine {
                         Some(Err(e)) => tracing::warn!("OneCore voice {id}: {e}"),
                         None => tracing::warn!("OneCore voice {id} not found"),
                     }
+                }
+                Command::VoiceVerified(id, reply) => {
+                    let res = SpeechSynthesizer::AllVoices()
+                        .map_err(|e| TtsError::SynthesisFailed(format!("OneCore voices: {e}")))
+                        .and_then(|voices| {
+                            let found = voices
+                                .into_iter()
+                                .find(|v| v.Id().is_ok_and(|i| i == id.as_str()))
+                                .ok_or_else(|| TtsError::VoiceNotFound(id.clone()))?;
+                            synth
+                                .SetVoice(&found)
+                                .map_err(|e| TtsError::SynthesisFailed(format!("SetVoice: {e}")))?;
+                            let actual = synth
+                                .Voice()
+                                .and_then(|v| v.Id())
+                                .map(|s| s.to_string())
+                                .map_err(|e| {
+                                    TtsError::SynthesisFailed(format!("Voice readback: {e}"))
+                                })?;
+                            if actual != id {
+                                return Err(TtsError::SynthesisFailed(
+                                    "OneCore voice readback mismatch".into(),
+                                ));
+                            }
+                            Ok(actual)
+                        });
+                    let _ = reply.send(res);
+                }
+                Command::SynthesizeSilent {
+                    text,
+                    generation,
+                    reply,
+                } => {
+                    let cancelled = || shared.generation.load(Ordering::SeqCst) != generation;
+                    let res = (|| -> Result<super::SilentSynthReceipt, TtsError> {
+                        if cancelled() {
+                            return Err(TtsError::SynthesisFailed("cancelled before start".into()));
+                        }
+                        let t0 = Instant::now();
+                        let op = start(&synth, &text).ok_or_else(|| {
+                            TtsError::SynthesisFailed("SynthesizeTextToStreamAsync failed".into())
+                        })?;
+                        let submit_us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
+                        let wav = finish(&op, &cancelled).ok_or_else(|| {
+                            TtsError::SynthesisFailed("OneCore silent synthesis aborted".into())
+                        })?;
+                        let synth_us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
+                        let (format, pcm) = parse_wav(&wav).ok_or_else(|| {
+                            TtsError::SynthesisFailed("OneCore returned invalid RIFF WAVE".into())
+                        })?;
+                        if pcm.is_empty() {
+                            return Err(TtsError::SynthesisFailed(
+                                "OneCore returned empty PCM payload".into(),
+                            ));
+                        }
+                        let voice_id = synth
+                            .Voice()
+                            .and_then(|v| v.Id())
+                            .map(|s| s.to_string())
+                            .unwrap_or_default();
+                        let opts = synth.Options().map_err(|e| {
+                            TtsError::SynthesisFailed(format!("OneCore Options: {e}"))
+                        })?;
+                        let applied_rate_milli = opts
+                            .SpeakingRate()
+                            .map(|r| (r * 1000.0).round().max(0.0) as u32)
+                            .unwrap_or(1000);
+                        let applied_volume = opts
+                            .AudioVolume()
+                            .map(|v| (v * 100.0).round().clamp(0.0, 100.0) as u16)
+                            .unwrap_or(100);
+                        Ok(super::SilentSynthReceipt {
+                            voice_id,
+                            applied_rate_milli,
+                            applied_volume,
+                            sample_rate: format.sample_rate,
+                            channels: format.channels,
+                            bits_per_sample: format.bits_per_sample,
+                            wav_bytes: wav.len(),
+                            pcm_bytes: pcm.len(),
+                            submit_us,
+                            synth_us,
+                        })
+                    })();
+                    let _ = reply.send(res);
                 }
                 Command::Rate(rate) => {
                     if let Err(e) = synth.Options().and_then(|o| o.SetSpeakingRate(rate)) {

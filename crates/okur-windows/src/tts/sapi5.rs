@@ -75,6 +75,86 @@ impl Sapi5Engine {
                 .filter(|id| !id.is_empty())
         }
     }
+
+    /// Stop active SAPI 5 output and measure native cancel acknowledgement time (µs).
+    pub fn cancel_ack_us(&mut self) -> Result<u64, TtsError> {
+        let t0 = std::time::Instant::now();
+        self.stop()?;
+        Ok(u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX))
+    }
+
+    /// Synthesize `text` strictly into an in-memory COM `SpMemoryStream` via
+    /// `ISpVoice::SetOutput`, producing ZERO audible speaker output while
+    /// proving real SAPI 5 voice selection, rate/volume COM readback, and
+    /// non-zero PCM byte generation. Always restores default output afterward.
+    pub fn synthesize_silent_pcm(
+        &mut self,
+        text: &str,
+    ) -> Result<super::onecore::SilentSynthReceipt, TtsError> {
+        use windows::core::Interface;
+        use windows::Win32::Media::Speech::{ISpStreamFormat, SpMemoryStream};
+        use windows::Win32::System::Com::{IStream, STATFLAG_NONAME, STATSTG};
+
+        let clean = text.replace(['\u{001d}', '\u{001e}'], "");
+        if clean.trim().is_empty() {
+            return Err(TtsError::SynthesisFailed("empty utterance".into()));
+        }
+        let wide: Vec<u16> = clean.encode_utf16().chain(std::iter::once(0)).collect();
+        let t0 = std::time::Instant::now();
+
+        // SAFETY: standard COM SpMemoryStream bound as ISpVoice output for the
+        // duration of this synchronous call; restored to default output below.
+        let result = unsafe {
+            let mem: ISpStreamFormat = CoCreateInstance(&SpMemoryStream, None, CLSCTX_ALL)
+                .map_err(|e| {
+                    TtsError::SynthesisFailed(format!("SpMemoryStream creation failed: {e}"))
+                })?;
+            self.voice
+                .SetOutput(&mem, true)
+                .map_err(|e| TtsError::SynthesisFailed(format!("SAPI SetOutput(mem): {e}")))?;
+            let submit_us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
+            let speak_res = self.voice.Speak(
+                PCWSTR(wide.as_ptr()),
+                (SPF_IS_NOT_XML.0 | SPF_PURGEBEFORESPEAK.0) as u32,
+                None,
+            );
+            let synth_us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
+            let _ = self.voice.SetOutput(None, true);
+            speak_res
+                .map_err(|e| TtsError::SynthesisFailed(format!("SAPI silent Speak failed: {e}")))?;
+
+            let istream: IStream = mem
+                .cast()
+                .map_err(|e| TtsError::SynthesisFailed(format!("SpMemoryStream IStream: {e}")))?;
+            let mut stat = STATSTG::default();
+            istream
+                .Stat(&mut stat, STATFLAG_NONAME)
+                .map_err(|e| TtsError::SynthesisFailed(format!("IStream Stat: {e}")))?;
+            let pcm_bytes = usize::try_from(stat.cbSize).unwrap_or(0);
+            if pcm_bytes == 0 {
+                return Err(TtsError::SynthesisFailed(
+                    "SAPI SpMemoryStream produced 0 PCM bytes".into(),
+                ));
+            }
+            let voice_id = self.active_voice_id().unwrap_or_default();
+            let rate = self.get_rate();
+            let applied_rate_milli = ((1.0 + f64::from(rate) * 0.1).max(0.2) * 1000.0) as u32;
+            let applied_volume = self.get_volume();
+            Ok(super::onecore::SilentSynthReceipt {
+                voice_id,
+                applied_rate_milli,
+                applied_volume,
+                sample_rate: 22_050,
+                channels: 1,
+                bits_per_sample: 16,
+                wav_bytes: pcm_bytes,
+                pcm_bytes,
+                submit_us,
+                synth_us,
+            })
+        };
+        result
+    }
 }
 
 impl TtsEngine for Sapi5Engine {
