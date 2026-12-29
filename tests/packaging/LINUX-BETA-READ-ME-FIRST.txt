@@ -1,0 +1,42 @@
+ALLALOUD | Linux Private-Beta Qualification Candidate (Portable Archive)
+Private-beta candidate for consenting testers — not a public release or system package.
+
+This portable archive contains the AllAloud native reader (`okur`) and native
+GTK 4 Control Center helper (`okur-ui`). AllAloud starts strictly OFF by default:
+no live reading, audio output, or X11 keyboard capture activates until you
+explicitly press "Start AllAloud Session". Keep Orca available independently at
+all times.
+
+1. Supported Environment & Wayland Notice
+   - Primary supervised vertical slice: Linux X11 (Xorg / Xvfb) with AT-SPI2
+     (`at-spi2-core`), GTK 4 (`libgtk-4-1`), and Speech Dispatcher (`speech-dispatcher`)
+     with verified offline local voices (e.g. `espeak-ng`).
+   - Wayland / Mixed XWayland sessions: AT-SPI2 diagnostics, Speech Dispatcher,
+     and Control Center launch safely, but global keyboard interception FAILS
+     CLOSED while ordinary desktop keyboard input remains FAIL-OPEN. AllAloud
+     never requests root access or `/dev/uinput` privileges.
+
+2. Verify Integrity Before Launching
+   Compare BUILD.json (architecture & source_commit) and SOURCE_COMMIT against
+   the CI receipt. Extract to a fresh local folder and verify:
+     sha256sum -c SHA256SUMS
+
+3. Launch & Safe Isolated Persistence
+   In-memory Control Center (discards settings on close):
+     ./Launch-AllAloud-Linux-Private-Beta.sh
+   Persistent isolated profile (never touches existing profiles):
+     ./Launch-AllAloud-Linux-Private-Beta.sh --isolated-profile-new /tmp/allaloud-linux-beta
+   Read-only diagnostics (X11/Wayland/AT-SPI2/Speech Dispatcher):
+     ./okur doctor
+   - Select verified offline EN/HE/RU voices, Apply settings, and press
+     "Start AllAloud Session" (15s/30s/60s bounded or Continuous) only when ready.
+   - Press "Stop Session" or "Emergency Stop (Fail-Open)" at any time to restore
+     ordinary keyboard input and retire speech/subscriptions immediately.
+
+4. Rollback & Complete Uninstall
+   Stop any active session, quit AllAloud Control Center, verify no `okur` or
+   `okur-ui` process remains, and delete this extracted folder (plus any
+   isolated profile directory you created). No systemd service, XDG autostart
+   file, root privilege, or system library is modified.
+
+Apache-2.0 and upstream MIT notices are included in this folder.

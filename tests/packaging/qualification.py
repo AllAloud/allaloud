@@ -8,11 +8,13 @@ import shutil
 import stat
 import struct
 import subprocess
+import tarfile
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 MACHINES = {"x64": 0x8664, "arm64": 0xAA64}
+ELF_MACHINES = {"x64": 0x003E, "arm64": 0x00B7}
 NOTICES = {
     "LICENSE": "LICENSE",
     "NOTICE": "NOTICE",
@@ -106,6 +108,22 @@ def pe_machine(path):
             if raw_size and (raw_offset < raw_floor or raw_offset + raw_size > size):
                 fail("PE raw section data is outside the image.")
         return machine
+
+
+def elf_machine(path):
+    """Inspect bounded ELF64 little-endian executable/PIE headers only."""
+    regular_file(path)
+    size = path.stat().st_size
+    if size < 64:
+        fail("Truncated ELF header.")
+    with path.open("rb") as f:
+        hdr = f.read(64)
+    if hdr[:4] != b"\x7fELF" or hdr[4] != 2 or hdr[5] != 1:
+        fail("Expected a 64-bit little-endian ELF binary.")
+    e_type, e_machine = struct.unpack_from("<HH", hdr, 16)
+    if e_type not in (2, 3) or e_machine not in ELF_MACHINES.values():
+        fail("Unsupported ELF type or architecture.")
+    return e_machine
 
 
 def files(stage):
@@ -277,6 +295,70 @@ def windows_beta(binary, expected, ui_binary, ui_expected, architecture, stage, 
     print(f"{digest(archive)}  {archive.name}")
 
 
+def linux_beta(binary, expected, ui_binary, ui_expected, architecture, stage, archive):
+    source = source_sha()
+    if binary.name != "okur":
+        fail("Expected the independently qualified okur ELF input.")
+    if ui_binary.name != "okur-ui":
+        fail("Expected the independently qualified okur-ui ELF input.")
+    if stage.resolve() == archive.resolve() or stage.resolve() in archive.resolve().parents:
+        fail("Archive must be outside the stage.")
+    if elf_machine(binary) != ELF_MACHINES[architecture]:
+        fail("Candidate okur ELF architecture mismatch.")
+    if elf_machine(ui_binary) != ELF_MACHINES[architecture]:
+        fail("Candidate okur-ui ELF architecture mismatch.")
+    if archive.exists() or archive.is_symlink() or not archive.parent.is_dir():
+        fail("Archive must be a new file under an existing directory.")
+    fresh_directory(stage)
+    copy_qualified(binary, expected, stage / "okur")
+    copy_qualified(ui_binary, ui_expected, stage / "okur-ui")
+    (stage / "okur").chmod(0o755)
+    (stage / "okur-ui").chmod(0o755)
+    if elf_machine(stage / "okur") != ELF_MACHINES[architecture]:
+        fail("Staged okur ELF architecture mismatch.")
+    if elf_machine(stage / "okur-ui") != ELF_MACHINES[architecture]:
+        fail("Staged okur-ui ELF architecture mismatch.")
+    launcher = stage / "Launch-AllAloud-Linux-Private-Beta.sh"
+    tracked_file("tests/packaging/Launch-AllAloud-Linux-Private-Beta.sh", launcher)
+    launcher.chmod(0o755)
+    tracked_file("docs/allaloud/linux-xa11y-capability-map-20261229.md", stage / "QUALIFICATION.md")
+    tracked_file("tests/packaging/LINUX-BETA-READ-ME-FIRST.txt", stage / "READ-ME-FIRST.txt")
+    tracked_file("assets/allaloud-mark.png", stage / "AllAloud.png")
+    notices(stage)
+    (stage / "BUILD.json").write_text(json.dumps({
+        "purpose": "private-beta-qualification-candidate-not-public-release",
+        "platform": "linux",
+        "architecture": architecture,
+        "source_commit": source,
+        "entry_point": "Launch-AllAloud-Linux-Private-Beta.sh -> okur control-center + okur-ui (GTK 4)",
+        "default_reader_state": "off-until-user-starts",
+        "supported_display_slice": "x11-with-atspi2-and-speech-dispatcher",
+        "wayland_status": "hold-fail-closed-keyboard-fail-open-ordinary-input",
+        "input_binary_sha256": expected,
+        "input_ui_binary_sha256": ui_expected,
+        "runtime_requirements": ["at-spi2-core", "libgtk-4-1", "speech-dispatcher", "espeak-ng"],
+        "system_install_or_autostart": False,
+        "native_activation_performed": False,
+    }, indent=2) + "\n", encoding="utf-8")
+    (stage / "SOURCE_COMMIT").write_text(source + "\n", encoding="ascii")
+    seal(stage)
+    with tarfile.open(archive, "x:gz") as tar:
+        for name, path in files(stage) + [(MANIFEST, stage / MANIFEST)]:
+            tar.add(path, arcname=name, recursive=False)
+    with tarfile.open(archive, "r:gz") as tar:
+        expected_files = {name: digest(path) for name, path in files(stage)}
+        expected_files[MANIFEST] = digest(stage / MANIFEST)
+        members = [m for m in tar.getmembers() if m.isfile()]
+        names = [m.name for m in members]
+        if len(names) != len(expected_files) or set(names) != set(expected_files):
+            fail("Linux archive entry inventory mismatch.")
+        for member in members:
+            extracted = tar.extractfile(member)
+            if extracted is None or hashlib.file_digest(extracted, "sha256").hexdigest() != expected_files[member.name]:
+                fail("Linux archive entry digest mismatch.")
+    print(f"{digest(archive)}  {archive.name}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -294,6 +376,14 @@ def main():
     win_beta.add_argument("--architecture", required=True, choices=MACHINES)
     win_beta.add_argument("--stage", required=True, type=Path)
     win_beta.add_argument("--archive", required=True, type=Path)
+    lin_beta = sub.add_parser("linux-beta")
+    lin_beta.add_argument("--binary", required=True, type=Path)
+    lin_beta.add_argument("--sha256", required=True)
+    lin_beta.add_argument("--ui-binary", required=True, type=Path)
+    lin_beta.add_argument("--ui-sha256", required=True)
+    lin_beta.add_argument("--architecture", required=True, choices=ELF_MACHINES)
+    lin_beta.add_argument("--stage", required=True, type=Path)
+    lin_beta.add_argument("--archive", required=True, type=Path)
     for name in ("seal", "verify", "notices"):
         command = sub.add_parser(name)
         command.add_argument("directory", type=Path)
@@ -303,6 +393,16 @@ def main():
             windows(args.binary, args.sha256, args.architecture, args.stage, args.archive)
         elif args.command == "windows-beta":
             windows_beta(
+                args.binary,
+                args.sha256,
+                args.ui_binary,
+                args.ui_sha256,
+                args.architecture,
+                args.stage,
+                args.archive,
+            )
+        elif args.command == "linux-beta":
+            linux_beta(
                 args.binary,
                 args.sha256,
                 args.ui_binary,

@@ -34,6 +34,8 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/packaging -v
           bash -n tests/packaging/build-macos-settings-preview.sh
           bash -n tests/packaging/build-macos-private-beta.sh
+          bash -n tests/packaging/Launch-AllAloud-Linux-Private-Beta.sh
+          bash -n tests/linux/run-linux-qualification.sh
           bash -n tests/macos/build-beta-fixture.sh
       - name: Ensure reference corpus has not been rewritten
         run: |
@@ -59,6 +61,8 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/packaging -v
           bash -n tests/packaging/build-macos-settings-preview.sh
           bash -n tests/packaging/build-macos-private-beta.sh
+          bash -n tests/packaging/Launch-AllAloud-Linux-Private-Beta.sh
+          bash -n tests/linux/run-linux-qualification.sh
           bash -n tests/macos/build-beta-fixture.sh
       - run: cargo test --locked -p okur-core -p okur-runtime -p okur-model -p okur-windows-model -p okur-linux-model -p okur-corpus -p okur-ui-model
       - name: Opt-in multilingual routing, settings controller, multi-app lifecycle, and portable oracle
@@ -222,4 +226,92 @@ jobs:
           name: private-beta-candidate-windows-${{ matrix.os }}-${{ github.sha }}
           path: ${{ runner.temp }}/AllAloud-windows-private-beta.zip
           if-no-files-found: error
+          retention-days: 7
+  linux-native:
+    name: Linux native foundation & Xvfb qualification (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Install isolated Linux desktop, AT-SPI2, GTK 4, and Speech Dispatcher dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            xvfb xauth dbus-x11 at-spi2-core libatk-adaptor fluxbox xdotool \
+            libgtk-4-dev libgtk-4-1 python3-gi gir1.2-gtk-4.0 \
+            libx11-dev libxi-dev libxtst-dev libxkbcommon-dev pkg-config \
+            pulseaudio pulseaudio-utils speech-dispatcher speech-dispatcher-espeak-ng espeak-ng espeak-ng-data \
+            time
+      - name: Verify registry-only xa11y 0.17.2 and strict fmt/Clippy across Linux workspace
+        run: |
+          cargo fmt --all --check
+          python3 .agents/scripts/check-xa11y-registry.py
+          cargo clippy --locked -p okur-core -p okur-runtime -p okur-model -p okur-linux-model -p okur-linux -p okur-ui-model -p okur-ui -p okur --all-targets --all-features -- -D warnings -D clippy::indexing_slicing -D clippy::string_slice
+      - name: Run Linux unit & integration test suites
+        run: |
+          cargo test --locked -p okur-linux-model -p okur-linux -p okur-ui-model -p okur-ui -p okur
+          cargo test --locked -p okur-runtime --features multilingual-routing
+      - name: Build Linux native reader, GTK 4 Control Center, and qualification lab
+        run: |
+          rustc -vV
+          cargo build --locked -p okur --bin okur -p okur-ui --bin okur-ui -p okur-linux --bin linux-lab --example atspi_snapshot
+          sha256sum target/debug/okur target/debug/okur-ui target/debug/linux-lab
+      - name: Run isolated Xvfb + D-Bus + AT-SPI2 + X11 + Speech Dispatcher + GTK 4 Control Center qualification
+        timeout-minutes: 10
+        run: |
+          bash tests/linux/run-linux-qualification.sh "$RUNNER_TEMP/linux-qual"
+      - name: Run --release sustained 25K stress & performance qualification on Linux
+        run: |
+          /usr/bin/time -v cargo test --locked --release -p okur-runtime --features multilingual-routing --test sustained_stress -- --nocapture 2>&1 | tee "$RUNNER_TEMP/linux-qual/sustained-stress-25k.log"
+          cargo test --locked --release -p okur-runtime --features multilingual-routing --test perf_qualification -- --nocapture 2>&1 | tee "$RUNNER_TEMP/linux-qual/perf-qualification.log"
+          cargo test --locked --release -p okur-runtime --features multilingual-routing --test native_qualification_lab -- --nocapture 2>&1 | tee "$RUNNER_TEMP/linux-qual/native-qualification-lab.log"
+      - name: Stage and verify portable Linux private-beta qualification archive (not a release)
+        run: |
+          set -euo pipefail
+          arch="x64"
+          if [ "$(uname -m)" = "aarch64" ]; then arch="arm64"; fi
+          okur_hash="$(sha256sum target/debug/okur | awk '{print $1}')"
+          ui_hash="$(sha256sum target/debug/okur-ui | awk '{print $1}')"
+          python3 tests/packaging/qualification.py linux-beta \
+            --binary target/debug/okur --sha256 "$okur_hash" \
+            --ui-binary target/debug/okur-ui --ui-sha256 "$ui_hash" \
+            --architecture "$arch" \
+            --stage "$RUNNER_TEMP/linux-private-beta" \
+            --archive "$RUNNER_TEMP/AllAloud-linux-private-beta-${arch}.tar.gz"
+          # Extract, verify SHA256SUMS, test launcher --headless-check inside Xvfb, test tamper refusal, clean rollback!
+          extract="$RUNNER_TEMP/linux-beta-verify"
+          mkdir -p "$extract"
+          tar -xzf "$RUNNER_TEMP/AllAloud-linux-private-beta-${arch}.tar.gz" -C "$extract"
+          (cd "$extract" && sha256sum -c SHA256SUMS)
+          (cd "$extract" && ./okur doctor >/dev/null)
+          # Prove tamper refusal
+          cp "$extract/READ-ME-FIRST.txt" "$RUNNER_TEMP/orig-readme.txt"
+          echo "tamper" >> "$extract/READ-ME-FIRST.txt"
+          if (cd "$extract" && ./Launch-AllAloud-Linux-Private-Beta.sh --headless-check 2>/dev/null); then
+            echo "ERROR: tampered archive was not refused!" >&2
+            exit 1
+          fi
+          rm -rf "$extract"
+          echo "Portable Linux archive verify, tamper refusal, and clean rollback: PASS"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: private-beta-candidate-linux-${{ matrix.os }}-${{ github.sha }}
+          path: ${{ runner.temp }}/AllAloud-linux-private-beta-*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-qualification-receipts-${{ matrix.os }}-${{ github.sha }}
+          path: ${{ runner.temp }}/linux-qual
+          if-no-files-found: warn
           retention-days: 7

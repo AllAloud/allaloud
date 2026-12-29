@@ -1,6 +1,8 @@
 """Synthetic, non-executable packaging fixtures; native programs are never run."""
 import hashlib
+import stat
 import struct
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +10,17 @@ from unittest.mock import patch
 import zipfile
 
 import qualification as q
+
+
+def fake_elf(machine=0x003E, *, e_type=3, ei_class=2, ei_data=1):
+    # Synthetic 64-bit ELF header fixture; non-executable.
+    data = bytearray(64)
+    data[:4] = b"\x7fELF"
+    data[4] = ei_class
+    data[5] = ei_data
+    data[6] = 1
+    struct.pack_into("<HH", data, 16, e_type, machine)
+    return bytes(data)
 
 
 def fake_pe(machine=0x8664, *, characteristics=2, optional_magic=0x20B, raw=512):
@@ -163,6 +176,62 @@ class Packaging(unittest.TestCase):
         self.assertIn('"default_reader_state": "off-until-user-starts"',
                       (extracted / "BUILD.json").read_text())
         (extracted / "okur-ui.exe").write_bytes(b"corrupted")
+        with self.assertRaises(ValueError):
+            q.verify(extracted)
+
+    def test_elf_architectures_and_rejections(self):
+        path = self.root / "okur"
+        for machine in q.ELF_MACHINES.values():
+            path.write_bytes(fake_elf(machine))
+            self.assertEqual(q.elf_machine(path), machine)
+        for invalid in (
+            b"\x7fELF",
+            fake_elf(0x0003),
+            fake_elf(e_type=1),
+            fake_elf(ei_class=1),
+            fake_elf(ei_data=2),
+        ):
+            path.write_bytes(invalid)
+            with self.assertRaises(ValueError):
+                q.elf_machine(path)
+
+    @patch.object(q, "source_sha", return_value="4"*40)
+    @patch.object(q, "tracked_file", side_effect=lambda source, target: target.write_text(source))
+    def test_linux_private_beta_archive_bundles_both_elfs_preserves_exec_and_detects_tamper(
+        self, _tracked, _source
+    ):
+        binary = self.root / "okur"
+        ui_binary = self.root / "okur-ui"
+        binary.write_bytes(fake_elf(0x003E))
+        ui_binary.write_bytes(fake_elf(0x003E))
+        stage = self.root / "stage-linux-x64"
+        archive = self.root / "beta-linux-x64.tar.gz"
+
+        wrong_ui = self.root / "wrong" / "okur-ui"
+        wrong_ui.parent.mkdir()
+        wrong_ui.write_bytes(fake_elf(0x00B7))
+        with self.assertRaises(ValueError):
+            q.linux_beta(
+                binary, q.digest(binary), wrong_ui, q.digest(wrong_ui), "x64", stage, archive
+            )
+        self.assertFalse(stage.exists())
+
+        q.linux_beta(
+            binary, q.digest(binary), ui_binary, q.digest(ui_binary), "x64", stage, archive
+        )
+        extracted = self.root / "linux-extract"
+        q.fresh_directory(extracted)
+        with tarfile.open(archive, "r:gz") as tar:
+            tar.extractall(extracted)
+        q.verify(extracted)
+        self.assertTrue((extracted / "okur").stat().st_mode & stat.S_IXUSR)
+        self.assertTrue((extracted / "okur-ui").stat().st_mode & stat.S_IXUSR)
+        self.assertTrue((extracted / "Launch-AllAloud-Linux-Private-Beta.sh").stat().st_mode & stat.S_IXUSR)
+        self.assertIn('"default_reader_state": "off-until-user-starts"',
+                      (extracted / "BUILD.json").read_text())
+        self.assertIn('"system_install_or_autostart": false',
+                      (extracted / "BUILD.json").read_text())
+        (extracted / "okur").write_bytes(b"tampered")
         with self.assertRaises(ValueError):
             q.verify(extracted)
 
