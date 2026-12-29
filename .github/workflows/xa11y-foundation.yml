@@ -174,14 +174,16 @@ jobs:
         run: |
           cargo test --locked -p okur-runtime --features multilingual-routing
           cargo test --locked --manifest-path research/portable-multilingual/Cargo.toml --release
-      - name: Link the actual native reader and Control Center UI (build only, never activate)
+      - name: Link the actual native reader and Control Center UI (debug + optimized release, build only, never activate)
         shell: pwsh
         run: |
           rustc -vV
           cargo build --locked -p okur --bin okur -p okur-ui --bin okur-ui
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-FileHash -Algorithm SHA256 -LiteralPath target/debug/okur.exe, target/debug/okur-ui.exe
-          foreach ($bin in @('target/debug/okur.exe', 'target/debug/okur-ui.exe')) {
+          cargo build --locked --release -p okur --bin okur -p okur-ui --bin okur-ui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-FileHash -Algorithm SHA256 -LiteralPath target/debug/okur.exe, target/debug/okur-ui.exe, target/release/okur.exe, target/release/okur-ui.exe
+          foreach ($bin in @('target/debug/okur.exe', 'target/debug/okur-ui.exe', 'target/release/okur.exe', 'target/release/okur-ui.exe')) {
             $stream = [IO.File]::OpenRead((Resolve-Path $bin).Path)
             $reader = [IO.BinaryReader]::new($stream)
             try {
@@ -205,15 +207,16 @@ jobs:
             $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $script).Path, [ref]$tokens, [ref]$parseErrors)
             if ($parseErrors.Count -ne 0) { $parseErrors | Out-String | Write-Error; exit 1 }
           }
-      - name: Stage native preflight and private-beta candidate archives (not a release)
+      - name: Stage native preflight (debug) and optimized --release private-beta candidate archives (not a public release)
         shell: pwsh
         run: |
-          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath target/debug/okur.exe).Hash.ToLowerInvariant()
-          $uiHash = (Get-FileHash -Algorithm SHA256 -LiteralPath target/debug/okur-ui.exe).Hash.ToLowerInvariant()
+          $debugHash = (Get-FileHash -Algorithm SHA256 -LiteralPath target/debug/okur.exe).Hash.ToLowerInvariant()
+          $relHash = (Get-FileHash -Algorithm SHA256 -LiteralPath target/release/okur.exe).Hash.ToLowerInvariant()
+          $relUiHash = (Get-FileHash -Algorithm SHA256 -LiteralPath target/release/okur-ui.exe).Hash.ToLowerInvariant()
           $architecture = if ($env:RUNNER_ARCH -eq 'ARM64') { 'arm64' } else { 'x64' }
-          python tests/packaging/qualification.py windows --binary target/debug/okur.exe --sha256 $hash --architecture $architecture --stage "$env:RUNNER_TEMP/windows-preflight" --archive "$env:RUNNER_TEMP/AllAloud-windows-preflight.zip"
+          python tests/packaging/qualification.py windows --binary target/debug/okur.exe --sha256 $debugHash --architecture $architecture --stage "$env:RUNNER_TEMP/windows-preflight" --archive "$env:RUNNER_TEMP/AllAloud-windows-preflight.zip"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/packaging/qualification.py windows-beta --binary target/debug/okur.exe --sha256 $hash --ui-binary target/debug/okur-ui.exe --ui-sha256 $uiHash --architecture $architecture --stage "$env:RUNNER_TEMP/windows-private-beta" --archive "$env:RUNNER_TEMP/AllAloud-windows-private-beta.zip"
+          python tests/packaging/qualification.py windows-beta --binary target/release/okur.exe --sha256 $relHash --ui-binary target/release/okur-ui.exe --ui-sha256 $relUiHash --architecture $architecture --profile release --stage "$env:RUNNER_TEMP/windows-private-beta" --archive "$env:RUNNER_TEMP/AllAloud-windows-private-beta-${architecture}-release.zip"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
@@ -223,10 +226,10 @@ jobs:
           retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
-          name: private-beta-candidate-windows-${{ matrix.os }}-${{ github.sha }}
-          path: ${{ runner.temp }}/AllAloud-windows-private-beta.zip
+          name: private-beta-candidate-windows-release-${{ matrix.os }}-${{ github.sha }}
+          path: ${{ runner.temp }}/AllAloud-windows-private-beta-*-release.zip
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
   linux-native:
     name: Linux native foundation & Xvfb qualification (${{ matrix.os }})
     strategy:

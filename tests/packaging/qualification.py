@@ -235,7 +235,7 @@ def windows(binary, expected, architecture, stage, archive):
     print(f"{digest(archive)}  {archive.name}")
 
 
-def windows_beta(binary, expected, ui_binary, ui_expected, architecture, stage, archive):
+def windows_beta(binary, expected, ui_binary, ui_expected, architecture, stage, archive, profile="unspecified"):
     source = source_sha()
     if binary.name != 'okur.exe':
         fail('Expected the independently qualified okur.exe input.')
@@ -269,6 +269,7 @@ def windows_beta(binary, expected, ui_binary, ui_expected, architecture, stage, 
         "purpose": "private-beta-candidate-not-public-release",
         "platform": "windows",
         "architecture": architecture,
+        "build_profile": profile,
         "source_commit": source,
         "entry_point": "Launch-AllAloud-Private-Beta.ps1 -> okur.exe control-center + okur-ui.exe",
         "default_reader_state": "off-until-user-starts",
@@ -374,6 +375,7 @@ def main():
     win_beta.add_argument("--ui-binary", required=True, type=Path)
     win_beta.add_argument("--ui-sha256", required=True)
     win_beta.add_argument("--architecture", required=True, choices=MACHINES)
+    win_beta.add_argument("--profile", default="unspecified", choices=("debug", "release", "unspecified"))
     win_beta.add_argument("--stage", required=True, type=Path)
     win_beta.add_argument("--archive", required=True, type=Path)
     lin_beta = sub.add_parser("linux-beta")
@@ -400,6 +402,7 @@ def main():
                 args.architecture,
                 args.stage,
                 args.archive,
+                profile=args.profile,
             )
         elif args.command == "linux-beta":
             linux_beta(
