@@ -1,0 +1,41 @@
+ALLALOUD | macOS Apple Silicon Private-Beta Candidate
+Private-beta candidate for consenting testers — not a public release.
+
+This package contains `AllAloud.app` (Apple Silicon arm64), launching the
+AllAloud Control Center backed by the unified native reader runtime.
+AllAloud starts strictly OFF by default: no reading, audio output, or keyboard
+interception begins until you explicitly press "Start AllAloud Session".
+Keep VoiceOver available independently at all times.
+
+1. Verify Integrity Before Opening
+   Compare BUILD.json and SOURCE_COMMIT to the independently reviewed CI
+   receipt, verify every SHA256SUMS entry, and verify the ad-hoc signature:
+     shasum -a 256 -c SHA256SUMS
+     codesign --verify --strict --deep "AllAloud.app"
+
+2. Signing Policy
+   This private-beta candidate is ad hoc signed, NOT Developer ID signed or
+   notarized (Developer ID signing and notarization require owner credentials).
+   Gatekeeper may decline to open an ad-hoc archive. Do not disable Gatekeeper
+   globally; use local source build or owner-authorized signing before sharing.
+
+3. First Launch, Permissions & Safe Persistence
+   - Open `AllAloud.app` (or from Terminal with persistent isolated settings):
+     "AllAloud.app/Contents/MacOS/okur-macos-ui" --control-center \
+       --isolated-profile-new /tmp/allaloud-beta-profile
+   - Only macOS Accessibility permission is needed for live sessions (System
+     Settings -> Privacy & Security -> Accessibility). Screen Recording is NOT
+     requested. Granting permission NEVER auto-starts reading or input capture.
+   - Use "Re-check Permissions & Voices", select verified local EN/HE/RU voices,
+     Apply settings, and choose "Start AllAloud Session" (15s/30s/60s bounded
+     or Continuous) only when ready.
+   - Press "Stop Session" or "Emergency Stop (Fail-Open)" at any time; press
+     Command-Q to quit.
+
+4. Rollback & Complete Uninstall
+   Stop any active session, quit AllAloud (Command-Q), confirm no `okur-macos-ui`
+   process remains, and delete this extracted folder (and any isolated profile
+   folder you created). No login item, launch agent, production profile, or
+   VoiceOver setting is modified.
+
+Apache-2.0 and upstream MIT notices are included in AllAloud.app/Contents/Resources.

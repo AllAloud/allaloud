@@ -127,6 +127,45 @@ class Packaging(unittest.TestCase):
         with self.assertRaises(ValueError):
             q.verify(extracted)
 
+    @patch.object(q, "source_sha", return_value="3"*40)
+    @patch.object(q, "tracked_file", side_effect=lambda source, target: target.write_text(source))
+    def test_windows_private_beta_archive_bundles_both_exes_and_detects_tamper(
+        self, _tracked, _source
+    ):
+        binary = self.root / "okur.exe"
+        ui_binary = self.root / "okur-ui.exe"
+        binary.write_bytes(fake_pe(0xAA64))
+        ui_binary.write_bytes(fake_pe(0xAA64))
+        stage = self.root / "stage-beta-arm64"
+        archive = self.root / "beta-arm64.zip"
+
+        # Architecture mismatch on okur-ui.exe must be refused before staging.
+        wrong_ui = self.root / "wrong" / "okur-ui.exe"
+        wrong_ui.parent.mkdir()
+        wrong_ui.write_bytes(fake_pe(0x8664))
+        with self.assertRaises(ValueError):
+            q.windows_beta(
+                binary, q.digest(binary), wrong_ui, q.digest(wrong_ui), "arm64", stage, archive
+            )
+        self.assertFalse(stage.exists())
+
+        q.windows_beta(
+            binary, q.digest(binary), ui_binary, q.digest(ui_binary), "arm64", stage, archive
+        )
+        extracted = self.root / "beta-extract"
+        q.fresh_directory(extracted)
+        with zipfile.ZipFile(archive) as bundle:
+            bundle.extractall(extracted)
+        q.verify(extracted)
+        self.assertTrue((extracted / "okur.exe").is_file())
+        self.assertTrue((extracted / "okur-ui.exe").is_file())
+        self.assertTrue((extracted / "Launch-AllAloud-Private-Beta.ps1").is_file())
+        self.assertIn('"default_reader_state": "off-until-user-starts"',
+                      (extracted / "BUILD.json").read_text())
+        (extracted / "okur-ui.exe").write_bytes(b"corrupted")
+        with self.assertRaises(ValueError):
+            q.verify(extracted)
+
 
 if __name__ == "__main__":
     unittest.main()

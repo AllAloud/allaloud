@@ -33,6 +33,7 @@ jobs:
         run: |
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/packaging -v
           bash -n tests/packaging/build-macos-settings-preview.sh
+          bash -n tests/packaging/build-macos-private-beta.sh
           bash -n tests/macos/build-beta-fixture.sh
       - name: Ensure reference corpus has not been rewritten
         run: |
@@ -57,6 +58,7 @@ jobs:
         run: |
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/packaging -v
           bash -n tests/packaging/build-macos-settings-preview.sh
+          bash -n tests/packaging/build-macos-private-beta.sh
           bash -n tests/macos/build-beta-fixture.sh
       - run: cargo test --locked -p okur-core -p okur-runtime -p okur-model -p okur-windows-model -p okur-linux-model -p okur-corpus -p okur-ui-model
       - name: Opt-in multilingual routing, settings controller, multi-app lifecycle, and portable oracle
@@ -115,11 +117,24 @@ jobs:
           set -euo pipefail
           hash="$(shasum -a 256 target/debug/okur-macos-ui | cut -d ' ' -f 1)"
           bash tests/packaging/build-macos-settings-preview.sh target/debug/okur-macos-ui "$hash" "$RUNNER_TEMP/AllAloud-settings-preview" "$RUNNER_TEMP/AllAloud-macos-settings-preview-arm64.zip"
+      - name: Stage private-beta candidate macOS AllAloud.app (build only)
+        if: matrix.os == 'macos-15'
+        run: |
+          set -euo pipefail
+          hash="$(shasum -a 256 target/debug/okur-macos-ui | cut -d ' ' -f 1)"
+          bash tests/packaging/build-macos-private-beta.sh target/debug/okur-macos-ui "$hash" "$RUNNER_TEMP/AllAloud-private-beta" "$RUNNER_TEMP/AllAloud-macos-private-beta-arm64.zip"
       - uses: actions/upload-artifact@v4
         if: matrix.os == 'macos-15'
         with:
           name: qualification-only-macos-settings-preview-arm64-${{ github.sha }}
           path: ${{ runner.temp }}/AllAloud-macos-settings-preview-arm64.zip
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'macos-15'
+        with:
+          name: private-beta-candidate-macos-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/AllAloud-macos-private-beta-arm64.zip
           if-no-files-found: error
           retention-days: 7
   windows:
@@ -155,43 +170,56 @@ jobs:
         run: |
           cargo test --locked -p okur-runtime --features multilingual-routing
           cargo test --locked --manifest-path research/portable-multilingual/Cargo.toml --release
-      - name: Link the actual native reader (build only, never activate)
+      - name: Link the actual native reader and Control Center UI (build only, never activate)
         shell: pwsh
         run: |
           rustc -vV
-          cargo build --locked -p okur --bin okur
+          cargo build --locked -p okur --bin okur -p okur-ui --bin okur-ui
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-FileHash -Algorithm SHA256 -LiteralPath target/debug/okur.exe
-          $stream = [IO.File]::OpenRead((Resolve-Path target/debug/okur.exe).Path)
-          $reader = [IO.BinaryReader]::new($stream)
-          try {
-            if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Invalid DOS signature.' }
-            $stream.Position = 0x3c
-            $stream.Position = $reader.ReadUInt32()
-            if ($reader.ReadUInt32() -ne 0x00004550) { throw 'Invalid PE signature.' }
-            $machine = $reader.ReadUInt16()
-            $expected = if ('${{ matrix.os }}' -eq 'windows-11-arm') { 0xaa64 } else { 0x8664 }
-            if ($machine -ne $expected) { throw 'Native PE architecture mismatch.' }
-          } finally {
-            $reader.Dispose()
+          Get-FileHash -Algorithm SHA256 -LiteralPath target/debug/okur.exe, target/debug/okur-ui.exe
+          foreach ($bin in @('target/debug/okur.exe', 'target/debug/okur-ui.exe')) {
+            $stream = [IO.File]::OpenRead((Resolve-Path $bin).Path)
+            $reader = [IO.BinaryReader]::new($stream)
+            try {
+              if ($reader.ReadUInt16() -ne 0x5a4d) { throw "Invalid DOS signature in $bin." }
+              $stream.Position = 0x3c
+              $stream.Position = $reader.ReadUInt32()
+              if ($reader.ReadUInt32() -ne 0x00004550) { throw "Invalid PE signature in $bin." }
+              $machine = $reader.ReadUInt16()
+              $expected = if ('${{ matrix.os }}' -eq 'windows-11-arm') { 0xaa64 } else { 0x8664 }
+              if ($machine -ne $expected) { throw "Native PE architecture mismatch in $bin." }
+            } finally {
+              $reader.Dispose()
+            }
           }
-      - name: Validate supervisor script syntax (do not run it on hosted desktop)
+      - name: Validate PowerShell launcher and supervisor script syntax (do not run on hosted desktop)
         shell: pwsh
         run: |
-          $tokens = $null
-          $parseErrors = $null
-          $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '.agents/scripts/verify-supervised-preview.ps1').Path, [ref]$tokens, [ref]$parseErrors)
-          if ($parseErrors.Count -ne 0) { $parseErrors | Out-String | Write-Error; exit 1 }
-      - name: Stage native preflight qualification inputs (not a release)
+          foreach ($script in @('.agents/scripts/verify-supervised-preview.ps1', 'tests/packaging/Launch-AllAloud-Private-Beta.ps1')) {
+            $tokens = $null
+            $parseErrors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $script).Path, [ref]$tokens, [ref]$parseErrors)
+            if ($parseErrors.Count -ne 0) { $parseErrors | Out-String | Write-Error; exit 1 }
+          }
+      - name: Stage native preflight and private-beta candidate archives (not a release)
         shell: pwsh
         run: |
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath target/debug/okur.exe).Hash.ToLowerInvariant()
+          $uiHash = (Get-FileHash -Algorithm SHA256 -LiteralPath target/debug/okur-ui.exe).Hash.ToLowerInvariant()
           $architecture = if ($env:RUNNER_ARCH -eq 'ARM64') { 'arm64' } else { 'x64' }
           python tests/packaging/qualification.py windows --binary target/debug/okur.exe --sha256 $hash --architecture $architecture --stage "$env:RUNNER_TEMP/windows-preflight" --archive "$env:RUNNER_TEMP/AllAloud-windows-preflight.zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/packaging/qualification.py windows-beta --binary target/debug/okur.exe --sha256 $hash --ui-binary target/debug/okur-ui.exe --ui-sha256 $uiHash --architecture $architecture --stage "$env:RUNNER_TEMP/windows-private-beta" --archive "$env:RUNNER_TEMP/AllAloud-windows-private-beta.zip"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
           name: qualification-only-windows-preflight-${{ matrix.os }}-${{ github.sha }}
           path: ${{ runner.temp }}/AllAloud-windows-preflight.zip
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: private-beta-candidate-windows-${{ matrix.os }}-${{ github.sha }}
+          path: ${{ runner.temp }}/AllAloud-windows-private-beta.zip
           if-no-files-found: error
           retention-days: 7

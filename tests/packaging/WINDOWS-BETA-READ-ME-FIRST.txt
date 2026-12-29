@@ -1,0 +1,42 @@
+ALLALOUD | Windows Private-Beta Candidate (Portable Archive)
+Private-beta candidate for consenting testers — not a public release or installer.
+
+This portable archive contains the AllAloud native reader (`okur.exe`) and
+native Win32 Control Center helper (`okur-ui.exe`). AllAloud starts strictly
+OFF by default: no live reading, audio output, SPI screen-reader flag, or
+keyboard hook activates until you explicitly press "Start AllAloud Session".
+Keep Narrator, NVDA, or JAWS available independently at all times.
+
+1. Verify Integrity Before Launching
+   Compare BUILD.json (architecture & source_commit) and SOURCE_COMMIT against
+   the independently reviewed CI receipt. Extract to a fresh local folder and
+   verify every SHA256SUMS entry via PowerShell Get-FileHash -Algorithm SHA256.
+   NOTE: Physical Windows x64 hardware must be qualified separately before
+   treating an x64 build as hardware-verified.
+
+2. Signing Policy
+   Unsigned portable qualification archive (Authenticode signing and installer
+   packaging require owner signing credentials). No MSI/EXE installer, UIAccess
+   elevation, or startup task is installed.
+
+3. Launch & Safe Isolated Persistence
+   From PowerShell in the extracted folder:
+     .\Launch-AllAloud-Private-Beta.ps1
+   Or with persistent isolated settings (never alters legacy profiles):
+     .\Launch-AllAloud-Private-Beta.ps1 -IsolatedProfileDir C:\TempTree\allaloud-beta
+   - Ordinary interactive Windows desktop access is used (no admin or UIAccess).
+   - Select verified local OneCore/SAPI 5 EN/HE/RU voices (online Edge/Natural
+     voices are blocked offline), Apply settings, and press "Start AllAloud
+     Session" (15s/30s/60s bounded or Continuous) only when ready.
+   - Press "Stop Session" or "Emergency Stop (Fail-Open)" at any time to release
+     input and speech immediately.
+   - Benign preflight verification remains available via
+     .\verify-supervised-preview.ps1 (PowerShell 7).
+
+4. Rollback & Complete Uninstall
+   Stop any active session, close AllAloud Control Center, confirm no `okur.exe`
+   or `okur-ui.exe` process remains, and delete this extracted folder (plus any
+   isolated profile folder you created). No registry key, startup entry, SPI
+   screen-reader flag, or system file is changed.
+
+Apache-2.0 and upstream MIT notices are included in this folder.

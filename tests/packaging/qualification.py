@@ -217,6 +217,66 @@ def windows(binary, expected, architecture, stage, archive):
     print(f"{digest(archive)}  {archive.name}")
 
 
+def windows_beta(binary, expected, ui_binary, ui_expected, architecture, stage, archive):
+    source = source_sha()
+    if binary.name != 'okur.exe':
+        fail('Expected the independently qualified okur.exe input.')
+    if ui_binary.name != 'okur-ui.exe':
+        fail('Expected the independently qualified okur-ui.exe input.')
+    if stage.resolve() == archive.resolve() or stage.resolve() in archive.resolve().parents:
+        fail('Archive must be outside the stage.')
+    if pe_machine(binary) != MACHINES[architecture]:
+        fail("Candidate okur.exe PE architecture mismatch.")
+    if pe_machine(ui_binary) != MACHINES[architecture]:
+        fail("Candidate okur-ui.exe PE architecture mismatch.")
+    if archive.exists() or archive.is_symlink() or not archive.parent.is_dir():
+        fail("Archive must be a new file under an existing directory.")
+    fresh_directory(stage)
+    copy_qualified(binary, expected, stage / "okur.exe")
+    copy_qualified(ui_binary, ui_expected, stage / "okur-ui.exe")
+    if pe_machine(stage / "okur.exe") != MACHINES[architecture]:
+        fail("Staged okur.exe PE architecture mismatch.")
+    if pe_machine(stage / "okur-ui.exe") != MACHINES[architecture]:
+        fail("Staged okur-ui.exe PE architecture mismatch.")
+    tracked_file("tests/packaging/Launch-AllAloud-Private-Beta.ps1",
+                 stage / "Launch-AllAloud-Private-Beta.ps1")
+    tracked_file(".agents/scripts/verify-supervised-preview.ps1",
+                 stage / "verify-supervised-preview.ps1")
+    tracked_file("docs/allaloud/closed-beta-acceptance-ledger-20261229.md",
+                 stage / "QUALIFICATION.md")
+    tracked_file("tests/packaging/WINDOWS-BETA-READ-ME-FIRST.txt", stage / "READ-ME-FIRST.txt")
+    tracked_file("assets/allaloud-mark.png", stage / "AllAloud.png")
+    notices(stage)
+    (stage / "BUILD.json").write_text(json.dumps({
+        "purpose": "private-beta-candidate-not-public-release",
+        "platform": "windows",
+        "architecture": architecture,
+        "source_commit": source,
+        "entry_point": "Launch-AllAloud-Private-Beta.ps1 -> okur.exe control-center + okur-ui.exe",
+        "default_reader_state": "off-until-user-starts",
+        "input_binary_sha256": expected,
+        "input_ui_binary_sha256": ui_expected,
+        "signing": "unsigned portable archive (Authenticode/installer requires owner credentials)",
+        "physical_x64_qualified": False,
+        "native_activation_performed": False,
+    }, indent=2) + "\n", encoding="utf-8")
+    (stage / "SOURCE_COMMIT").write_text(source + "\n", encoding="ascii")
+    seal(stage)
+    with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        for name, path in files(stage) + [(MANIFEST, stage / MANIFEST)]:
+            z.write(path, name)
+    with zipfile.ZipFile(archive) as z:
+        expected_files = {name: digest(path) for name, path in files(stage)}
+        expected_files[MANIFEST] = digest(stage / MANIFEST)
+        if len(z.namelist()) != len(expected_files) or set(z.namelist()) != set(expected_files):
+            fail("Archive entry inventory mismatch.")
+        for name, sha in expected_files.items():
+            with z.open(name) as entry:
+                if hashlib.file_digest(entry, "sha256").hexdigest() != sha:
+                    fail("Archive entry digest mismatch.")
+    print(f"{digest(archive)}  {archive.name}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -226,6 +286,14 @@ def main():
     win.add_argument("--architecture", required=True, choices=MACHINES)
     win.add_argument("--stage", required=True, type=Path)
     win.add_argument("--archive", required=True, type=Path)
+    win_beta = sub.add_parser("windows-beta")
+    win_beta.add_argument("--binary", required=True, type=Path)
+    win_beta.add_argument("--sha256", required=True)
+    win_beta.add_argument("--ui-binary", required=True, type=Path)
+    win_beta.add_argument("--ui-sha256", required=True)
+    win_beta.add_argument("--architecture", required=True, choices=MACHINES)
+    win_beta.add_argument("--stage", required=True, type=Path)
+    win_beta.add_argument("--archive", required=True, type=Path)
     for name in ("seal", "verify", "notices"):
         command = sub.add_parser(name)
         command.add_argument("directory", type=Path)
@@ -233,6 +301,16 @@ def main():
     try:
         if args.command == "windows":
             windows(args.binary, args.sha256, args.architecture, args.stage, args.archive)
+        elif args.command == "windows-beta":
+            windows_beta(
+                args.binary,
+                args.sha256,
+                args.ui_binary,
+                args.ui_sha256,
+                args.architecture,
+                args.stage,
+                args.archive,
+            )
         elif args.command == "seal":
             seal(args.directory)
         elif args.command == "verify":
