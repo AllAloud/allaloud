@@ -71,6 +71,9 @@ pub fn init() {
 }
 
 #[cfg(test)]
+mod xa11y_subscription_tests;
+
+#[cfg(test)]
 pub(crate) static TEST_AUDIO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Waits for `thread` to end, at most `limit`; past it the thread is left to end with the

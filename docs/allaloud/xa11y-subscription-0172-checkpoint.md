@@ -20,3 +20,7 @@ The new native test obtains its PID exclusively from a fresh, own-child syntheti
 ## Next production admission
 
 Preserve the existing native event adapter until we can prove a safe supported upstream metadata-only or pre-read protected-content policy. A possible generic upstream improvement, for owner review only: opt-in subscription snapshot policy with protected/unknown field admission checked before any content acquisition; optionally metadata-only event invalidation with stable source identity and no text/value fields. This would enable independently guarded refetch with explicit generation/owner, unknown effect, disconnect and drop semantics. Do not contact upstream without approval. Once such an API exists, qualify just one event class at a time, route exactly one authority per app/type, invalidate stale/replaced subscription epochs, and compare actual native app output, equal-text independent notifications, latency and independent stop before changing the live reader. Owner-supervised Windows/macOS speech and keyboard verification remains separate. No main merge or release.
+
+## Qualification correction
+
+Hosted run 52447582350 Windows x64 and ARM64 failed the unchanged source ratchet before compilation: a standalone integration test added a second platform cfg site. The fixture is moved under the Windows crate's existing platform gate as a test-only module, retaining all assertions and explicit invocation. The original failure remains recorded; native fixture execution was not reached in that run.

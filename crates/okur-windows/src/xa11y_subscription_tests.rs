@@ -1,6 +1,5 @@
 //! Opt-in native subscription qualification. Never attaches to a user-selected or
 //! foreground application: the test owns a fresh, synthetic process and its data.
-#![cfg(windows)]
 
 use std::error::Error;
 use std::path::PathBuf;
