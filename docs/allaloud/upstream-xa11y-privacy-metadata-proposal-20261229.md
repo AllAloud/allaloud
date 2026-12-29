@@ -65,8 +65,16 @@ Verified against a disposable git workspace initialized from unmodified publishe
 | **Windows 11 ARM64 VM** — `cargo clippy --offline -p xa11y-core -p xa11y-windows --lib -- -D warnings -A clippy::chunks_exact_to_as_chunks` | **PASS (0 warnings in all modified files**; only pre-existing rust 1.100 lint in untouched upstream `xa11y-windows/src/screenshot.rs:224`) |
 | **Windows 11 ARM64 VM** — `cargo test --offline -p xa11y-core --lib event_provider::tests` | **13/13 PASS** |
 | **Windows 11 ARM64 VM** — `cargo test --offline -p xa11y-windows --lib -- metadata_only_cache classify_uia_sensitivity ia2_sensitivity` | **3/3 new tests PASS** (`metadata_only_cache_excludes_value_name_description_and_help`, `classify_uia_sensitivity_never_degrades_unreadable_password_to_ordinary`, `ia2_sensitivity_withholds_protected_and_unknown_before_value_or_name_reads`) |
+| **Upstream `xa11y/xa11y` `main` (`9bacc9afa3cee72f10b66f1ce41aa03158c8f33f`, `v0.17.2`)** — `git apply --check` + `cargo xtask check-macos-ffi` | **PASS** (zero-conflict clean apply at repo root; `OK: xa11y-macos/src/ax.rs and ax/rich.rs use only safe_* CF/AX wrappers (37 forbidden symbols checked)`); verified zero overlapping open issues or PRs on `xa11y/xa11y` (only unrelated open issue `#790`) |
 
-## 4. Draft Upstream Branch & Submission Commands (For Owner Review Only — DO NOT RUN WITHOUT APPROVAL)
+## 4. Ready-to-Submit Upstream PR Title, Body & Commands (For Owner Review Only — DO NOT RUN WITHOUT APPROVAL)
+
+- **Proposed PR Title**: `feat(events): add EventTargetPolicy for pre-read sensitivity & metadata-only subscriptions`
+- **Proposed PR Summary**:
+  - Backwards-compatible addition (`EventTargetPolicy::FullSnapshot` remains the default on `#[non_exhaustive]` `SubscribeOptions`).
+  - Fixes pre-read password/protected value prefetch in Windows UIA desktop-root `WatchHandler` / `EventState`, Windows IA2 `snapshot()`, and macOS AX `BatchAttrs` + `handle_ax_notification`.
+  - Honors Tenet 1 (`Provider::subscribe_with_policy` returns explicit `Error::Unsupported` on backends without pre-read gating such as `xa11y-linux` and `MockProvider`) and `cargo xtask check-macos-ffi` (`safe_is_secure_event_input_enabled` in `exception_safe.m`).
+  - Includes instrumented 7-field zero-getter-call tests in `xa11y-core` plus platform unit tests in `xa11y-macos` and `xa11y-windows`.
 
 When the owner explicitly authorizes contributing this upstream to `xa11y/xa11y`:
 
@@ -76,10 +84,10 @@ git clone https://github.com/xa11y/xa11y.git /tmp/xa11y-pr-prep
 cd /tmp/xa11y-pr-prep
 git checkout -b feat/event-target-policy-pre-read-privacy
 
-# 2. Apply the verified patch (adjust -p1 if upstream workspace places crates under crates/):
-git apply --directory=crates /Users/ais/Projects/allaloud/docs/allaloud/patches/xa11y-0.17.2-pre-read-privacy.patch
+# 2. Apply the verified patch directly at repo root (verified cleanly on main 9bacc9af):
+git apply /Users/ais/Projects/allaloud/docs/allaloud/patches/xa11y-0.17.2-pre-read-privacy.patch
 
-# 3. Run upstream repository xtask guards and binding parity checks:
+# 3. Run upstream repository xtask guards, bindings parity, and workspace tests:
 cargo xtask check-macos-ffi
 cargo xtask check-bindings-parity
 cargo test --workspace
