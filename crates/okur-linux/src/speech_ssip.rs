@@ -998,12 +998,12 @@ mod tests {
         assert!(malformed_res.is_err());
         let _ = bad_handle.join();
 
-        // 2. Unresponsive server must hit the bounded SSIP_REPLY_TIMEOUT (2s) and return Err.
+        // 2. Unresponsive server must hit the bounded SSIP_REPLY_TIMEOUT (2s) during handshake and return Err.
         let (client_hang, server_hang) = UnixStream::pair().map_err(|e| e.to_string())?;
-        let mut conn = SsipConnection::from_stream(client_hang).map_err(|e| format!("{e:?}"))?;
         let t0 = Instant::now();
-        let timeout_res = conn.command("SET SELF CLIENT_NAME allaloud:test:timeout");
-        assert_eq!(timeout_res, Err(SinkError::Unavailable));
+        let timeout_res = SsipConnection::from_stream(client_hang);
+        assert_eq!(timeout_res.err(), Some(SinkError::Unavailable));
+        assert!(t0.elapsed() >= Duration::from_secs(1));
         assert!(t0.elapsed() < Duration::from_secs(5));
         drop(server_hang);
         Ok(())
