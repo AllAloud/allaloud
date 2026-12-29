@@ -1361,6 +1361,7 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "okur-core",
+ "okur-macos",
  "okur-runtime",
  "okur-ui-model",
  "serde_json",

@@ -67,7 +67,7 @@
     },
     "okur-macos-ui": {
       "kind": "program",
-      "allow": ["okur-core", "okur-runtime", "okur-ui-model"]
+      "allow": ["okur-core", "okur-runtime", "okur-ui-model", "okur-macos"]
     },
     "okur-corpus": {
       "kind": "lab",

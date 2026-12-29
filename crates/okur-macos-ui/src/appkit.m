@@ -26,7 +26,17 @@ static NSNumber *aa_number(id value) {
 
 static NSTextField *aa_label(NSString *text, CGFloat size, NSFontWeight weight) {
     NSTextField *label = [NSTextField wrappingLabelWithString:text];
-    label.font = [NSFont systemFontOfSize:size weight:weight];
+    if (@available(macOS 11.0, *)) {
+        if (size >= 18.0) {
+            label.font = [NSFont preferredFontForTextStyle:NSFontTextStyleTitle2 options:@{}];
+        } else if (size >= 14.0 && weight >= NSFontWeightSemibold) {
+            label.font = [NSFont preferredFontForTextStyle:NSFontTextStyleHeadline options:@{}];
+        } else {
+            label.font = [NSFont preferredFontForTextStyle:NSFontTextStyleBody options:@{}];
+        }
+    } else {
+        label.font = [NSFont systemFontOfSize:size weight:weight];
+    }
     label.textColor = NSColor.labelColor;
     label.selectable = NO;
     return label;
@@ -369,7 +379,21 @@ static bool aa_emit(NSDictionary *event) {
         ((NSSlider *)view).intValue = [value[@"value"] intValue];
         self.sliderValues[identifier].stringValue = [NSString stringWithFormat:@"%d", ((NSSlider *)view).intValue];
     } else if ([valueKind isEqualToString:@"text"] && [view isKindOfClass:NSTextField.class]) {
-        ((NSTextField *)view).stringValue = aa_text(value[@"value"]);
+        NSString *nextText = aa_text(value[@"value"]);
+        ((NSTextField *)view).stringValue = nextText;
+        if (([identifier isEqualToString:@"runtime.session_state"] ||
+             [identifier isEqualToString:@"preview.status"]) &&
+            nextText.length > 0 && self.window.isVisible) {
+            NSDictionary *info = @{
+                NSAccessibilityAnnouncementKey: nextText,
+                NSAccessibilityPriorityKey: @(NSAccessibilityPriorityHigh),
+            };
+            NSAccessibilityPostNotificationWithUserInfo(
+                self.window,
+                NSAccessibilityAnnouncementRequestedNotification,
+                info
+            );
+        }
     } else return NO;
     return YES;
 }
@@ -593,6 +617,80 @@ void aa_ui_list_voices(aa_ui_voice_cb cb, void *ctx) {
 bool aa_ui_ax_is_trusted(void) {
     // Strictly read-only query; never prompts or alters TCC permissions.
     return AXIsProcessTrusted() ? true : false;
+}
+
+typedef struct {
+    uint32_t total_controls;
+    uint32_t focusable_controls;
+    uint32_t unlabeled_focusable;
+    bool has_required_beta_controls;
+    bool title_is_allaloud;
+    bool passed;
+} AAA11yAuditResult;
+
+// Offscreen native AppKit accessibility audit: constructs the real NSWindow
+// and real NSControl hierarchy from `dialog_show` JSON without showing the
+// window or stealing focus, inspects real accessibilityLabel / key-view loop /
+// required AllAloud Control Center controls, and retires cleanly.
+bool aa_ui_audit_dialog_a11y(const uint8_t *bytes, size_t len, AAA11yAuditResult *out) {
+    if (!bytes || len == 0 || len > AAMaxFrame || !out) return false;
+    memset(out, 0, sizeof(*out));
+    @autoreleasepool {
+        @try {
+            NSData *data = [NSData dataWithBytes:bytes length:len];
+            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+            if (![obj isKindOfClass:NSDictionary.class]) return false;
+            NSDictionary *spec = obj[@"dialog"];
+            if (![spec isKindOfClass:NSDictionary.class]) return false;
+            AADialog *dialog = [AADialog new];
+            if (![dialog build:spec]) return false;
+
+            out->total_controls = (uint32_t)dialog.controls.count;
+            out->focusable_controls = (uint32_t)dialog.focusOrder.count;
+            out->title_is_allaloud = [dialog.window.title containsString:@"AllAloud"];
+
+            uint32_t unlabeled = 0;
+            for (NSString *ident in dialog.focusOrder) {
+                NSView *v = dialog.controls[ident];
+                NSString *lbl = v ? [v accessibilityLabel] : nil;
+                if (!lbl || lbl.length == 0) {
+                    unlabeled++;
+                }
+            }
+            out->unlabeled_focusable = unlabeled;
+
+            NSArray<NSString *> *required = @[
+                @"runtime.start_test_session",
+                @"runtime.stop_session",
+                @"runtime.emergency_stop",
+                @"runtime.recheck_readiness",
+                @"voice.default_local",
+                @"voice.rate",
+                @"voice.volume",
+                @"apply",
+                @"cancel",
+                @"ok",
+            ];
+            BOOL allReq = YES;
+            for (NSString *reqId in required) {
+                NSView *v = dialog.controls[reqId];
+                if (!v || ![v isKindOfClass:NSControl.class]) {
+                    allReq = NO;
+                    break;
+                }
+            }
+            out->has_required_beta_controls = allReq;
+            out->passed = out->title_is_allaloud
+                && out->focusable_controls >= 10
+                && out->unlabeled_focusable == 0
+                && out->has_required_beta_controls;
+            [dialog retire];
+            return out->passed;
+        } @catch (NSException *exception) {
+            (void)exception;
+            return false;
+        }
+    }
 }
 
 int aa_ui_run(bool preview) {

@@ -8,7 +8,7 @@ use okur_runtime::TtsManager;
 #[derive(Parser, Debug)]
 #[command(
     name = "okur",
-    about = "Okur: an open screen reader that keeps your JAWS muscle memory"
+    about = "AllAloud: an open, offline-first native screen reader (internal binary: okur)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -131,6 +131,21 @@ enum Commands {
     /// Silent native Windows catalog, offline availability, readback, and
     /// `okur-language` multilingual planning qualification (no audio, no hooks).
     QualifyMultilingualCatalog,
+    #[cfg(windows)]
+    /// AllAloud Private Beta Control Center backed by the single persistent
+    /// `NativeReaderRuntime` (starts strictly Off by default until started).
+    ControlCenter {
+        /// Create a fresh marker-guarded isolated AllAloud profile directory.
+        #[arg(long)]
+        isolated_profile_new: Option<String>,
+        /// Reopen an existing marker-guarded isolated AllAloud profile directory.
+        #[arg(long)]
+        isolated_profile_reopen: Option<String>,
+        /// Run automated non-GUI Control Center, live runtime, wedged-stop, and
+        /// accessibility audit check only.
+        #[arg(long)]
+        headless_check: bool,
+    },
     #[cfg(windows)]
     /// Isolated native Win32 Settings Preview surface backed by the canonical
     /// settings/multilingual profile schema (never alters live user profiles).
@@ -279,6 +294,20 @@ pub async fn main() -> i32 {
         Some(Commands::QualifyMultilingualCatalog) => {
             return crate::preview::qualify_multilingual_catalog();
         }
+        Some(Commands::ControlCenter {
+            isolated_profile_new,
+            isolated_profile_reopen,
+            headless_check,
+        }) => {
+            if *headless_check {
+                return crate::settings_preview::run_headless_check();
+            }
+            return crate::settings_preview::run_interactive(
+                isolated_profile_new.as_deref(),
+                isolated_profile_reopen.as_deref(),
+                true,
+            );
+        }
         Some(Commands::SettingsPreview {
             isolated_profile_new,
             isolated_profile_reopen,
@@ -290,6 +319,7 @@ pub async fn main() -> i32 {
             return crate::settings_preview::run_interactive(
                 isolated_profile_new.as_deref(),
                 isolated_profile_reopen.as_deref(),
+                false,
             );
         }
         Some(Commands::SupervisedSession {
@@ -460,6 +490,7 @@ pub async fn main() -> i32 {
             Commands::SupervisedPreviewCheck { .. }
             | Commands::StopPreview { .. }
             | Commands::QualifyMultilingualCatalog
+            | Commands::ControlCenter { .. }
             | Commands::SettingsPreview { .. }
             | Commands::SupervisedSession { .. }
             | Commands::SupervisedWeb { .. }

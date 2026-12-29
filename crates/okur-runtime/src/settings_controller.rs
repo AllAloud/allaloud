@@ -57,6 +57,9 @@ const CTRL_READINESS_MODE: &str = "readiness.mode";
 const CTRL_READINESS_PERMS: &str = "readiness.permissions";
 const CTRL_READINESS_RECOVERY: &str = "readiness.recovery";
 const CTRL_READINESS_UNSUPPORTED: &str = "readiness.unsupported";
+const CTRL_ONBOARDING_GUIDE: &str = "onboarding.guide";
+const CTRL_ONBOARDING_REMOVE: &str = "onboarding.uninstall";
+const CTRL_ONBOARDING_RECHECK: &str = "runtime.recheck_readiness";
 const CTRL_SESSION_STATE: &str = "runtime.session_state";
 const CTRL_SESSION_DURATION: &str = "runtime.session_duration";
 const CTRL_SESSION_START: &str = "runtime.start_test_session";
@@ -67,47 +70,109 @@ const CTRL_SESSION_EMERGENCY: &str = "runtime.emergency_stop";
 /// into the native macOS AppKit / Windows Win32 Control & Settings UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeSessionControlState {
-    /// Default state: opt-in is OFF; no reader, hook, or speech is active.
+    /// Default state: opt-in is OFF; permissions verified and ready when user starts.
     Inactive,
-    /// Explicitly activated bounded test session (never unattended global hook).
+    /// Runtime session is initializing native adapters and speech engine.
+    Starting { scope: String },
+    /// Explicitly activated bounded or continuous opt-in reading session.
     TestSessionActive { duration_secs: u64, scope: String },
-    /// Bounded session retired normally with all subscriptions/leases released.
+    /// Bounded or continuous session retired normally with all subscriptions/leases released.
     StoppedCleanly,
+    /// Required OS permission is missing; explains exact permission without auto-starting.
+    PermissionBlocked {
+        missing_permission: String,
+        guidance: String,
+    },
+    /// Runtime speech/accessibility capability is currently unavailable on this host.
+    Unavailable { reason: String },
+    /// A runtime error occurred and was contained/recovered without stranding input.
+    ErrorRecovery { reason: String, recovered: bool },
     /// Independent emergency stop retired all subscriptions, hooks, and speech.
     EmergencyStopped,
 }
 
 impl RuntimeSessionControlState {
     pub fn is_active(&self) -> bool {
-        matches!(self, Self::TestSessionActive { .. })
+        matches!(self, Self::TestSessionActive { .. } | Self::Starting { .. })
+    }
+
+    pub fn can_start(&self) -> bool {
+        matches!(
+            self,
+            Self::Inactive
+                | Self::StoppedCleanly
+                | Self::EmergencyStopped
+                | Self::ErrorRecovery {
+                    recovered: true,
+                    ..
+                }
+        )
     }
 
     pub fn summary_text(&self) -> String {
         match self {
             Self::Inactive => {
-                "Inactive (opt-in OFF by default; no live reader, audio, or global hook).".into()
+                "Ready (Off by default — no live reader, audio, or keyboard capture is active)."
+                    .into()
             }
+            Self::Starting { scope } => format!("Starting AllAloud session ({scope})…"),
+            Self::TestSessionActive {
+                duration_secs: 0,
+                scope,
+            } => format!("Active reading session (continuous until Stop; {scope})."),
             Self::TestSessionActive {
                 duration_secs,
                 scope,
-            } => format!("Active bounded test session ({duration_secs}s limit; {scope})."),
+            } => format!("Active bounded reading session ({duration_secs}s limit; {scope})."),
             Self::StoppedCleanly => {
-                "Stopped cleanly (0 active subscriptions; owner lease released).".into()
+                "Stopped cleanly (0 active subscriptions; owner lease and input released).".into()
+            }
+            Self::PermissionBlocked {
+                missing_permission,
+                guidance,
+            } => format!("Permission blocked ({missing_permission}): {guidance}"),
+            Self::Unavailable { reason } => format!("Unavailable: {reason}"),
+            Self::ErrorRecovery { reason, recovered } => {
+                if *recovered {
+                    format!("Recovered after error ({reason}); input fail-open and ready to retry.")
+                } else {
+                    format!("Error ({reason}); use Emergency Stop to guarantee recovery.")
+                }
             }
             Self::EmergencyStopped => {
-                "Emergency stopped (fail-open input; all speech/subscriptions retired).".into()
+                "Emergency stopped (fail-open input restored; all speech and subscriptions retired)."
+                    .into()
             }
         }
     }
 }
 
-/// Optional control bridge wiring the native Settings UI directly to the ONE
-/// runtime owner for explicit opt-in bounded test sessions and emergency stop.
+/// Optional control bridge wiring the native Control & Settings UI directly to
+/// the ONE runtime owner for explicit opt-in sessions, live settings reload,
+/// readiness re-checks, and unconditional emergency stop.
 pub trait RuntimeSessionControlPort {
     fn status(&self) -> RuntimeSessionControlState;
     fn start_bounded_test_session(&mut self, duration_secs: u64) -> Result<String, String>;
+    fn start_with_settings(
+        &mut self,
+        duration_secs: Option<u64>,
+        _settings: &Settings,
+    ) -> Result<String, String> {
+        self.start_bounded_test_session(duration_secs.unwrap_or(60))
+    }
+    fn reload_live_settings(&mut self, _settings: &Settings) -> Result<String, String> {
+        Ok("Settings saved; new values apply on next session start.".into())
+    }
     fn stop_session(&mut self) -> Result<String, String>;
     fn emergency_stop(&mut self) -> String;
+    fn recheck_readiness(&mut self) -> Option<RuntimeReadinessSummary> {
+        None
+    }
+    /// Whether this controller drives a real native reader runtime (true) vs
+    /// a settings-only lease stub (false). Never mislabel preview as live reader.
+    fn is_live_reader_runtime(&self) -> bool {
+        false
+    }
 }
 
 /// Single-owner, opt-in bounded test session controller backed directly by
@@ -505,11 +570,13 @@ impl CanonicalSettingsController {
         self.runtime_control.as_ref().map(|c| c.status())
     }
 
-    fn selected_duration_secs(&self) -> u64 {
+    fn selected_duration_secs(&self) -> Option<u64> {
         match self.selected_duration_idx {
-            1 => 30,
-            2 => 60,
-            _ => 15,
+            0 => Some(15),
+            1 => Some(30),
+            2 => Some(60),
+            3 => None,
+            _ => Some(15),
         }
     }
 
@@ -708,11 +775,20 @@ impl CanonicalSettingsController {
 
     fn spec(&self, id: u32) -> DialogSpec {
         let ml = self.effective_ml();
+        let is_live_beta = self
+            .runtime_control
+            .as_ref()
+            .is_some_and(|c| c.is_live_reader_runtime());
+        let notice_text = if is_live_beta {
+            "AllAloud Private Beta stays Off by default until you press Start Session. VoiceOver / NVDA / JAWS remain available independently."
+        } else {
+            "Isolated AllAloud settings preview. No live screen reader, speech or keyboard hook is active. Changes never alter your production profile."
+        };
         let mut controls = vec![control(
             "preview.notice",
             "",
             ControlKind::Message {
-                text: "Isolated settings preview. No live screen reader, speech or keyboard hook is active. Changes never alter your production profile.".into(),
+                text: notice_text.into(),
             },
             true,
         )];
@@ -720,7 +796,7 @@ impl CanonicalSettingsController {
         if let Some(readiness) = &self.readiness {
             controls.push(control(
                 "overview",
-                "Overview & Safety",
+                "Guided Setup, Permissions & Safety",
                 ControlKind::Group,
                 true,
             ));
@@ -741,6 +817,14 @@ impl CanonicalSettingsController {
                 true,
             ));
             controls.push(control(
+                CTRL_ONBOARDING_GUIDE,
+                "How activation works",
+                ControlKind::Note {
+                    text: "Granting Accessibility permission never starts reading or keyboard capture automatically. AllAloud stays Off until you press Start Session; press Stop or Emergency Stop at any time.".into(),
+                },
+                true,
+            ));
+            controls.push(control(
                 CTRL_READINESS_RECOVERY,
                 "Shortcuts & recovery",
                 ControlKind::Note {
@@ -750,9 +834,17 @@ impl CanonicalSettingsController {
             ));
             controls.push(control(
                 CTRL_READINESS_UNSUPPORTED,
-                "Not active in preview",
+                "Safety boundaries",
                 ControlKind::Note {
                     text: readiness.unsupported_notice.clone(),
+                },
+                true,
+            ));
+            controls.push(control(
+                CTRL_ONBOARDING_REMOVE,
+                "Disable & remove",
+                ControlKind::Note {
+                    text: "No login item or system service is installed. To remove AllAloud, stop any session, quit the app, and delete the extracted folder or app bundle.".into(),
                 },
                 true,
             ));
@@ -761,9 +853,14 @@ impl CanonicalSettingsController {
         if let Some(ref rt_ctrl) = self.runtime_control {
             let st = rt_ctrl.status();
             let active = st.is_active();
+            let can_start = st.can_start();
             controls.push(control(
                 "session_control",
-                "Runtime Control (Opt-In Bounded Test Session)",
+                if is_live_beta {
+                    "AllAloud Reader Session (Opt-In)"
+                } else {
+                    "Runtime Control (Opt-In Bounded Test Session)"
+                },
                 ControlKind::Group,
                 true,
             ));
@@ -777,22 +874,33 @@ impl CanonicalSettingsController {
             ));
             controls.push(control(
                 CTRL_SESSION_DURATION,
-                "Bounded test duration",
+                "Session limit",
                 ControlKind::Choice {
                     options: vec![
                         "15 seconds (bounded)".into(),
                         "30 seconds (bounded)".into(),
                         "60 seconds (bounded)".into(),
+                        "Continuous (until Stop)".into(),
                     ],
                     selected: self.selected_duration_idx,
                 },
                 !active,
             ));
             controls.push(control(
-                CTRL_SESSION_START,
-                "Start Bounded Test Session",
+                CTRL_ONBOARDING_RECHECK,
+                "Re-check Permissions & Voices",
                 ControlKind::Button { default: false },
                 !active,
+            ));
+            controls.push(control(
+                CTRL_SESSION_START,
+                if is_live_beta {
+                    "Start AllAloud Session"
+                } else {
+                    "Start Bounded Test Session"
+                },
+                ControlKind::Button { default: false },
+                can_start,
             ));
             controls.push(control(
                 CTRL_SESSION_STOP,
@@ -802,7 +910,7 @@ impl CanonicalSettingsController {
             ));
             controls.push(control(
                 CTRL_SESSION_EMERGENCY,
-                "Emergency Stop",
+                "Emergency Stop (Fail-Open)",
                 ControlKind::Button { default: false },
                 true,
             ));
@@ -1005,9 +1113,14 @@ impl CanonicalSettingsController {
             control("ok", "Done", ControlKind::Button { default: true }, true),
         ]);
 
+        let dialog_title = if is_live_beta {
+            "AllAloud Control Center"
+        } else {
+            "AllAloud Settings Preview"
+        };
         DialogSpec {
             id,
-            title: "AllAloud Settings Preview".into(),
+            title: dialog_title.into(),
             controls,
             keys: vec![],
         }
@@ -1055,9 +1168,22 @@ impl CanonicalSettingsController {
                 enabled: self.dirty(),
             },
         ];
+        if let Some(ref readiness) = self.readiness {
+            msgs.push(ToUi::DialogSet {
+                id,
+                control: CTRL_READINESS_MODE.into(),
+                value: Value::Text(readiness.mode_summary.clone()),
+            });
+            msgs.push(ToUi::DialogSet {
+                id,
+                control: CTRL_READINESS_PERMS.into(),
+                value: Value::Text(readiness.permissions_and_voices.clone()),
+            });
+        }
         if let Some(ref rt_ctrl) = self.runtime_control {
             let st = rt_ctrl.status();
             let active = st.is_active();
+            let can_start = st.can_start();
             msgs.push(ToUi::DialogSet {
                 id,
                 control: CTRL_SESSION_STATE.into(),
@@ -1070,8 +1196,13 @@ impl CanonicalSettingsController {
             });
             msgs.push(ToUi::DialogEnable {
                 id,
-                control: CTRL_SESSION_START.into(),
+                control: CTRL_ONBOARDING_RECHECK.into(),
                 enabled: !active,
+            });
+            msgs.push(ToUi::DialogEnable {
+                id,
+                control: CTRL_SESSION_START.into(),
+                enabled: can_start,
             });
             msgs.push(ToUi::DialogEnable {
                 id,
@@ -1234,10 +1365,23 @@ impl CanonicalSettingsController {
             }
         }
         self.committed = self.draft.clone();
-        self.status = if self.profile.is_some() {
-            "Applied to the isolated preview profile. No live reader changed.".into()
+        let live_note = if let Some(ref mut rt_ctrl) = self.runtime_control {
+            if rt_ctrl.status().is_active() {
+                match rt_ctrl.reload_live_settings(&self.committed) {
+                    Ok(msg) | Err(msg) => Some(msg),
+                }
+            } else {
+                None
+            }
         } else {
-            "Applied for this preview session. No live reader changed.".into()
+            None
+        };
+        self.status = if let Some(note) = live_note {
+            note
+        } else if self.profile.is_some() {
+            "Applied to the isolated AllAloud profile.".into()
+        } else {
+            "Applied for this session only.".into()
         };
         true
     }
@@ -1255,7 +1399,7 @@ impl CanonicalSettingsController {
             FromUi::DialogChanged { id, control, value } if self.active == Some(*id) => {
                 if control == CTRL_SESSION_DURATION {
                     if let Value::Selected(idx) = value {
-                        if *idx <= 2 {
+                        if *idx <= 3 {
                             self.selected_duration_idx = *idx;
                         }
                     }
@@ -1285,11 +1429,29 @@ impl CanonicalSettingsController {
                 self.status_messages(*id)
             }
             FromUi::DialogPressed { id, control }
+                if self.active == Some(*id) && control == CTRL_ONBOARDING_RECHECK =>
+            {
+                if let Some(ref mut rt_ctrl) = self.runtime_control {
+                    if let Some(updated) = rt_ctrl.recheck_readiness() {
+                        self.readiness = Some(updated);
+                    }
+                    let st = rt_ctrl.status();
+                    self.status = format!(
+                        "Re-checked permissions and local voices (session remains Off until started): {}",
+                        st.summary_text()
+                    );
+                } else {
+                    self.status = "Readiness check unavailable in settings-only mode.".into();
+                }
+                self.status_messages(*id)
+            }
+            FromUi::DialogPressed { id, control }
                 if self.active == Some(*id) && control == CTRL_SESSION_START =>
             {
                 let secs = self.selected_duration_secs();
+                let settings_snapshot = self.committed.clone();
                 if let Some(ref mut rt_ctrl) = self.runtime_control {
-                    self.status = match rt_ctrl.start_bounded_test_session(secs) {
+                    self.status = match rt_ctrl.start_with_settings(secs, &settings_snapshot) {
                         Ok(msg) | Err(msg) => msg,
                     };
                 }
