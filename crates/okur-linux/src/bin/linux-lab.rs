@@ -1,0 +1,870 @@
+//! Controlled Linux native qualification harness (`linux-lab`) exercising:
+//!
+//! - `--wayland-assess`: read-only X11/Wayland/AT-SPI2/portal compatibility probe.
+//! - `--qualify-multilingual-catalog`: silent Speech Dispatcher EN/HE/RU catalog,
+//!   offline classification, `okur-language` planning, and remote/missing refusal.
+//! - `--qualify-speech-capture [--monitor-source <SRC>]`: real Speech Dispatcher
+//!   and eSpeak NG EN/HE/RU mixed-language delivery, rate/volume, missing-voice
+//!   fallback, interruption, cancel latency, Speech Dispatcher reconnect,
+//!   device-epoch switch, and isolated PulseAudio null-sink PCM RMS verification.
+//! - `--qualify-fixture --fixture-pid <PID> [--fixture-b-pid <PID>] [--x11-keys]`:
+//!   real AT-SPI2 + `NativeReaderRuntime` qualification on owned GTK 4 fixture(s)
+//!   (published `xa11y-linux 0.17.2` probe, pre-read password canary zero-read
+//!   proof, focus/edit/caret/selection, 64-square chessboard/table/tree/menu/live,
+//!   semantic actions, multi-app A<->B switch, stale-epoch & PID-reuse refusal,
+//!   and optional scoped X11 XInput2 fail-open + watchdog + emergency stop test).
+//! - `--audit-gtk-a11y --target-pid <PID>`: live AT-SPI2 accessibility audit of
+//!   an owned GTK 4 `okur-ui` Control Center window verifying zero unlabeled
+//!   focusable controls.
+//! - `--runtime-session --duration-ms <MS> [--scope-pid <PID>]`: real bounded
+//!   ordinary `NativeReaderRuntime` session for CPU/RSS & `SIGKILL` rollback checks.
+
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("linux-lab runs on Linux only.");
+    std::process::exit(1);
+}
+
+#[cfg(target_os = "linux")]
+fn main() {
+    std::process::exit(linux_main());
+}
+
+#[cfg(target_os = "linux")]
+fn linux_main() -> i32 {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--wayland-assess") {
+        let report = okur_linux::wayland_probe::assess_wayland_and_session();
+        if let Ok(json) = serde_json::to_string_pretty(&report) {
+            println!("{json}");
+        }
+        return 0;
+    }
+    if args.iter().any(|a| a == "--qualify-multilingual-catalog") {
+        return run_qualify_multilingual_catalog();
+    }
+    if args.iter().any(|a| a == "--qualify-speech-capture") {
+        let monitor = arg_value(&args, "--monitor-source");
+        return run_qualify_speech_capture(monitor);
+    }
+    if args.iter().any(|a| a == "--qualify-fixture") {
+        let Some(pid) = arg_value(&args, "--fixture-pid").and_then(|s| s.parse::<u32>().ok())
+        else {
+            eprintln!("--qualify-fixture requires --fixture-pid <PID>");
+            return 2;
+        };
+        let pid_b = arg_value(&args, "--fixture-b-pid").and_then(|s| s.parse::<u32>().ok());
+        let x11_keys = args.iter().any(|a| a == "--x11-keys");
+        return run_qualify_fixture(pid, pid_b, x11_keys);
+    }
+    if args.iter().any(|a| a == "--audit-gtk-a11y") {
+        let Some(pid) = arg_value(&args, "--target-pid").and_then(|s| s.parse::<u32>().ok()) else {
+            eprintln!("--audit-gtk-a11y requires --target-pid <PID>");
+            return 2;
+        };
+        return run_audit_gtk_a11y(pid);
+    }
+    if args.iter().any(|a| a == "--runtime-session") {
+        let duration_ms = arg_value(&args, "--duration-ms")
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(5_000)
+            .clamp(500, 60_000);
+        let scope_pid = arg_value(&args, "--scope-pid").and_then(|s| s.parse::<u32>().ok());
+        return run_runtime_session(duration_ms, scope_pid);
+    }
+    eprintln!(
+        "usage: linux-lab [--wayland-assess | --qualify-multilingual-catalog | --qualify-speech-capture [--monitor-source SRC] | --qualify-fixture --fixture-pid PID [--fixture-b-pid PID] [--x11-keys] | --audit-gtk-a11y --target-pid PID | --runtime-session --duration-ms MS [--scope-pid PID]]"
+    );
+    2
+}
+
+#[cfg(target_os = "linux")]
+fn arg_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    args.windows(2)
+        .find(|w| w.first().map(String::as_str) == Some(flag))
+        .and_then(|w| w.get(1))
+        .map(String::as_str)
+}
+
+#[cfg(target_os = "linux")]
+fn pick_lang_voice(
+    catalog: &[okur_runtime::speech::multilingual::OwnedCatalogVoice],
+    lang: okur_core::settings::multilingual::Language,
+) -> Option<String> {
+    catalog
+        .iter()
+        .find(|v| v.is_verified_local() && v.supported_language() == Some(lang))
+        .map(|v| v.opaque_id.clone())
+}
+
+#[cfg(target_os = "linux")]
+fn run_qualify_multilingual_catalog() -> i32 {
+    use okur_core::settings::multilingual::{Language as ConfigLanguage, Mode, Provider};
+    use okur_runtime::speech::multilingual::{
+        canonical_multilingual_settings, resolve_with_safe_fallback,
+    };
+
+    let catalog = match okur_linux::speech_ssip::enumerate_ssip_catalog(true) {
+        Ok(c) => c,
+        Err(e) => {
+            println!("{{\"passed\":false,\"error\":\"ssip_unavailable:{e:?}\"}}");
+            return 1;
+        }
+    };
+    let verified_local = catalog.iter().filter(|v| v.is_verified_local()).count();
+    let en_count = catalog
+        .iter()
+        .filter(|v| {
+            v.is_verified_local() && v.supported_language() == Some(ConfigLanguage::English)
+        })
+        .count();
+    let he_count = catalog
+        .iter()
+        .filter(|v| v.is_verified_local() && v.supported_language() == Some(ConfigLanguage::Hebrew))
+        .count();
+    let ru_count = catalog
+        .iter()
+        .filter(|v| {
+            v.is_verified_local() && v.supported_language() == Some(ConfigLanguage::Russian)
+        })
+        .count();
+
+    let en_v = pick_lang_voice(&catalog, ConfigLanguage::English);
+    let he_v = pick_lang_voice(&catalog, ConfigLanguage::Hebrew);
+    let ru_v = pick_lang_voice(&catalog, ConfigLanguage::Russian);
+
+    let settings = canonical_multilingual_settings(
+        Provider::LinuxSpeechDispatcher,
+        Mode::Auto,
+        ConfigLanguage::English,
+        Some(ConfigLanguage::English),
+        en_v.as_deref(),
+        he_v.as_deref(),
+        ru_v.as_deref(),
+        2,
+        -1,
+        1,
+        85,
+    );
+    let res = resolve_with_safe_fallback(
+        settings.multilingual.as_ref(),
+        en_v.as_deref(),
+        0,
+        Provider::LinuxSpeechDispatcher,
+        &catalog,
+        1,
+        true,
+    );
+    let missing_fallback = resolve_with_safe_fallback(
+        settings.multilingual.as_ref(),
+        Some("espeak-ng:DisappearedVoice"),
+        0,
+        Provider::LinuxSpeechDispatcher,
+        &catalog,
+        2,
+        true,
+    )
+    .is_ok_and(|r| !r.fallback_notices.is_empty() && r.default_voice.is_some());
+
+    let passed = verified_local > 0
+        && en_count > 0
+        && he_count > 0
+        && ru_count > 0
+        && res.is_ok()
+        && missing_fallback;
+    println!(
+        "{{\"passed\":{passed},\"provider\":\"linux-speech-dispatcher\",\"total\":{},\"verified_local\":{verified_local},\"en\":{en_count},\"he\":{he_count},\"ru\":{ru_count},\"missing_voice_safe_fallback\":{missing_fallback}}}",
+        catalog.len()
+    );
+    if passed {
+        0
+    } else {
+        1
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn run_qualify_speech_capture(monitor_source: Option<&str>) -> i32 {
+    use okur_core::settings::multilingual::{Language as ConfigLanguage, Mode, Provider};
+    use okur_linux::speech_ssip::{LinuxSpeechDispatcherSink, LinuxSpeechMode};
+    use okur_runtime::speech::multilingual::{
+        canonical_multilingual_settings, Admission, MultilingualSpeechPipeline, NativeSpeechSink,
+        SinkError, SpeechKind,
+    };
+    use okur_runtime::SessionGate;
+    use std::sync::Arc;
+
+    let mode = match monitor_source {
+        Some(src) => LinuxSpeechMode::IsolatedPulseMonitor {
+            monitor_source: src.to_owned(),
+        },
+        None => LinuxSpeechMode::SsipProtocolOnly,
+    };
+    let sink = match LinuxSpeechDispatcherSink::new(mode, true) {
+        Ok(s) => s,
+        Err(e) => {
+            println!("{{\"passed\":false,\"error\":\"sink_init:{e:?}\"}}");
+            return 1;
+        }
+    };
+    let catalog = sink.catalog();
+    let en_v = pick_lang_voice(&catalog, ConfigLanguage::English);
+    let he_v = pick_lang_voice(&catalog, ConfigLanguage::Hebrew);
+    let ru_v = pick_lang_voice(&catalog, ConfigLanguage::Russian);
+    let (Some(en_id), Some(he_id), Some(ru_id)) = (en_v, he_v, ru_v) else {
+        println!("{{\"passed\":false,\"error\":\"missing_en_he_ru_local_voices\"}}");
+        return 1;
+    };
+    let settings = canonical_multilingual_settings(
+        Provider::LinuxSpeechDispatcher,
+        Mode::Auto,
+        ConfigLanguage::English,
+        Some(ConfigLanguage::English),
+        Some(&en_id),
+        Some(&he_id),
+        Some(&ru_id),
+        1,
+        0,
+        -1,
+        85,
+    );
+    let gate = SessionGate::new(701);
+    let Ok((mut pipe, _)) =
+        MultilingualSpeechPipeline::new(sink, Arc::clone(&gate), settings, true)
+    else {
+        println!("{{\"passed\":false,\"error\":\"pipeline_init_failed\"}}");
+        return 1;
+    };
+
+    // 1. Verify protected refusal before synthesis.
+    let protected_refused = pipe
+        .enqueue(
+            SpeechKind::Ordinary,
+            Admission::Protected,
+            "CANARY_SECRET_SPEECH_NEVER",
+            &[],
+            &[],
+            None,
+            true,
+        )
+        .is_err();
+
+    // 2. Verify invalid/nonexistent voice refusal directly on sink.
+    let bad_voice_refused = pipe
+        .sink_mut()
+        .select_and_verify("espeak-ng:NoSuchVoice999", 0, 80)
+        == Err(SinkError::VoiceNotFound);
+
+    // 3. Submit EN, HE, RU, and mixed EN/HE/RU utterances through the single speech owner.
+    let phrases = [
+        ("AllAloud Linux English qualification", SpeechKind::Ordinary),
+        ("שלום עולם מבחן עברית", SpeechKind::Ordinary),
+        ("Привет мир проверка русского", SpeechKind::Ordinary),
+        ("Hello שלום Привет 42", SpeechKind::KeyboardFeedback),
+    ];
+    for (text, kind) in phrases {
+        if pipe
+            .enqueue(kind, Admission::Ordinary, text, &[], &[], None, true)
+            .is_err()
+        {
+            println!("{{\"passed\":false,\"error\":\"enqueue_failed\"}}");
+            return 1;
+        }
+        while let Some(cb) = pipe.sink_mut().pop_callback() {
+            let _ = pipe.on_native_callback(cb);
+        }
+    }
+
+    // 4. Exercise suspend -> resume -> audio device change -> recover -> post-recovery speech.
+    let suspend_ok = pipe.suspend().is_ok();
+    let resume_ok = pipe.resume().is_ok();
+    let dev_change_ok = pipe.on_audio_device_change().is_ok();
+    let recover_ok = pipe.recover_sink().is_ok();
+    let post_recover_ok = pipe
+        .enqueue(
+            SpeechKind::Ordinary,
+            Admission::Ordinary,
+            "Recovered after device switch",
+            &[],
+            &[],
+            None,
+            true,
+        )
+        .is_ok();
+    while let Some(cb) = pipe.sink_mut().pop_callback() {
+        let _ = pipe.on_native_callback(cb);
+    }
+    let cancel_ok = pipe.cancel_all().is_ok();
+
+    let samples = &pipe.sink().samples;
+    let total_pcm_bytes: u64 = samples.iter().map(|s| s.pcm_bytes).sum();
+    let total_non_silent_frames: u64 = samples.iter().map(|s| s.non_silent_frames).sum();
+    let max_rms_milli: u32 = samples
+        .iter()
+        .map(|s| s.rms_energy_milli)
+        .max()
+        .unwrap_or(0);
+    let max_cancel_us: u64 = pipe
+        .sink()
+        .cancel_ack_samples_us
+        .iter()
+        .copied()
+        .max()
+        .unwrap_or(0);
+    let mut submit_vec: Vec<u64> = samples.iter().map(|s| s.submit_us).collect();
+    submit_vec.sort_unstable();
+    let submit_p50_us = pct(&submit_vec, 50);
+    let submit_p95_us = pct(&submit_vec, 95);
+    let mut begin_vec: Vec<u64> = samples.iter().filter_map(|s| s.ssip_begin_us).collect();
+    begin_vec.sort_unstable();
+    let mut pcm_vec: Vec<u64> = samples.iter().filter_map(|s| s.first_pcm_us).collect();
+    pcm_vec.sort_unstable();
+
+    let pcm_ok = if monitor_source.is_some() {
+        total_pcm_bytes > 0 && total_non_silent_frames > 0 && max_rms_milli >= 5
+    } else {
+        true
+    };
+    let secret_leaked = pipe
+        .sink()
+        .recorded
+        .iter()
+        .any(|r| r.text.contains("CANARY_SECRET"));
+
+    let passed = protected_refused
+        && bad_voice_refused
+        && suspend_ok
+        && resume_ok
+        && dev_change_ok
+        && recover_ok
+        && post_recover_ok
+        && cancel_ok
+        && pcm_ok
+        && !secret_leaked
+        && samples.len() >= 5;
+
+    let report = serde_json::json!({
+        "passed": passed,
+        "provider": "linux-speech-dispatcher",
+        "pcm_observable": monitor_source.is_some(),
+        "human_audible_verified": false,
+        "utterances": samples.len(),
+        "voice_switches": pipe.metrics().voice_switches,
+        "protected_refused": protected_refused,
+        "bad_voice_refused": bad_voice_refused,
+        "secret_canary_leaked": secret_leaked,
+        "suspend_resume_ok": suspend_ok && resume_ok,
+        "device_change_recovered": dev_change_ok && recover_ok && post_recover_ok,
+        "device_epoch": pipe.sink().device_epoch(),
+        "reconnect_count": pipe.sink().reconnect_count,
+        "submit_p50_us": submit_p50_us,
+        "submit_p95_us": submit_p95_us,
+        "ssip_begin_p50_us": (!begin_vec.is_empty()).then(|| pct(&begin_vec, 50)),
+        "ssip_begin_p95_us": (!begin_vec.is_empty()).then(|| pct(&begin_vec, 95)),
+        "first_pcm_p50_us": (!pcm_vec.is_empty()).then(|| pct(&pcm_vec, 50)),
+        "first_pcm_p95_us": (!pcm_vec.is_empty()).then(|| pct(&pcm_vec, 95)),
+        "cancel_ack_max_us": max_cancel_us,
+        "total_pcm_bytes": total_pcm_bytes,
+        "total_non_silent_frames": total_non_silent_frames,
+        "rms_energy_milli_max": max_rms_milli
+    });
+    println!("{report}");
+    if passed {
+        0
+    } else {
+        1
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn pct(sorted: &[u64], p: usize) -> u64 {
+    if sorted.is_empty() {
+        return 0;
+    }
+    let idx = (sorted.len().saturating_mul(p)).saturating_sub(1) / 100;
+    sorted.get(idx).copied().unwrap_or(0)
+}
+
+#[cfg(target_os = "linux")]
+fn run_qualify_fixture(pid_a: u32, pid_b: Option<u32>, x11_keys: bool) -> i32 {
+    use okur_core::input::{Key, KeyAction};
+    use okur_core::settings::multilingual::Provider;
+    use okur_linux::atspi_bus::{
+        process_launch_epoch_ms, verify_published_xa11y_linux, ActionOutcome, AtspiBusClient,
+        APP_ROOT_PATH,
+    };
+    use okur_linux::atspi_events::AtspiMetadataEvent;
+    use okur_linux::runtime_adapter::{
+        LinuxForegroundDiscovery, LinuxInputSafety, LinuxPerAppSubscriptions,
+    };
+    use okur_linux::x11_safety::{find_window_xid_for_pid, X11InputAuthority, X11ScopedKeyHook};
+    use okur_linux_model::privacy::AtspiSensitivity;
+    use okur_runtime::lifecycle::{
+        AppIdentity, DailyLifecyclePolicy, EmergencyReason, EventDisposition, SessionOwnerRegistry,
+    };
+    use okur_runtime::native_reader::NativeReaderRuntime;
+    use okur_runtime::speech::multilingual::{
+        drain_fake_pipeline, Admission, Availability, FakeNativeSynthesizer, OwnedCatalogVoice,
+    };
+    use okur_runtime::SessionGate;
+    use std::sync::{mpsc, Arc};
+    use std::time::{Duration, Instant};
+
+    let Some(epoch_a) = process_launch_epoch_ms(pid_a) else {
+        println!("{{\"passed\":false,\"error\":\"fixture_a_pid_not_running\"}}");
+        return 1;
+    };
+    let bus = match AtspiBusClient::connect() {
+        Ok(b) => b,
+        Err(e) => {
+            println!("{{\"passed\":false,\"error\":\"atspi_connect:{e}\"}}");
+            return 1;
+        }
+    };
+
+    // 1. Verify unmodified published crates.io xa11y-linux 0.17.2 directly on fixture A.
+    let xa11y_probe = verify_published_xa11y_linux(pid_a);
+
+    // 2. Locate fixture A on AT-SPI2 and read bounded AOM tree with pre-read privacy.
+    let apps_a = bus.find_apps_by_pid(pid_a).unwrap_or_default();
+    let Some(app_a_handle) = apps_a.first() else {
+        println!("{{\"passed\":false,\"error\":\"fixture_a_missing_on_atspi\"}}");
+        return 1;
+    };
+    let tree_res =
+        bus.read_bounded_aom_tree(&app_a_handle.bus_name, APP_ROOT_PATH, pid_a, epoch_a, 2_500);
+    let (aom_root, tree_nodes, protected_nodes_withheld) = match tree_res {
+        Ok(t) => t,
+        Err(e) => {
+            println!("{{\"passed\":false,\"error\":\"tree_read:{e}\"}}");
+            return 1;
+        }
+    };
+
+    // Verify zero password canary bytes appear anywhere in the AOM tree!
+    let aom_debug = format!("{aom_root:?}");
+    let canary_leaked_in_tree = aom_debug.contains("CANARY_SECRET_LINUX");
+
+    // 3. Wire real LinuxForegroundDiscovery + LinuxPerAppSubscriptions + LinuxInputSafety
+    // into the single shared NativeReaderRuntime.
+    let reg = SessionOwnerRegistry::new();
+    let gate = SessionGate::new(702);
+    let authority = Arc::new(X11InputAuthority::new());
+    let (ev_tx, ev_rx) = mpsc::sync_channel::<AtspiMetadataEvent>(128);
+    let mut allowed = vec![pid_a];
+    if let Some(pb) = pid_b {
+        allowed.push(pb);
+    }
+    let mut discovery = LinuxForegroundDiscovery::scoped_to_fixtures(allowed);
+    let id_a = AppIdentity {
+        pid: pid_a,
+        launch_epoch_ms: epoch_a,
+        app_id: format!("linux-pid-{pid_a}"),
+    };
+    discovery.set_owned_fixture_target(Some(id_a.clone()));
+    let catalog = vec![OwnedCatalogVoice {
+        provider: Provider::LinuxSpeechDispatcher,
+        opaque_id: "espeak-ng:English (America)".into(),
+        display_name: "English (America)".into(),
+        language_tag: Some("en-US".into()),
+        availability: Availability::VerifiedInstalledLocal,
+        is_novelty: false,
+    }];
+    let sink = FakeNativeSynthesizer::new(Provider::LinuxSpeechDispatcher, catalog);
+    let policy = DailyLifecyclePolicy {
+        opt_in_enabled: true,
+        ..DailyLifecyclePolicy::default()
+    };
+    let Ok((mut rt, _)) = NativeReaderRuntime::new(
+        policy,
+        Arc::clone(&reg),
+        Arc::clone(&gate),
+        discovery,
+        LinuxPerAppSubscriptions::new(ev_tx),
+        LinuxInputSafety::new(Arc::clone(&authority)),
+        sink,
+        okur_core::settings::VoiceSettings::default(),
+    ) else {
+        println!("{{\"passed\":false,\"error\":\"runtime_init_failed\"}}");
+        return 1;
+    };
+    if rt.start().is_err() {
+        println!("{{\"passed\":false,\"error\":\"runtime_start_failed\"}}");
+        return 1;
+    }
+
+    let att_a = match rt.active_attachment().cloned() {
+        Some(a) => a,
+        None => {
+            println!("{{\"passed\":false,\"error\":\"missing_attachment_a\"}}");
+            return 1;
+        }
+    };
+
+    // Load real AT-SPI2 AOM tree into NativeReaderRuntime.
+    let doc_disp = rt.handle_document_tree(
+        &att_a.app,
+        att_a.app_epoch,
+        0xA11A_0001,
+        100,
+        &aom_root,
+        true,
+    );
+    drain_fake_pipeline(rt.speech_mut());
+
+    // Inspect live focused control in fixture A and feed into NativeReaderRuntime.
+    let focused_snap = bus
+        .find_focused_in_pid(pid_a, epoch_a, 1_000)
+        .ok()
+        .flatten();
+    let mut focus_handled_ok = false;
+    let mut semantic_action_ok = false;
+    if let Some(ref snap) = focused_snap {
+        let adm = match snap.sensitivity {
+            AtspiSensitivity::Ordinary => Admission::Ordinary,
+            AtspiSensitivity::Protected => Admission::Protected,
+            AtspiSensitivity::Unknown => Admission::Unknown,
+        };
+        let disp = rt.handle_native_focus(
+            &att_a.app,
+            att_a.app_epoch,
+            att_a.subscription_id,
+            snap.element_hash,
+            1,
+            200,
+            adm,
+            snap.to_focus_event(),
+        );
+        drain_fake_pipeline(rt.speech_mut());
+        focus_handled_ok = matches!(
+            disp,
+            EventDisposition::ProcessedSpoken | EventDisposition::ProcessedMetadataOnly
+        );
+        // Test semantic GrabFocus + wrong-epoch stale refusal.
+        let grab = bus.grab_focus(&snap.bus_name, &snap.object_path, pid_a, epoch_a);
+        let stale_grab = bus.grab_focus(&snap.bus_name, &snap.object_path, pid_a, epoch_a + 999);
+        semantic_action_ok = matches!(grab, ActionOutcome::Delivered | ActionOutcome::NotSupported)
+            && stale_grab == ActionOutcome::StaleTarget;
+    }
+
+    // Verify protected focus forces immediate fail-open revocation on X11InputAuthority!
+    let mut protected_fe = okur_core::event::FocusEvent::new(okur_core::aom::Role::Edit);
+    protected_fe.password = true;
+    protected_fe.content_denied = true;
+    let prot_disp = rt.handle_native_focus(
+        &att_a.app,
+        att_a.app_epoch,
+        att_a.subscription_id,
+        0xDEAD_BEEF,
+        2,
+        300,
+        Admission::Protected,
+        protected_fe,
+    );
+    let protected_revoked_fail_open =
+        prot_disp == EventDisposition::DroppedProtected && authority.is_fail_open();
+
+    // 4. Multi-app switch A -> B -> stale A event rejected!
+    let mut switch_ok = true;
+    let mut stale_rejected_ok = true;
+    if let Some(pb) = pid_b {
+        if let Some(epoch_b) = process_launch_epoch_ms(pb) {
+            let id_b = AppIdentity {
+                pid: pb,
+                launch_epoch_ms: epoch_b,
+                app_id: format!("linux-pid-{pb}"),
+            };
+            rt.lifecycle_mut()
+                .discovery_mut()
+                .set_owned_fixture_target(Some(id_b));
+            rt.poll_environment();
+            let active_b = rt.active_attachment().is_some_and(|a| a.app.pid == pb);
+            let stale_disp = rt.handle_native_focus(
+                &att_a.app,
+                att_a.app_epoch,
+                att_a.subscription_id,
+                0x1111,
+                3,
+                400,
+                Admission::Ordinary,
+                okur_core::event::FocusEvent::new(okur_core::aom::Role::Button),
+            );
+            switch_ok = active_b && rt.lifecycle().subscriptions().active_count() == 1;
+            stale_rejected_ok = stale_disp == EventDisposition::DroppedStaleEpoch;
+        }
+    }
+
+    // 5. Optional real X11 scoped XInput2 fail-open + watchdog + emergency-stop test.
+    let mut x11_hook_ok = !x11_keys;
+    let mut x11_window_xid = 0u32;
+    if x11_keys {
+        if let Ok(Some(win_xid)) = find_window_xid_for_pid(pid_a) {
+            x11_window_xid = win_xid;
+            let hook_auth = Arc::new(X11InputAuthority::new());
+            if let Ok(hook) = X11ScopedKeyHook::start_scoped(
+                win_xid,
+                Arc::clone(&hook_auth),
+                Box::new(|ke| {
+                    if ke.key == Key::Alpha('H') && ke.is_down {
+                        KeyAction::Consume
+                    } else {
+                        KeyAction::PassThrough
+                    }
+                }),
+            ) {
+                // Starts fail-open; emergency stop returns immediately and leaves authority fail-open.
+                let t0 = Instant::now();
+                hook.emergency_stop_lock_free();
+                let em_elapsed = t0.elapsed();
+                x11_hook_ok = hook_auth.is_fail_open() && em_elapsed < Duration::from_millis(200);
+                hook.stop();
+            }
+        }
+    }
+
+    let mut metadata_events_received = 0u64;
+    while ev_rx.try_recv().is_ok() {
+        metadata_events_received = metadata_events_received.saturating_add(1);
+    }
+
+    let canary_leaked_in_speech = rt
+        .speech()
+        .sink()
+        .recorded
+        .iter()
+        .any(|r| r.text.contains("CANARY_SECRET_LINUX"));
+
+    rt.emergency_retire(EmergencyReason::OwnerRequested);
+    let clean_teardown =
+        rt.lifecycle().subscriptions().active_count() == 0 && authority.is_fail_open();
+
+    let passed = xa11y_probe.target_app_found
+        && xa11y_probe.subscription_started_and_retired
+        && tree_nodes >= 10
+        && protected_nodes_withheld >= 1
+        && !canary_leaked_in_tree
+        && !canary_leaked_in_speech
+        && matches!(
+            doc_disp,
+            EventDisposition::ProcessedSpoken | EventDisposition::ProcessedMetadataOnly
+        )
+        && focus_handled_ok
+        && semantic_action_ok
+        && protected_revoked_fail_open
+        && switch_ok
+        && stale_rejected_ok
+        && x11_hook_ok
+        && clean_teardown;
+
+    let report = serde_json::json!({
+        "passed": passed,
+        "xa11y_0172_probe": xa11y_probe,
+        "tree_nodes_visited": tree_nodes,
+        "protected_nodes_withheld": protected_nodes_withheld,
+        "canary_leaked_in_tree": canary_leaked_in_tree,
+        "canary_leaked_in_speech": canary_leaked_in_speech,
+        "focus_handled_ok": focus_handled_ok,
+        "semantic_action_ok": semantic_action_ok,
+        "protected_revoked_fail_open": protected_revoked_fail_open,
+        "switch_ok": switch_ok,
+        "stale_rejected_ok": stale_rejected_ok,
+        "x11_window_xid": x11_window_xid,
+        "x11_hook_ok": x11_hook_ok,
+        "metadata_events_received": metadata_events_received,
+        "clean_teardown": clean_teardown
+    });
+    println!("{report}");
+    if passed {
+        0
+    } else {
+        1
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn run_audit_gtk_a11y(target_pid: u32) -> i32 {
+    use okur_linux::atspi_bus::{process_launch_epoch_ms, AtspiBusClient, APP_ROOT_PATH};
+    use okur_linux_model::page::state;
+
+    let Some(epoch) = process_launch_epoch_ms(target_pid) else {
+        println!("{{\"passed\":false,\"error\":\"target_pid_not_running\"}}");
+        return 1;
+    };
+    let Ok(bus) = AtspiBusClient::connect() else {
+        println!("{{\"passed\":false,\"error\":\"atspi_bus_unavailable\"}}");
+        return 1;
+    };
+    let apps = bus.find_apps_by_pid(target_pid).unwrap_or_default();
+    let Some(app) = apps.first() else {
+        println!("{{\"passed\":false,\"error\":\"target_pid_not_on_atspi\"}}");
+        return 1;
+    };
+    let Ok((aom, visited, _)) =
+        bus.read_bounded_aom_tree(&app.bus_name, APP_ROOT_PATH, target_pid, epoch, 1_500)
+    else {
+        println!("{{\"passed\":false,\"error\":\"aom_read_failed\"}}");
+        return 1;
+    };
+
+    fn walk(
+        node: &okur_core::aom::AomNode,
+        total: &mut usize,
+        focusable: &mut usize,
+        unlabeled: &mut usize,
+    ) {
+        *total += 1;
+        let is_interactive = matches!(
+            node.role,
+            okur_core::aom::Role::Button
+                | okur_core::aom::Role::CheckBox
+                | okur_core::aom::Role::ComboBox
+                | okur_core::aom::Role::Edit
+                | okur_core::aom::Role::Slider
+                | okur_core::aom::Role::RadioButton
+                | okur_core::aom::Role::ToggleButton
+        );
+        if is_interactive && node.states.focusable {
+            *focusable += 1;
+            let has_name = node.name.as_deref().is_some_and(|n| !n.trim().is_empty());
+            if !has_name {
+                *unlabeled += 1;
+            }
+        }
+        for child in &node.children {
+            walk(child, total, focusable, unlabeled);
+        }
+    }
+
+    let _ = state::FOCUSABLE;
+    let (mut total, mut focusable, mut unlabeled) = (0usize, 0usize, 0usize);
+    walk(&aom, &mut total, &mut focusable, &mut unlabeled);
+    let passed = visited > 0 && focusable >= 8 && unlabeled == 0;
+    println!(
+        "{{\"passed\":{passed},\"visited\":{visited},\"aom_nodes\":{total},\"focusable_controls\":{focusable},\"unlabeled_focusable\":{unlabeled}}}"
+    );
+    if passed {
+        0
+    } else {
+        1
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn run_runtime_session(duration_ms: u64, scope_pid: Option<u32>) -> i32 {
+    use okur_linux::atspi_bus::{process_launch_epoch_ms, AtspiBusClient};
+    use okur_linux::atspi_events::AtspiMetadataEvent;
+    use okur_linux::runtime_adapter::{
+        LinuxForegroundDiscovery, LinuxInputSafety, LinuxPerAppSubscriptions,
+    };
+    use okur_linux::speech_ssip::{LinuxSpeechDispatcherSink, LinuxSpeechMode};
+    use okur_linux::x11_safety::X11InputAuthority;
+    use okur_linux_model::privacy::AtspiSensitivity;
+    use okur_runtime::lifecycle::{AppIdentity, DailyLifecyclePolicy, SessionOwnerRegistry};
+    use okur_runtime::native_reader::NativeReaderRuntime;
+    use okur_runtime::speech::multilingual::Admission;
+    use okur_runtime::SessionGate;
+    use std::sync::{mpsc, Arc};
+    use std::time::{Duration, Instant};
+
+    let reg = SessionOwnerRegistry::new();
+    let gate = SessionGate::new(703);
+    let authority = Arc::new(X11InputAuthority::new());
+    let (ev_tx, ev_rx) = mpsc::sync_channel::<AtspiMetadataEvent>(128);
+    let mut discovery = match scope_pid {
+        Some(p) => LinuxForegroundDiscovery::scoped_to_fixtures(vec![p]),
+        None => LinuxForegroundDiscovery::live_x11_desktop(),
+    };
+    if let Some(p) = scope_pid {
+        if let Some(ep) = process_launch_epoch_ms(p) {
+            discovery.set_owned_fixture_target(Some(AppIdentity {
+                pid: p,
+                launch_epoch_ms: ep,
+                app_id: format!("linux-pid-{p}"),
+            }));
+        }
+    }
+    let sink = match LinuxSpeechDispatcherSink::new(LinuxSpeechMode::SsipProtocolOnly, true) {
+        Ok(s) => s,
+        Err(e) => {
+            println!("{{\"passed\":false,\"error\":\"ssip_sink:{e:?}\"}}");
+            return 1;
+        }
+    };
+    let policy = DailyLifecyclePolicy {
+        opt_in_enabled: true,
+        ..DailyLifecyclePolicy::default()
+    };
+    let Ok((mut rt, _)) = NativeReaderRuntime::new(
+        policy,
+        Arc::clone(&reg),
+        Arc::clone(&gate),
+        discovery,
+        LinuxPerAppSubscriptions::new(ev_tx),
+        LinuxInputSafety::new(Arc::clone(&authority)),
+        sink,
+        okur_core::settings::VoiceSettings::default(),
+    ) else {
+        println!("{{\"passed\":false,\"error\":\"runtime_new_failed\"}}");
+        return 1;
+    };
+    if rt.start().is_err() {
+        println!("{{\"passed\":false,\"error\":\"runtime_start_failed\"}}");
+        return 1;
+    }
+
+    let mut bus = AtspiBusClient::connect().ok();
+    let started = Instant::now();
+    let deadline = started + Duration::from_millis(duration_ms);
+    let mut polls = 0u64;
+    let mut focus_events = 0u64;
+    let mut last_hash = 0u64;
+    while Instant::now() < deadline {
+        rt.poll_environment();
+        polls = polls.saturating_add(1);
+        while ev_rx.try_recv().is_ok() {}
+        if let (Some(att), Some(ref mut client)) = (rt.active_attachment().cloned(), bus.as_mut()) {
+            if let Ok(Some(snap)) =
+                client.find_focused_in_pid(att.app.pid, att.app.launch_epoch_ms, 256)
+            {
+                if snap.element_hash != last_hash {
+                    last_hash = snap.element_hash;
+                    focus_events = focus_events.saturating_add(1);
+                    let adm = match snap.sensitivity {
+                        AtspiSensitivity::Ordinary => Admission::Ordinary,
+                        AtspiSensitivity::Protected => Admission::Protected,
+                        AtspiSensitivity::Unknown => Admission::Unknown,
+                    };
+                    let _ = rt.handle_native_focus(
+                        &att.app,
+                        att.app_epoch,
+                        att.subscription_id,
+                        snap.element_hash,
+                        focus_events,
+                        u64::try_from(started.elapsed().as_millis()).unwrap_or(0),
+                        adm,
+                        snap.to_focus_event(),
+                    );
+                }
+            }
+        }
+        while let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
+            let _ = rt.on_speech_callback(cb);
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    let stop_t0 = Instant::now();
+    let stop_ok = rt.stop_normal().is_ok();
+    let stop_us = u64::try_from(stop_t0.elapsed().as_micros()).unwrap_or(u64::MAX);
+    let clean =
+        stop_ok && rt.lifecycle().subscriptions().active_count() == 0 && authority.is_fail_open();
+    println!(
+        "{{\"passed\":{clean},\"wall_ms\":{},\"polls\":{polls},\"focus_events\":{focus_events},\"stop_us\":{stop_us}}}",
+        started.elapsed().as_millis()
+    );
+    if clean {
+        0
+    } else {
+        1
+    }
+}

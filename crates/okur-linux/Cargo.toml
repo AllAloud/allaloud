@@ -5,24 +5,32 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 
-# Okur's driver for Linux (Tier 2, AGENTS.md section 1.3): its keyboard (X11, then Wayland's
-# KeyboardMonitor), AT-SPI events and reads through crates/xa11y, and speech through
-# speech-dispatcher. Built on Linux alone; elsewhere the crate is empty.
+# AllAloud's Linux native driver: focus-bound fail-open X11 keyboard safety,
+# pre-read-private AT-SPI2 adapters alongside unmodified published xa11y-linux 0.17.2,
+# Speech Dispatcher (SSIP) single speech owner, and Wayland capability assessment.
+
+[[bin]]
+name = "linux-lab"
+path = "src/bin/linux-lab.rs"
 
 [dependencies]
 okur-linux-model = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 okur-core = { workspace = true }
-okur-runtime = { workspace = true }
+okur-model = { workspace = true }
+okur-runtime = { workspace = true, features = ["multilingual-routing"] }
+okur-ui-model = { workspace = true }
 # The local time and the locale's time formats (localtime_r, nl_langinfo_l).
 libc = "0.2"
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 x11rb = { version = "0.14", default-features = false, features = ["xinput", "xkb", "xtest"] }
+xa11y = { workspace = true }
 xa11y-core = { workspace = true }
 xa11y-linux = { workspace = true }
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 tokio = { workspace = true }

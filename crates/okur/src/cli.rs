@@ -266,6 +266,46 @@ enum Commands {
         #[arg(long)]
         lease_id: Option<String>,
     },
+    #[cfg(target_os = "linux")]
+    /// Print read-only Linux X11/Wayland session, AT-SPI2, compositor/portal,
+    /// and Speech Dispatcher local voice readiness diagnostics.
+    Doctor,
+    #[cfg(target_os = "linux")]
+    /// Silent Linux Speech Dispatcher catalog, offline availability, and
+    /// `okur-language` EN/HE/RU multilingual planning qualification.
+    QualifyMultilingualCatalog,
+    #[cfg(target_os = "linux")]
+    /// AllAloud Linux Private Beta Control Center backed by the single persistent
+    /// `NativeReaderRuntime` and native GTK 4 `okur-ui` helper (starts Off by default).
+    ControlCenter {
+        /// Create a fresh marker-guarded isolated AllAloud profile directory.
+        #[arg(long)]
+        isolated_profile_new: Option<String>,
+        /// Reopen an existing marker-guarded isolated AllAloud profile directory.
+        #[arg(long)]
+        isolated_profile_reopen: Option<String>,
+        /// Run automated non-GUI Control Center, live runtime, wedged-stop, and
+        /// accessibility audit check only.
+        #[arg(long)]
+        headless_check: bool,
+        /// Qualification-only diagnostic mode (protocol-only SSIP, no audible output).
+        #[arg(long)]
+        diagnostic_capture: bool,
+    },
+    #[cfg(target_os = "linux")]
+    /// Isolated native GTK 4 Settings Preview surface backed by the canonical
+    /// settings/multilingual profile schema (never alters live user profiles).
+    SettingsPreview {
+        /// Create a fresh marker-guarded isolated settings directory.
+        #[arg(long)]
+        isolated_profile_new: Option<String>,
+        /// Reopen an existing marker-guarded isolated settings directory.
+        #[arg(long)]
+        isolated_profile_reopen: Option<String>,
+        /// Run automated non-GUI persistence, catalog, and schema check only.
+        #[arg(long)]
+        headless_check: bool,
+    },
 }
 
 fn init_logging(cli: &Cli) {
@@ -403,6 +443,47 @@ pub async fn main() -> i32 {
         }
         _ => {}
     }
+    #[cfg(target_os = "linux")]
+    match &cli.command {
+        Some(Commands::Doctor) => {
+            return crate::linux_control::run_doctor();
+        }
+        Some(Commands::QualifyMultilingualCatalog) => {
+            return crate::linux_control::run_qualify_multilingual_catalog();
+        }
+        Some(Commands::ControlCenter {
+            isolated_profile_new,
+            isolated_profile_reopen,
+            headless_check,
+            diagnostic_capture,
+        }) => {
+            if *headless_check {
+                return crate::linux_control::run_headless_check();
+            }
+            return crate::linux_control::run_interactive(
+                isolated_profile_new.as_deref(),
+                isolated_profile_reopen.as_deref(),
+                true,
+                *diagnostic_capture,
+            );
+        }
+        Some(Commands::SettingsPreview {
+            isolated_profile_new,
+            isolated_profile_reopen,
+            headless_check,
+        }) => {
+            if *headless_check {
+                return crate::linux_control::run_headless_check();
+            }
+            return crate::linux_control::run_interactive(
+                isolated_profile_new.as_deref(),
+                isolated_profile_reopen.as_deref(),
+                false,
+                false,
+            );
+        }
+        _ => {}
+    }
     init_logging(&cli);
     crate::system::init();
 
@@ -495,6 +576,13 @@ pub async fn main() -> i32 {
             | Commands::SupervisedSession { .. }
             | Commands::SupervisedWeb { .. }
             | Commands::RuntimeSession { .. },
+        ) => return 1,
+        #[cfg(target_os = "linux")]
+        Some(
+            Commands::Doctor
+            | Commands::QualifyMultilingualCatalog
+            | Commands::ControlCenter { .. }
+            | Commands::SettingsPreview { .. },
         ) => return 1,
         None => {
             println!("No command specified. Use `okur --help` for available options.");

@@ -45,6 +45,7 @@ pub enum Provider {
     MacAvSpeech,
     WindowsSapi5,
     WindowsOneCore,
+    LinuxSpeechDispatcher,
 }
 
 impl Provider {
@@ -53,6 +54,7 @@ impl Provider {
             Self::MacAvSpeech => "macos-avspeech",
             Self::WindowsSapi5 => "windows-sapi5",
             Self::WindowsOneCore => "windows-onecore",
+            Self::LinuxSpeechDispatcher => "linux-speech-dispatcher",
         }
     }
 }

@@ -81,6 +81,31 @@ pub enum Notification {
     Mark(String),
 }
 
+/// Maximum reply lines accepted from a single SSIP command reply to bound memory
+/// against malformed or runaway servers.
+pub const MAX_SSIP_REPLY_LINES: usize = 4096;
+
+/// Maximum length in bytes accepted for a single SSIP protocol line.
+pub const MAX_SSIP_LINE_BYTES: usize = 8192;
+
+/// Parsed SSIP 7xx event carrying message and client identity so stale
+/// notifications from cancelled/superseded utterances are rejected cleanly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SsipNotificationEvent {
+    pub msg_id: Option<u64>,
+    pub client_id: Option<u64>,
+    pub kind: Notification,
+}
+
+/// One voice entry parsed from SSIP `LIST SYNTHESIS_VOICES`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SsipVoiceRow {
+    pub name: String,
+    pub language_raw: String,
+    pub variant: String,
+    pub normalized_bcp47: Option<String>,
+}
+
 /// The notification a reply of code 700 to 705 is; `lines` are its lines before the last (the
 /// message id, the client id, and for a mark its name).
 pub fn notification(code: u16, lines: &[String]) -> Option<Notification> {
@@ -93,6 +118,108 @@ pub fn notification(code: u16, lines: &[String]) -> Option<Notification> {
         705 => Notification::Resume,
         _ => return None,
     })
+}
+
+/// Parse an SSIP 7xx notification retaining its `msg_id` and `client_id`.
+pub fn parse_notification_event(code: u16, lines: &[String]) -> Option<SsipNotificationEvent> {
+    let kind = notification(code, lines)?;
+    let msg_id = lines.first().and_then(|s| s.trim().parse::<u64>().ok());
+    let client_id = lines.get(1).and_then(|s| s.trim().parse::<u64>().ok());
+    Some(SsipNotificationEvent {
+        msg_id,
+        client_id,
+        kind,
+    })
+}
+
+/// Parse the queued message id from a `225 OK MESSAGE QUEUED` reply.
+pub fn parse_queued_message_id(lines: &[String]) -> Option<u64> {
+    if lines.len() < 2 {
+        return None;
+    }
+    lines.first()?.trim().parse::<u64>().ok()
+}
+
+/// Normalize a Speech Dispatcher / eSpeak NG language tag (e.g. `en`, `en-us`,
+/// `en-gb`, `en-029`, `he`, `he-il`, `iw`, `ru`, `ru-ru`, `en+f2`) into a
+/// canonical BCP-47 tag suitable for `okur_core::settings::multilingual::Language::from_locale`.
+pub fn normalize_ssip_locale(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    // Strip eSpeak NG voice variant suffixes like `+f2` / `+m1` and encoding suffixes.
+    let base = trimmed
+        .split(['+', '@', '.'])
+        .next()
+        .unwrap_or("")
+        .replace('_', "-");
+    let mut parts = base.split('-').filter(|p| !p.is_empty());
+    let lang = parts.next()?.to_ascii_lowercase();
+    let region_or_variant = parts.next();
+    match lang.as_str() {
+        "en" => {
+            if let Some(sub) = region_or_variant {
+                if sub.len() == 2 && sub.chars().all(|c| c.is_ascii_alphabetic()) {
+                    return Some(format!("en-{}", sub.to_ascii_uppercase()));
+                }
+                if sub.len() == 3 && sub.chars().all(|c| c.is_ascii_digit()) {
+                    return Some(format!("en-{sub}"));
+                }
+            }
+            Some("en-US".to_owned())
+        }
+        "he" | "iw" => Some("he-IL".to_owned()),
+        "ru" => Some("ru-RU".to_owned()),
+        other
+            if (2..=3).contains(&other.len()) && other.chars().all(|c| c.is_ascii_alphabetic()) =>
+        {
+            match region_or_variant {
+                Some(sub) if sub.len() == 2 && sub.chars().all(|c| c.is_ascii_alphabetic()) => {
+                    Some(format!("{other}-{}", sub.to_ascii_uppercase()))
+                }
+                _ => Some(other.to_owned()),
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Parse `LIST SYNTHESIS_VOICES` reply lines (excluding the trailing `249 OK` line).
+pub fn parse_voice_list(lines: &[String]) -> Vec<SsipVoiceRow> {
+    let count = lines.len().saturating_sub(1);
+    lines
+        .iter()
+        .take(count)
+        .filter_map(|line| {
+            let mut parts = line.split('\t');
+            let name = parts.next()?.trim();
+            if name.is_empty() || name.chars().any(char::is_control) {
+                return None;
+            }
+            let language_raw = parts.next().unwrap_or("").trim().to_owned();
+            let variant = parts.next().unwrap_or("").trim().to_owned();
+            let normalized_bcp47 = normalize_ssip_locale(&language_raw);
+            Some(SsipVoiceRow {
+                name: name.to_owned(),
+                language_raw,
+                variant,
+                normalized_bcp47,
+            })
+        })
+        .collect()
+}
+
+/// Parse `LIST OUTPUT_MODULES` reply lines (excluding the trailing `250 OK` line).
+pub fn parse_output_modules(lines: &[String]) -> Vec<String> {
+    let count = lines.len().saturating_sub(1);
+    lines
+        .iter()
+        .take(count)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+        .map(str::to_owned)
+        .collect()
 }
 
 #[cfg(test)]
@@ -160,5 +287,60 @@ mod tests {
         );
         assert_eq!(notification(702, &lines), Some(Notification::End));
         assert_eq!(notification(225, &lines), None);
+        assert_eq!(
+            parse_notification_event(701, &lines),
+            Some(SsipNotificationEvent {
+                msg_id: Some(21),
+                client_id: Some(3),
+                kind: Notification::Begin,
+            })
+        );
+        assert_eq!(
+            parse_queued_message_id(&["42".into(), "OK MESSAGE QUEUED".into()]),
+            Some(42)
+        );
+        assert_eq!(parse_queued_message_id(&["OK".into()]), None);
+    }
+
+    #[test]
+    fn normalizes_espeak_and_ssip_locales_and_voice_lists() {
+        assert_eq!(normalize_ssip_locale("en-us").as_deref(), Some("en-US"));
+        assert_eq!(normalize_ssip_locale("en-gb").as_deref(), Some("en-GB"));
+        assert_eq!(normalize_ssip_locale("en-029").as_deref(), Some("en-029"));
+        assert_eq!(normalize_ssip_locale("en").as_deref(), Some("en-US"));
+        assert_eq!(normalize_ssip_locale("en+f3").as_deref(), Some("en-US"));
+        assert_eq!(normalize_ssip_locale("he").as_deref(), Some("he-IL"));
+        assert_eq!(normalize_ssip_locale("iw").as_deref(), Some("he-IL"));
+        assert_eq!(normalize_ssip_locale("ru").as_deref(), Some("ru-RU"));
+        assert_eq!(normalize_ssip_locale("ru-ru").as_deref(), Some("ru-RU"));
+        assert_eq!(normalize_ssip_locale("none"), None);
+        assert_eq!(normalize_ssip_locale(""), None);
+
+        let rows = parse_voice_list(&[
+            "English (America)\ten-us\tnone".into(),
+            "Hebrew\the\tnone".into(),
+            "Russian\tru\tnone".into(),
+            "OK VOICE LIST SENT".into(),
+        ]);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            rows.first().and_then(|r| r.normalized_bcp47.as_deref()),
+            Some("en-US")
+        );
+        assert_eq!(
+            rows.get(1).and_then(|r| r.normalized_bcp47.as_deref()),
+            Some("he-IL")
+        );
+        assert_eq!(
+            rows.get(2).and_then(|r| r.normalized_bcp47.as_deref()),
+            Some("ru-RU")
+        );
+
+        let modules = parse_output_modules(&[
+            "espeak-ng".into(),
+            "dummy".into(),
+            "OK OUTPUT MODULES LIST SENT".into(),
+        ]);
+        assert_eq!(modules, vec!["espeak-ng", "dummy"]);
     }
 }

@@ -21,10 +21,10 @@ pub use pipeline::{
     SpeechPriority, VerifiedTuning, MAX_CHILDREN_PER_UTTERANCE, MAX_PIPELINE_QUEUE,
 };
 pub use profile::{
-    classify_macos_avspeech_availability, classify_windows_onecore_availability,
-    classify_windows_sapi5_availability, resolve_with_safe_fallback, Availability, CatalogVoice,
-    FallbackAction, OwnedCatalogVoice, ResolvedVoiceBinding, SafeProfileResolution,
-    VoiceFallbackNotice, VoiceStatus,
+    classify_linux_ssip_availability, classify_macos_avspeech_availability,
+    classify_windows_onecore_availability, classify_windows_sapi5_availability,
+    resolve_with_safe_fallback, Availability, CatalogVoice, FallbackAction, OwnedCatalogVoice,
+    ResolvedVoiceBinding, SafeProfileResolution, VoiceFallbackNotice, VoiceStatus,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

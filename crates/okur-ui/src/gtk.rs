@@ -659,12 +659,13 @@ impl Ui {
             return;
         }
         let id = spec.id;
+        let tall = spec.controls.len() > 14;
         // A dialog box to the accessibility bus, as Windows' dialog is: "Links List dialog".
         let window = gtk::Window::builder()
             .accessible_role(gtk::AccessibleRole::Dialog)
             .build();
         window.set_title(Some(&spec.title));
-        window.set_default_size(480, -1);
+        window.set_default_size(if tall { 600 } else { 480 }, if tall { 680 } else { -1 });
         let setting = Rc::new(Cell::new(false));
         let outer = margined_box();
         let Built {
@@ -672,7 +673,16 @@ impl Ui {
             labels,
             first,
         } = build_controls(ui, id, &spec.controls, &outer, &window, &setting);
-        window.set_child(Some(&outer));
+        if tall {
+            let scrolled = gtk::ScrolledWindow::new();
+            scrolled.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+            scrolled.set_propagate_natural_height(true);
+            scrolled.set_max_content_height(680);
+            scrolled.set_child(Some(&outer));
+            window.set_child(Some(&scrolled));
+        } else {
+            window.set_child(Some(&outer));
+        }
         Ui::closing(ui, &window, id);
         ui.dialogs.borrow_mut().insert(
             id,
@@ -1499,6 +1509,8 @@ fn build(
             choice.set_selected(u32::try_from(*selected).unwrap_or(u32::MAX));
             choose_by_arrows(&choice);
             let label = field_label(&control.label, &choice);
+            choice.update_property(&[gtk::accessible::Property::Label(&plain(&control.label))]);
+            choice.update_relation(&[gtk::accessible::Relation::LabelledBy(&[label.upcast_ref()])]);
             let setting = Rc::clone(setting);
             choice.connect_selected_notify(move |d| {
                 let i = usize::try_from(d.selected()).unwrap_or(usize::MAX);
@@ -1546,6 +1558,8 @@ fn build(
             );
             scale.set_value(f64::from(*value));
             let label = field_label(&control.label, &scale);
+            scale.update_property(&[gtk::accessible::Property::Label(&plain(&control.label))]);
+            scale.update_relation(&[gtk::accessible::Relation::LabelledBy(&[label.upcast_ref()])]);
             let setting = Rc::clone(setting);
             scale.connect_value_changed(move |s| {
                 // A slider's value is a whole number from its min to its max.
@@ -1559,6 +1573,7 @@ fn build(
         }
         ControlKind::Button { default } => {
             let button = gtk::Button::with_mnemonic(&mnemonic(&control.label));
+            button.update_property(&[gtk::accessible::Property::Label(&plain(&control.label))]);
             if *default {
                 window.set_default_widget(Some(&button));
             }
@@ -1989,6 +2004,8 @@ fn build(
             view.set_wrap_mode(gtk::WrapMode::Word);
             view.buffer().set_text(text);
             let label = field_label(&control.label, &view);
+            view.update_property(&[gtk::accessible::Property::Label(&plain(&control.label))]);
+            view.update_relation(&[gtk::accessible::Relation::LabelledBy(&[label.upcast_ref()])]);
             place.append(&label);
             place.append(&view);
             (Shown::Note(view), Some(label))

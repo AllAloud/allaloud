@@ -21,6 +21,7 @@ pub mod state {
     pub const ACTIVE: u32 = 1;
     pub const BUSY: u32 = 3;
     pub const CHECKED: u32 = 4;
+    pub const DEFUNCT: u32 = 5;
     pub const EDITABLE: u32 = 7;
     pub const ENABLED: u32 = 8;
     pub const EXPANDABLE: u32 = 9;
@@ -33,7 +34,10 @@ pub mod state {
     pub const PRESSED: u32 = 20;
     pub const SELECTABLE: u32 = 22;
     pub const SELECTED: u32 = 23;
+    pub const SENSITIVE: u32 = 24;
+    pub const SHOWING: u32 = 25;
     pub const VERTICAL: u32 = 29;
+    pub const VISIBLE: u32 = 30;
     pub const INDETERMINATE: u32 = 32;
     pub const REQUIRED: u32 = 33;
     pub const INVALID_ENTRY: u32 = 36;

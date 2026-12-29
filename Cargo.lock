@@ -1322,14 +1322,17 @@ dependencies = [
  "okur-linux-model",
  "okur-model",
  "okur-runtime",
+ "okur-ui-model",
  "serde",
  "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "x11rb",
+ "xa11y",
  "xa11y-core",
  "xa11y-linux",
+ "zbus",
 ]
 
 [[package]]

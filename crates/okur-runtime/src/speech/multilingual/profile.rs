@@ -109,6 +109,68 @@ pub fn classify_macos_avspeech_availability(verified_local: bool) -> Availabilit
     }
 }
 
+/// Classify a Linux Speech Dispatcher (SSIP) voice strictly by verified offline
+/// local synthesis module eligibility. Never admits cloud/online endpoints or
+/// Speech Dispatcher's non-speaking `dummy` module as verified local voices.
+pub fn classify_linux_ssip_availability(
+    output_module: &str,
+    voice_id: &str,
+    variant: &str,
+) -> Availability {
+    let module_lower = output_module.trim().to_ascii_lowercase();
+    let id_lower = voice_id.trim().to_ascii_lowercase();
+    let variant_lower = variant.trim().to_ascii_lowercase();
+    if id_lower.is_empty()
+        || voice_id.len() > 1024
+        || voice_id.chars().any(char::is_control)
+        || module_lower.is_empty()
+    {
+        return Availability::Unknown;
+    }
+    if id_lower.contains("http://")
+        || id_lower.contains("https://")
+        || id_lower.contains("online")
+        || id_lower.contains("cloud")
+        || id_lower.contains("edge-")
+        || module_lower.contains("cloud")
+        || module_lower.contains("online")
+        || module_lower.contains("google")
+        || module_lower.contains("azure")
+        || module_lower.contains("polly")
+        || module_lower.contains("elevenlabs")
+        || module_lower.contains("openai")
+        || variant_lower.contains("online")
+        || variant_lower.contains("cloud")
+    {
+        return Availability::RemoteOnly;
+    }
+    if module_lower == "dummy" || id_lower == "dummy" {
+        return Availability::Unknown;
+    }
+    let verified_local_module = matches!(
+        module_lower.as_str(),
+        "espeak-ng"
+            | "espeak-ng-mbrola"
+            | "espeak-ng-mbrola-generic"
+            | "espeak"
+            | "espeak-generic"
+            | "flite"
+            | "festival"
+            | "pico"
+            | "pico-generic"
+            | "rhvoice"
+            | "piper"
+            | "piper-generic"
+            | "voxin"
+            | "cicero"
+    );
+    if verified_local_module {
+        Availability::VerifiedInstalledLocal
+    } else {
+        Availability::Unknown
+    }
+}
+
 /// Explicit fallback action recorded whenever a configured voice is absent,
 /// remote-only, or invalid. Fallback is never silent and never selects a
 /// remote-only or unverified voice.
@@ -728,6 +790,112 @@ mod tests {
             resolve(Some(&conf), Provider::MacAvSpeech, &[], 0),
             Err(Error::InvalidGeneration)
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn linux_ssip_classifier_admits_offline_engines_and_blocks_remote_and_dummy() {
+        assert_eq!(
+            classify_linux_ssip_availability("espeak-ng", "English (Great Britain)", "none"),
+            Availability::VerifiedInstalledLocal
+        );
+        assert_eq!(
+            classify_linux_ssip_availability("espeak-ng", "Hebrew", "none"),
+            Availability::VerifiedInstalledLocal
+        );
+        assert_eq!(
+            classify_linux_ssip_availability("espeak-ng", "Russian", "none"),
+            Availability::VerifiedInstalledLocal
+        );
+        assert_eq!(
+            classify_linux_ssip_availability("piper", "en_US-lessac-medium", "local"),
+            Availability::VerifiedInstalledLocal
+        );
+        assert_eq!(
+            classify_linux_ssip_availability("google-cloud", "en-US-Wavenet-A", "none"),
+            Availability::RemoteOnly
+        );
+        assert_eq!(
+            classify_linux_ssip_availability("espeak-ng", "https://tts.example/en", "none"),
+            Availability::RemoteOnly
+        );
+        assert_eq!(
+            classify_linux_ssip_availability("dummy", "dummy", "none"),
+            Availability::Unknown
+        );
+        assert_eq!(
+            classify_linux_ssip_availability("espeak-ng", "", "none"),
+            Availability::Unknown
+        );
+    }
+
+    #[test]
+    fn linux_ssip_safe_fallback_resolves_en_he_ru_and_refuses_remote_only() -> Result<(), String> {
+        let catalog = vec![
+            OwnedCatalogVoice {
+                provider: Provider::LinuxSpeechDispatcher,
+                opaque_id: "espeak-ng:English (America)".into(),
+                display_name: "English (America)".into(),
+                language_tag: Some("en-US".into()),
+                availability: Availability::VerifiedInstalledLocal,
+                is_novelty: false,
+            },
+            OwnedCatalogVoice {
+                provider: Provider::LinuxSpeechDispatcher,
+                opaque_id: "espeak-ng:Hebrew".into(),
+                display_name: "Hebrew".into(),
+                language_tag: Some("he-IL".into()),
+                availability: Availability::VerifiedInstalledLocal,
+                is_novelty: false,
+            },
+            OwnedCatalogVoice {
+                provider: Provider::LinuxSpeechDispatcher,
+                opaque_id: "cloud:Russian Online".into(),
+                display_name: "Russian Online".into(),
+                language_tag: Some("ru-RU".into()),
+                availability: Availability::RemoteOnly,
+                is_novelty: false,
+            },
+        ];
+        let cfg = MultilingualSettings {
+            mode: ConfigMode::Auto,
+            default_language: ConfigLanguage::English,
+            fallback_language: Some(ConfigLanguage::English),
+            voices: LanguageVoices {
+                english: Some(selected(
+                    Provider::LinuxSpeechDispatcher,
+                    "espeak-ng:English (America)",
+                )),
+                hebrew: Some(selected(
+                    Provider::LinuxSpeechDispatcher,
+                    "espeak-ng:Hebrew",
+                )),
+                russian: Some(selected(
+                    Provider::LinuxSpeechDispatcher,
+                    "cloud:Russian Online",
+                )),
+            },
+        };
+        let res = resolve_with_safe_fallback(
+            Some(&cfg),
+            Some("espeak-ng:English (America)"),
+            0,
+            Provider::LinuxSpeechDispatcher,
+            &catalog,
+            1,
+            true,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(
+            res.statuses,
+            [
+                VoiceStatus::Ready,
+                VoiceStatus::Ready,
+                VoiceStatus::RemoteOnly
+            ]
+        );
+        assert!(res.language_voices.get(2).is_some_and(Option::is_none));
+        assert_eq!(res.fallback_notices.len(), 1);
         Ok(())
     }
 }

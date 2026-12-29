@@ -1,84 +1,59 @@
-//! How fast a page is read whole, in order and in parallel (the code review of 2026-11-08,
-//! finding 6): waits for Chrome's focus in the page whose address ends with the given end,
-//! then reads its document `rounds` times each way, alternating, and says each read's time,
-//! its objects, and whether both reads gave the same tree. Run by
-//! `skills/linux-lab/scripts/probe-read-speed.sh`, started before Chrome:
+//! Bounded AT-SPI2 tree read timing probe using the non-vendored `okur-linux`
+//! pre-read-private adapter (`AtspiBusClient`).
 //!
-//!     atspi_read_speed <address end> [rounds]
+//! Usage: `atspi_read_speed <pid> [rounds]`
 
 #[cfg(target_os = "linux")]
 fn main() {
-    use std::time::{Duration, Instant};
-    use xa11y_core::{EventKind, RecvStatus};
-    use xa11y_linux::{AtspiObject, AtspiTree, LinuxProvider};
-
-    fn count(tree: &AtspiTree) -> usize {
-        1 + tree.children.iter().map(count).sum::<usize>()
-    }
+    use std::time::Instant;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let Some(address_end) = args.first() else {
-        eprintln!("usage: atspi_read_speed <address end> [rounds]");
+    let Some(pid) = args.first().and_then(|s| s.parse::<u32>().ok()) else {
+        eprintln!("usage: atspi_read_speed <pid> [rounds]");
         std::process::exit(2);
     };
     let rounds: usize = args.get(1).and_then(|r| r.parse().ok()).unwrap_or(3);
-    let provider = match LinuxProvider::new() {
-        Ok(provider) => provider,
+    let bus = match okur_linux::atspi_bus::AtspiBusClient::connect() {
+        Ok(b) => b,
         Err(e) => {
-            eprintln!("atspi_read_speed: the bus: {e}");
+            eprintln!("atspi_read_speed: {e}");
             std::process::exit(1);
         }
     };
-    let subscription = match provider.subscribe_desktop_kinds(Box::new(|kind, _, _| {
-        matches!(kind, EventKind::FocusChanged | EventKind::DocumentLoaded)
-    })) {
-        Ok(subscription) => subscription,
+    let apps = match bus.find_apps_by_pid(pid) {
+        Ok(apps) if !apps.is_empty() => apps,
+        Ok(_) => {
+            eprintln!("atspi_read_speed: PID {pid} not found on AT-SPI2 bus");
+            std::process::exit(1);
+        }
         Err(e) => {
-            eprintln!("atspi_read_speed: the desktop's events: {e}");
+            eprintln!("atspi_read_speed: {e}");
             std::process::exit(1);
         }
     };
-    let started = Instant::now();
-    let mut document = None;
-    while document.is_none() && started.elapsed() < Duration::from_secs(60) {
-        let RecvStatus::Event(event) = subscription.recv_status(Duration::from_millis(200)) else {
-            continue;
-        };
-        let Some(object) = event.target.as_ref().and_then(AtspiObject::of) else {
-            continue;
-        };
-        let Some(found) = provider.atspi_ancestor(&object, "document web", 40) else {
-            continue;
-        };
-        if provider
-            .atspi_tree(&found, 1)
-            .uri
-            .is_some_and(|uri| uri.ends_with(address_end.as_str()))
-        {
-            document = Some(found);
-        }
-    }
-    let Some(document) = document else {
-        eprintln!("atspi_read_speed: no focus reached a page at …{address_end}");
+    let Some(app) = apps.first() else {
         std::process::exit(1);
     };
-    // Settled: the page's own load events over.
-    std::thread::sleep(Duration::from_secs(2));
-    // rayon's threads, one a processor.
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     for round in 1..=rounds {
-        let reading = Instant::now();
-        let in_order = provider.atspi_tree(&document, 20_000);
-        let in_order_ms = reading.elapsed().as_millis();
-        let reading = Instant::now();
-        let parallel = provider.atspi_tree_parallel(&document, 20_000);
-        let parallel_ms = reading.elapsed().as_millis();
-        println!(
-            "{address_end} round {round}: in order {in_order_ms} ms, parallel {parallel_ms} ms \
-             ({threads} threads), {} objects, same tree: {}",
-            count(&in_order),
-            in_order == parallel
-        );
+        let t0 = Instant::now();
+        match bus.read_bounded_aom_tree(
+            &app.bus_name,
+            okur_linux::atspi_bus::APP_ROOT_PATH,
+            app.pid,
+            app.launch_epoch_ms,
+            2_500,
+        ) {
+            Ok((_aom, visited, protected)) => {
+                println!(
+                    "pid={pid} round={round} ms={} visited={visited} protected_withheld={protected}",
+                    t0.elapsed().as_millis()
+                );
+            }
+            Err(e) => {
+                eprintln!("round {round} failed: {e}");
+                std::process::exit(1);
+            }
+        }
     }
 }
 

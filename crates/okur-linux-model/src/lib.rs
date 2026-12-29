@@ -9,6 +9,8 @@ pub mod focus_track;
 pub mod keys;
 pub mod live;
 pub mod page;
+pub mod privacy;
+pub mod session;
 pub mod ssip;
 
 pub mod trace_kind;
