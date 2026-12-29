@@ -227,7 +227,7 @@ wait "$KILL_PID" 2>/dev/null || true
 echo "=== [6/7] Optional real browser fixture check (if Chromium/Chrome present) ==="
 CHROME_BIN="$(command -v google-chrome || command -v chromium || command -v chromium-browser || true)"
 if [ -n "$CHROME_BIN" ]; then
-    CHROME_PROFILE="$OUT_DIR/chrome-profile"
+    CHROME_PROFILE="${OUT_DIR}-chrome-profile"
     mkdir -p "$CHROME_PROFILE"
     "$CHROME_BIN" \
         --user-data-dir="$CHROME_PROFILE" \

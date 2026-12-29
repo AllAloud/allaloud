@@ -15,6 +15,7 @@ One implementer owns `integration/xa11y-upstream`, the sole active development b
 | 1 | [converge-xa11y-upstream-foundation](../../openspec/changes/converge-xa11y-upstream-foundation/proposal.md) | Official registry 0.17.2, evidence-backed capability and vendor-diff map, safe integrated Windows and macOS native vertical slices; independent acceptance |
 | 2 | [qualify-windows-closed-beta](../../openspec/changes/qualify-windows-closed-beta/proposal.md) | First ordinary Windows session, then practical x64/ARM64 app and multilingual acceptance, recovery and portable packaging |
 | 3 | [qualify-macos-closed-beta](../../openspec/changes/qualify-macos-closed-beta/proposal.md) | Apple Silicon native app/keyboard/speech/permission and settings acceptance, multilingual, coexistence and accessible package |
+| 4 | [qualify-linux-native-foundation](../../openspec/changes/qualify-linux-native-foundation/proposal.md) | Separately authorized Linux native X11 + AT-SPI2 + Speech Dispatcher + GTK 4 Control Center vertical slice (x64 & ARM64) + evidence-based Wayland capability/HOLD matrix; preserves unresolved Windows/macOS human gates |
 
 The first ordinary native vertical slice is part of step 1, not a reason to defer all real testing until the end. Prioritize Windows first within that change, then Mac; the latest safe Windows and Mac work is evidence/source input, not authority to merge unrelated code. Use the same bounded tests and fixtures across steps; do not expand a lab for its own sake. A qualified beta is not a publication authorization.
 
@@ -33,4 +34,4 @@ Historical reference benchmarks, ARIA-AT, replay, app fixtures and handoffs are 
 
 ## Not in initial beta
 
-Linux/Wayland production, secure desktop/elevation/UIAccess, advanced Office parity, extensions, Braille, OCR, AI services, mandatory network, broad incumbent-reader compatibility guarantees, Intel Mac unless separately qualified. Do not force disabling a user's existing reader; test only controlled coexistence/handover where safe and leave incumbent recovery available. Unsupported behavior is discoverable and fails safely.
+Wayland production (HONEST HOLD pending compositor keyboard-consent paths; Linux X11 x64/ARM64 is now a separately authorized supervised private-beta vertical slice awaiting physical Linux human acceptance), secure desktop/elevation/UIAccess, advanced Office parity, extensions, Braille, OCR, AI services, mandatory network, broad incumbent-reader compatibility guarantees, Intel Mac unless separately qualified. Do not force disabling a user's existing reader; test only controlled coexistence/handover where safe and leave incumbent recovery available. Unsupported behavior is discoverable and fails safely.
