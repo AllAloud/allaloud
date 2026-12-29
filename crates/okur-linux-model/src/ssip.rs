@@ -82,8 +82,9 @@ pub enum Notification {
 }
 
 /// Maximum reply lines accepted from a single SSIP command reply to bound memory
-/// against malformed or runaway servers.
-pub const MAX_SSIP_REPLY_LINES: usize = 4096;
+/// against malformed or runaway servers while still accommodating real eSpeak NG
+/// voice tables (~11,500 variant rows on Ubuntu 24.04).
+pub const MAX_SSIP_REPLY_LINES: usize = 32_768;
 
 /// Maximum length in bytes accepted for a single SSIP protocol line.
 pub const MAX_SSIP_LINE_BYTES: usize = 8192;

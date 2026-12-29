@@ -21,7 +21,7 @@ OUT_DIR="${1:-${RUNNER_TEMP:-/tmp}/allaloud-linux-qual}"
 mkdir -p "$OUT_DIR"
 
 if [ "${2:-}" != "--inner" ]; then
-    export XDG_RUNTIME_DIR="$OUT_DIR/runtime"
+    export XDG_RUNTIME_DIR="${OUT_DIR}-runtime"
     mkdir -p "$XDG_RUNTIME_DIR"
     chmod 700 "$XDG_RUNTIME_DIR"
     exec xvfb-run -a -s "-screen 0 1920x1080x24" \

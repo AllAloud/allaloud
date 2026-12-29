@@ -150,6 +150,7 @@ impl SsipConnection {
                 let mut reader = BufReader::new(reader_stream);
                 let mut line_buf = Vec::with_capacity(256);
                 let mut reply_lines: Vec<String> = Vec::new();
+                let mut reply_overflowed = false;
                 loop {
                     line_buf.clear();
                     let read_res =
@@ -167,23 +168,34 @@ impl SsipConnection {
                     let Ok(line) = std::str::from_utf8(&line_buf) else {
                         let _ = tx.send(Err("malformed non-UTF8 SSIP line".into()));
                         reply_lines.clear();
+                        reply_overflowed = false;
                         continue;
                     };
                     let Some((code, more, text)) = ssip::parse_line(line) else {
                         let _ = tx.send(Err("malformed SSIP reply framing".into()));
                         reply_lines.clear();
+                        reply_overflowed = false;
                         continue;
                     };
                     if reply_lines.len() >= MAX_SSIP_REPLY_LINES {
-                        let _ = tx.send(Err("SSIP reply exceeded bounded line limit".into()));
-                        reply_lines.clear();
-                        continue;
+                        reply_overflowed = true;
+                    } else {
+                        reply_lines.push(text.to_owned());
                     }
-                    reply_lines.push(text.to_owned());
                     if more {
                         continue;
                     }
                     let done = std::mem::take(&mut reply_lines);
+                    let overflowed = std::mem::replace(&mut reply_overflowed, false);
+                    if overflowed {
+                        if tx
+                            .send(Err("SSIP reply exceeded bounded line limit".into()))
+                            .is_err()
+                        {
+                            return;
+                        }
+                        continue;
+                    }
                     if (700..800).contains(&code) {
                         if let Some(ev) = ssip::parse_notification_event(code, &done) {
                             if let Ok(mut q) = notif_t.lock() {
@@ -356,7 +368,21 @@ fn enumerate_catalog_on(conn: &mut SsipConnection) -> Result<Vec<OwnedCatalogVoi
         let Ok(voices_reply) = conn.command("LIST SYNTHESIS_VOICES") else {
             continue;
         };
-        for row in ssip::parse_voice_list(&voices_reply.lines) {
+        let is_espeak = matches!(module.as_str(), "espeak-ng" | "espeak");
+        let parsed = ssip::parse_voice_list(&voices_reply.lines);
+        let has_base_espeak = is_espeak
+            && parsed
+                .iter()
+                .any(|r| r.variant.eq_ignore_ascii_case("none") && !r.name.contains('+'));
+        for row in parsed {
+            // eSpeak NG emits ~85 synthetic voice variants (+Adam, +Demonic, +klatt6, ...)
+            // per language (~11,500 total rows). Keep clean base language voices when present
+            // so Control Center dropdowns stay fast and accessible.
+            if has_base_espeak
+                && (!row.variant.eq_ignore_ascii_case("none") || row.name.contains('+'))
+            {
+                continue;
+            }
             let opaque_id = format!("{module}:{}", row.name);
             if !seen_ids.insert(opaque_id.clone()) {
                 continue;
