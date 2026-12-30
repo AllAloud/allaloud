@@ -4,28 +4,29 @@
 > **DRAFT FOR OWNER REVIEW ONLY — DO NOT SEND, PUBLISH, OR ADD TESTERS WITHOUT OWNER APPROVAL.**
 >
 > **Private Download Hosting Decision Required Before Sending:**
-> The `AllAloud/allaloud` GitHub repository is **public** (`isPrivate: false`), so publishing a GitHub Release would make the packages publicly downloadable (prohibited without explicit owner approval). Meanwhile, verified HTTP checks (`curl -sI`) confirm that GitHub Actions artifact links from 7/7 green CI run [`52818317446`](https://github.com/AllAloud/allaloud/actions/runs/52818317446) return `307 -> 404` on web URLs and `401 Unauthorized` on API URLs without a GitHub account login, and GitHub Draft Releases require repository write access.
+> The `AllAloud/allaloud` GitHub repository is **public** (`isPrivate: false`), so publishing a GitHub Release would make the packages publicly downloadable (prohibited without explicit owner approval). Meanwhile, verified HTTP checks (`curl -sI`) confirm that GitHub Actions artifact links from 7/7 green CI run [`52844535920`](https://github.com/AllAloud/allaloud/actions/runs/52844535920) return `307 -> 404` on web URLs and `401 Unauthorized` on API URLs without a GitHub account login, and GitHub Draft Releases require repository write access.
 >
-> All three freshly verified `--release` archives (zero legacy `okur` names) are staged locally in `dist/closed-beta-6c11e3d4/` and archived in CI run `52818317446` (30-day retention). Before emailing invited testers, upload those three files (plus `RELEASE-PACKAGES-SHA256SUMS.txt` and `closed-beta-onboarding-guide.{txt,html}`) to one of the two smallest private hosting options and paste the resulting private URLs into the three `[PRIVATE_LINK_*]` slots below:
-> - **Option A (Simplest, zero infra)**: Upload `dist/closed-beta-6c11e3d4/*` to a private **Google Drive / iCloud Drive / OneDrive** folder shared *view-only* by invited tester email addresses (or unlisted view-only link with password/expiry).
-> - **Option B (Direct curl/browser HTTPS)**: Upload `dist/closed-beta-6c11e3d4/*` to a private **Cloudflare R2 or S3** bucket and generate 14-day presigned HTTPS `GET` URLs per file.
+> All three freshly verified `--release` archives (zero legacy `okur` names) are staged locally in `dist/closed-beta-8b5ff334/` (with fallback `dist/closed-beta-6c11e3d4/` retained) and archived in CI run `52844535920` (30-day retention). Before emailing invited testers, upload those three files (plus `RELEASE-PACKAGES-SHA256SUMS.txt` and `closed-beta-onboarding-guide.{txt,html}`) to one of the two smallest private hosting options and paste the resulting private URLs into the three `[PRIVATE_LINK_*]` slots below:
+> - **Option A (Simplest, zero infra)**: Upload `dist/closed-beta-8b5ff334/*` to a private **Google Drive / iCloud Drive / OneDrive** folder shared *view-only* by invited tester email addresses (or unlisted view-only link with password/expiry).
+> - **Option B (Direct curl/browser HTTPS)**: Upload `dist/closed-beta-8b5ff334/*` to a private **Cloudflare R2 or S3** bucket and generate 14-day presigned HTTPS `GET` URLs per file.
 
 ---
 
-## Verified Build & Package Inventory (Commit `6c11e3d4e4f23222da34c123b87508d95dc2f454`)
+## Verified Build & Package Inventory (Commit `8b5ff334e4b38121717a23f9661d7153bf4ad852`)
 
-- **Source commit**: `6c11e3d4e4f23222da34c123b87508d95dc2f454` (branch `integration/xa11y-upstream`)
-- **Same-commit hosted CI (7/7 green)**: https://github.com/AllAloud/allaloud/actions/runs/52818317446
+- **Source commit**: `8b5ff334e4b38121717a23f9661d7153bf4ad852` (branch `integration/xa11y-upstream`)
+- **Same-commit hosted CI (7/7 green)**: https://github.com/AllAloud/allaloud/actions/runs/52844535920
+- **Private Distribution Manifest**: [closed-beta-private-distribution-manifest.md](closed-beta-private-distribution-manifest.md)
 - **Onboarding Guide (Markdown / HTML / Plain Text)**:
-  - Markdown: https://github.com/AllAloud/allaloud/blob/6c11e3d4e4f23222da34c123b87508d95dc2f454/docs/allaloud/closed-beta-onboarding-guide.md
-  - Plain text (also bundled inside every archive as `ONBOARDING-GUIDE.txt`): https://github.com/AllAloud/allaloud/blob/6c11e3d4e4f23222da34c123b87508d95dc2f454/docs/allaloud/closed-beta-onboarding-guide.txt
-  - Accessible HTML: https://github.com/AllAloud/allaloud/blob/6c11e3d4e4f23222da34c123b87508d95dc2f454/docs/allaloud/closed-beta-onboarding-guide.html
+  - Markdown: https://github.com/AllAloud/allaloud/blob/8b5ff334e4b38121717a23f9661d7153bf4ad852/docs/allaloud/closed-beta-onboarding-guide.md
+  - Plain text (also bundled inside every archive as `ONBOARDING-GUIDE.txt`): https://github.com/AllAloud/allaloud/blob/8b5ff334e4b38121717a23f9661d7153bf4ad852/docs/allaloud/closed-beta-onboarding-guide.txt
+  - Accessible HTML: https://github.com/AllAloud/allaloud/blob/8b5ff334e4b38121717a23f9661d7153bf4ad852/docs/allaloud/closed-beta-onboarding-guide.html
 
 | Target | Archive Filename | Size | Inner Archive SHA-256 | Owner-Only CI Artifact Reference (Requires GitHub Login) | Signing Status |
 |---|---|---|---|---|---|
-| macOS Apple Silicon (ARM64) | `AllAloud-macos-private-beta-arm64-release.zip` (`AllAloud.app`) | 3.6 MB | `c89432db61eedd1e3d67920e1d0726aba8e2b7cb05850b179c2f70963d00fb58` | Artifact `18272046989` (`sha256:211219cf...`) | Ad-hoc signed (not Developer ID signed or notarized) |
-| Windows 11/10 (x64 — most PCs) | `AllAloud-windows-private-beta-x64-release.zip` (`AllAloud.exe` + `AllAloudUI.exe`) | 5.4 MB | `d69ab2b1fb82e5439280782f5b8547e3622f388321fd3d8c1624a2260b3a6d11` | Artifact `18270350610` (`sha256:83f9969f...`) | Unsigned portable ZIP (hosted x64 tested; physical x64 hardware pending) |
-| Windows 11 (ARM64 — Copilot+/Parallels/Surface ARM) | `AllAloud-windows-private-beta-arm64-release.zip` (`AllAloud.exe` + `AllAloudUI.exe`) | 5.1 MB | `86604a26a5b61616b43655aa87847f9258f2f4652ae889d569a5107b00d540f6` | Artifact `18269002455` (`sha256:cfd735ea...`) | Unsigned portable ZIP (natively verified in Windows 11 ARM64 VM) |
+| macOS Apple Silicon (ARM64) | `AllAloud-macos-private-beta-arm64-release.zip` (`AllAloud.app`) | 3.7 MB | `32b3d9a5da4ce0ff223b19293720385a4e745338fda8949c700c2ecf7f9e4efb` | Artifact `18279399741` (`sha256:c94cef3a...`) | Ad-hoc signed (not Developer ID signed or notarized) |
+| Windows 11/10 (x64 — most PCs) | `AllAloud-windows-private-beta-x64-release.zip` (`AllAloud.exe` + `AllAloudUI.exe`) | 5.5 MB | `b505e513cf8793db6c5f725143b0a51d0c034b189bf706a98d62babe944e2196` | Artifact `18280651057` (`sha256:04a6de14...`) | Unsigned portable ZIP (hosted x64 tested; physical x64 hardware pending) |
+| Windows 11 (ARM64 — Copilot+/Parallels/Surface ARM) | `AllAloud-windows-private-beta-arm64-release.zip` (`AllAloud.exe` + `AllAloudUI.exe`) | 5.2 MB | `2eb22654014ac2f39f4e3e2d5536dea5fd815f1c584926a18c1dfefade98a87e` | Artifact `18278829127` (`sha256:6fea9987...`) | Unsigned portable ZIP (natively verified in Windows 11 ARM64 VM) |
 
 ---
 
@@ -51,33 +52,34 @@ This is an **early, limited closed beta** — it is **not** a replacement for Vo
 - Native Control Center (`AllAloud.app` on macOS; `AllAloud.exe` + `AllAloudUI.exe` on Windows) with voice selection, rate/volume, typing echo, **Test Voice**, and an in-app **Command Reference**.
 - Native desktop navigation: menus, Finder / File Explorer, application windows, dialogs, TextEdit / Notepad editing with typing echo, line/word/paragraph/selection reading, and Say All (instant `Control` interrupt).
 - Object Review cursor (moving independently of system focus across parent, child, and sibling controls, and semantically activating reviewed buttons/controls).
-- Web browsing in **Google Chrome** (macOS) and **Microsoft Edge** (Windows): Browse vs. Forms mode, headings (`H`, `1–6`), links (`U`/`V`), landmarks (`R`/`Q`), forms (`F`/`E`/`B`), tables (`T`), lists (`L`), live regions, and modal dialog focus restoration.
+- Web browsing in **Google Chrome** (macOS) and **Microsoft Edge** (Windows): Browse vs. Forms mode, **Elements List** (`Ctrl+Shift+Cmd+E` on macOS, `Insert+F7/F6/F5` on Windows), **Virtual Find in Page** in English/Hebrew/Russian (`Ctrl+Shift+Cmd+F`, `Insert+Ctrl+F`), **semantic Table cell navigation** (headers, merged spans, row/column edges), headings (`H`, `1–6`), links (`U`/`V`), landmarks (`R`/`Q`), forms (`F`/`E`/`B`), lists (`L`), live regions, and modal dialog focus restoration.
+- Pause / Resume reading (`Ctrl+Shift+Cmd+M` on macOS, `Insert+Shift+P` on Windows) and privacy-safe clipboard action cues (`Copied`/`Cut`/`Pasted`/`Selected all`/`Undone`, strictly silent on passwords and never reading clipboard contents).
 - Offline multilingual voice routing for **English, Hebrew, and Russian** using your OS's installed local voices.
 - *Known gaps in this build*: Live Safari testing on macOS is still experimental (please test Chrome first), complex rich web apps (Google Docs/Sheets), elevated/secure desktops, Braille displays, and Wayland on Linux are not supported in this closed beta.
 
-### Choose your download (Build `6c11e3d4`)
+### Choose your download (Build `8b5ff334`)
 *(Each portable ZIP includes `READ-ME-FIRST.txt`, `ONBOARDING-GUIDE.txt`, `BUILD.json`, `SHA256SUMS`, and licenses.)*
 
 - **Mac with Apple Silicon (M1 / M2 / M3 / M4):**
   Download: `[PRIVATE_LINK_MACOS_ARM64]`
-  File: `AllAloud-macos-private-beta-arm64-release.zip` (3.6 MB)
-  SHA-256: `c89432db61eedd1e3d67920e1d0726aba8e2b7cb05850b179c2f70963d00fb58`
+  File: `AllAloud-macos-private-beta-arm64-release.zip` (3.7 MB)
+  SHA-256: `32b3d9a5da4ce0ff223b19293720385a4e745338fda8949c700c2ecf7f9e4efb`
 - **Windows PC (standard x64 — most Intel/AMD laptops and desktops):**
   Download: `[PRIVATE_LINK_WINDOWS_X64]`
-  File: `AllAloud-windows-private-beta-x64-release.zip` (5.4 MB)
-  SHA-256: `d69ab2b1fb82e5439280782f5b8547e3622f388321fd3d8c1624a2260b3a6d11`
+  File: `AllAloud-windows-private-beta-x64-release.zip` (5.5 MB)
+  SHA-256: `b505e513cf8793db6c5f725143b0a51d0c034b189bf706a98d62babe944e2196`
 - **Windows on ARM64 (Surface Pro ARM / Copilot+ PC / Parallels on Apple Silicon):**
   Download: `[PRIVATE_LINK_WINDOWS_ARM64]`
-  File: `AllAloud-windows-private-beta-arm64-release.zip` (5.1 MB)
-  SHA-256: `86604a26a5b61616b43655aa87847f9258f2f4652ae889d569a5107b00d540f6`
+  File: `AllAloud-windows-private-beta-arm64-release.zip` (5.2 MB)
+  SHA-256: `2eb22654014ac2f39f4e3e2d5536dea5fd815f1c584926a18c1dfefade98a87e`
 
 ### Getting started & 10–15 minute test guide
 The step-by-step screen-reader-friendly onboarding guide (including setup, verified keyboard shortcuts, a 10–15 minute guided test walk, and how to cleanly delete AllAloud) is bundled inside each ZIP as `ONBOARDING-GUIDE.txt` and is also online here:
-- Onboarding Guide (Markdown): https://github.com/AllAloud/allaloud/blob/6c11e3d4e4f23222da34c123b87508d95dc2f454/docs/allaloud/closed-beta-onboarding-guide.md
-- Onboarding Guide (Plain Text): https://github.com/AllAloud/allaloud/blob/6c11e3d4e4f23222da34c123b87508d95dc2f454/docs/allaloud/closed-beta-onboarding-guide.txt
+- Onboarding Guide (Markdown): https://github.com/AllAloud/allaloud/blob/8b5ff334e4b38121717a23f9661d7153bf4ad852/docs/allaloud/closed-beta-onboarding-guide.md
+- Onboarding Guide (Plain Text): https://github.com/AllAloud/allaloud/blob/8b5ff334e4b38121717a23f9661d7153bf4ad852/docs/allaloud/closed-beta-onboarding-guide.txt
 
 ### How to send feedback
-Just reply to this email (or use the short bug-report template at the bottom of `ONBOARDING-GUIDE.txt`) with your OS, architecture, build ID (`6c11e3d4`), what you did, what you expected, and what actually happened. **Please never send passwords, private messages, or sensitive web page content.**
+Just reply to this email (or use the short bug-report template at the bottom of `ONBOARDING-GUIDE.txt`) with your OS, architecture, build ID (`8b5ff334`), what you did, what you expected, and what actually happened. **Please never send passwords, private messages, or sensitive web page content.**
 
 Thank you so much for your time, honesty, and help making AllAloud genuinely useful!
 
@@ -113,29 +115,29 @@ AllAloud Project
 - ניתוב קול אוטומטי לעברית, אנגלית ורוסית בעזרת הקולות המקומיים המותקנים במחשב.
 - *מגבלות ידועות בגרסה זו*: תמיכה ב-Safari עדיין ניסיונית (מומלץ להתחיל ב-Chrome), ואפליקציות רשת כבדות (כמו Google Docs), חלונות מנהל (Elevated/UAC), צגי ברייל ו-Wayland בלינוקס אינם נתמכים בבטא זו.
 
-### בחרו את ההורדה המתאימה למחשב שלכם (גרסה `6c11e3d4`)
+### בחרו את ההורדה המתאימה למחשב שלכם (גרסה `8b5ff334`)
 *(כל קובץ ZIP כולל את `READ-ME-FIRST.txt`, המדריך `ONBOARDING-GUIDE.txt`, `BUILD.json`, `SHA256SUMS` ורישיונות.)*
 
 - **מחשב Mac עם מעבד Apple Silicon (M1 / M2 / M3 / M4):**
   קישור הורדה: `[PRIVATE_LINK_MACOS_ARM64]`
-  קובץ: `AllAloud-macos-private-beta-arm64-release.zip` (3.6 MB)
-  SHA-256: `c89432db61eedd1e3d67920e1d0726aba8e2b7cb05850b179c2f70963d00fb58`
+  קובץ: `AllAloud-macos-private-beta-arm64-release.zip` (3.7 MB)
+  SHA-256: `32b3d9a5da4ce0ff223b19293720385a4e745338fda8949c700c2ecf7f9e4efb`
 - **מחשב Windows רגיל (x64 — רוב מחשבי Intel/AMD):**
   קישור הורדה: `[PRIVATE_LINK_WINDOWS_X64]`
-  קובץ: `AllAloud-windows-private-beta-x64-release.zip` (5.4 MB)
-  SHA-256: `d69ab2b1fb82e5439280782f5b8547e3622f388321fd3d8c1624a2260b3a6d11`
+  קובץ: `AllAloud-windows-private-beta-x64-release.zip` (5.5 MB)
+  SHA-256: `b505e513cf8793db6c5f725143b0a51d0c034b189bf706a98d62babe944e2196`
 - **מחשב Windows על ARM64 (Surface ARM / Copilot+ PC / Parallels ב-Mac):**
   קישור הורדה: `[PRIVATE_LINK_WINDOWS_ARM64]`
-  קובץ: `AllAloud-windows-private-beta-arm64-release.zip` (5.1 MB)
-  SHA-256: `86604a26a5b61616b43655aa87847f9258f2f4652ae889d569a5107b00d540f6`
+  קובץ: `AllAloud-windows-private-beta-arm64-release.zip` (5.2 MB)
+  SHA-256: `2eb22654014ac2f39f4e3e2d5536dea5fd815f1c584926a18c1dfefade98a87e`
 
 ### מדריך התחלה מהירה ובדיקה של 10–15 דקות
 המדריך המלא (המותאם לקוראי מסך, כולל הגדרת הרשאות, רשימת הקיצורים המאומתים, מסלול בדיקה קצר של 10–15 דקות והסרה נקייה) מצורף בתוך כל ארכיון בשם `ONBOARDING-GUIDE.txt`, וזמין גם כאן:
-- מדריך (Markdown): https://github.com/AllAloud/allaloud/blob/6c11e3d4e4f23222da34c123b87508d95dc2f454/docs/allaloud/closed-beta-onboarding-guide.md
-- מדריך (טקסט רגיל): https://github.com/AllAloud/allaloud/blob/6c11e3d4e4f23222da34c123b87508d95dc2f454/docs/allaloud/closed-beta-onboarding-guide.txt
+- מדריך (Markdown): https://github.com/AllAloud/allaloud/blob/8b5ff334e4b38121717a23f9661d7153bf4ad852/docs/allaloud/closed-beta-onboarding-guide.md
+- מדריך (טקסט רגיל): https://github.com/AllAloud/allaloud/blob/8b5ff334e4b38121717a23f9661d7153bf4ad852/docs/allaloud/closed-beta-onboarding-guide.txt
 
 ### איך לשלוח משוב ודיווחי באגים
-פשוט השיבו למייל זה (או השתמשו בתבנית הקצרה בסוף `ONBOARDING-GUIDE.txt`) עם מערכת ההפעלה, הארכיטקטורה, מזהה הגרסה (`6c11e3d4`), מה ניסיתם לעשות, מה ציפיתם שיקרה ומה קרה בפועל. **אנא לעולם אל תשלחו סיסמאות, הודעות פרטיות או תוכן רגיש.**
+פשוט השיבו למייל זה (או השתמשו בתבנית הקצרה בסוף `ONBOARDING-GUIDE.txt`) עם מערכת ההפעלה, הארכיטקטורה, מזהה הגרסה (`8b5ff334`), מה ניסיתם לעשות, מה ציפיתם שיקרה ומה קרה בפועל. **אנא לעולם אל תשלחו סיסמאות, הודעות פרטיות או תוכן רגיש.**
 
 תודה גדולה על הזמן, הכנות והשותפות!
 
@@ -171,29 +173,29 @@ AllAloud Project
 - Локальная маршрутизация речи для **русского, английского и иврита** с использованием установленных в системе голосов.
 - *Известные ограничения этой сборки*: поддержка Safari на macOS пока экспериментальна (начните с Chrome); сложные веб-редакторы (Google Docs/Sheets), окна с правами администратора/UAC, брайлевские дисплеи и Wayland в Linux в этой бете не поддерживаются.
 
-### Выберите архив для вашей системы (сборка `6c11e3d4`)
+### Выберите архив для вашей системы (сборка `8b5ff334`)
 *(В каждый ZIP включены `READ-ME-FIRST.txt`, `ONBOARDING-GUIDE.txt`, `BUILD.json`, `SHA256SUMS` и лицензии.)*
 
 - **Mac с процессором Apple Silicon (M1 / M2 / M3 / M4):**
   Ссылка: `[PRIVATE_LINK_MACOS_ARM64]`
-  Файл: `AllAloud-macos-private-beta-arm64-release.zip` (3.6 МБ)
-  SHA-256: `c89432db61eedd1e3d67920e1d0726aba8e2b7cb05850b179c2f70963d00fb58`
+  Файл: `AllAloud-macos-private-beta-arm64-release.zip` (3.7 МБ)
+  SHA-256: `32b3d9a5da4ce0ff223b19293720385a4e745338fda8949c700c2ecf7f9e4efb`
 - **ПК с Windows (обычный x64 — большинство ноутбуков и ПК на Intel/AMD):**
   Ссылка: `[PRIVATE_LINK_WINDOWS_X64]`
-  Файл: `AllAloud-windows-private-beta-x64-release.zip` (5.4 МБ)
-  SHA-256: `d69ab2b1fb82e5439280782f5b8547e3622f388321fd3d8c1624a2260b3a6d11`
+  Файл: `AllAloud-windows-private-beta-x64-release.zip` (5.5 МБ)
+  SHA-256: `b505e513cf8793db6c5f725143b0a51d0c034b189bf706a98d62babe944e2196`
 - **Windows на ARM64 (Surface ARM / Copilot+ PC / Parallels на Apple Silicon):**
   Ссылка: `[PRIVATE_LINK_WINDOWS_ARM64]`
-  Файл: `AllAloud-windows-private-beta-arm64-release.zip` (5.1 МБ)
-  SHA-256: `86604a26a5b61616b43655aa87847f9258f2f4652ae889d569a5107b00d540f6`
+  Файл: `AllAloud-windows-private-beta-arm64-release.zip` (5.2 МБ)
+  SHA-256: `2eb22654014ac2f39f4e3e2d5536dea5fd815f1c584926a18c1dfefade98a87e`
 
 ### Руководство и 10–15-минутный сценарий проверки
 Пошаговое руководство, удобное для чтения с экрана (настройка разрешений, проверенные горячие клавиши, сценарий проверки на 10–15 минут и чистое удаление), находится в каждом архиве в файле `ONBOARDING-GUIDE.txt`, а также доступно онлайн:
-- Руководство (Markdown): https://github.com/AllAloud/allaloud/blob/6c11e3d4e4f23222da34c123b87508d95dc2f454/docs/allaloud/closed-beta-onboarding-guide.md
-- Руководство (обычный текст): https://github.com/AllAloud/allaloud/blob/6c11e3d4e4f23222da34c123b87508d95dc2f454/docs/allaloud/closed-beta-onboarding-guide.txt
+- Руководство (Markdown): https://github.com/AllAloud/allaloud/blob/8b5ff334e4b38121717a23f9661d7153bf4ad852/docs/allaloud/closed-beta-onboarding-guide.md
+- Руководство (обычный текст): https://github.com/AllAloud/allaloud/blob/8b5ff334e4b38121717a23f9661d7153bf4ad852/docs/allaloud/closed-beta-onboarding-guide.txt
 
 ### Как отправить отзыв
-Просто ответьте на это письмо (или используйте короткий шаблон из конца `ONBOARDING-GUIDE.txt`), указав ОС, архитектуру, номер сборки (`6c11e3d4`), ваши действия, ожидаемый и фактический результат. **Пожалуйста, никогда не отправляйте пароли, личные сообщения или конфиденциальное содержимое веб-страниц.**
+Просто ответьте на это письмо (или используйте короткий шаблон из конца `ONBOARDING-GUIDE.txt`), указав ОС, архитектуру, номер сборки (`8b5ff334`), ваши действия, ожидаемый и фактический результат. **Пожалуйста, никогда не отправляйте пароли, личные сообщения или конфиденциальное содержимое веб-страниц.**
 
 Большое спасибо за помощь и честную обратную связь!
 

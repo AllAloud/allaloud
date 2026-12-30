@@ -20,5 +20,5 @@
 - [x] 5.2 Run isolated Windows 11 ARM64 VM non-elevated install/portable -> settings save -> upgrade from `6c11e3d4` -> rollback/recovery -> clean uninstall rehearsal.
 
 ## 6. Full Qualification, Refreshed Packages & Final Handoff
-- [ ] 6.1 Run strict OpenSpec, `cargo fmt --all --check`, 0-warning Clippy (macOS + Windows), structural ratchets, full workspace tests, `check-xa11y-registry.py`, `git diff --exit-code origin/main..HEAD -- corpus`, and 7/7 green hosted CI on the exact final candidate.
-- [ ] 6.2 Stage and verify refreshed `--release` packages (macOS ARM64, Windows ARM64, Windows x64) retaining `dist/closed-beta-6c11e3d4/` as fallback, selectively archive completed OpenSpec changes, write private distribution manifest, update onboarding/invitation/handoff/roadmap, and push cleanly to `integration/xa11y-upstream`.
+- [x] 6.1 Run strict OpenSpec, `cargo fmt --all --check`, 0-warning Clippy (macOS + Windows), structural ratchets, full workspace tests, `check-xa11y-registry.py`, `git diff --exit-code origin/main..HEAD -- corpus`, and 7/7 green hosted CI on the exact final candidate.
+- [x] 6.2 Stage and verify refreshed `--release` packages (macOS ARM64, Windows ARM64, Windows x64) retaining `dist/closed-beta-6c11e3d4/` as fallback, selectively archive completed OpenSpec changes, write private distribution manifest, update onboarding/invitation/handoff/roadmap, and push cleanly to `integration/xa11y-upstream`.
