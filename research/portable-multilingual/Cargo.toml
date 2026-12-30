@@ -7,6 +7,6 @@ license = "Apache-2.0"
 
 [dependencies]
 unicode-segmentation = "=1.12.0"
-okur-language = { path = "../../crates/okur-language" }
+allaloud-language = { path = "../../crates/allaloud-language" }
 
 [workspace]
