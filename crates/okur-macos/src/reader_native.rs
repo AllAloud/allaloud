@@ -68,6 +68,10 @@ pub enum AxEventKind {
     TitleChanged,
     SelectedTextChanged,
     ValueChanged,
+    SelectedItemsChanged,
+    MenuOpened,
+    MenuClosed,
+    MenuItemSelected,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -93,6 +97,10 @@ pub struct AppSnapshot {
     pub focused: bool,
     pub checked: Option<bool>,
     pub selected: Option<bool>,
+    pub expanded: Option<bool>,
+    pub in_menu_bar: bool,
+    pub in_menu: bool,
+    pub has_submenu: bool,
     pub text: Option<TextContext>,
 }
 
@@ -128,10 +136,17 @@ impl AppSnapshot {
             "mac:{}:{}:{}",
             self.pid, window_generation, self.element_hash
         ));
+        focus.states.expanded = self.expanded;
+        focus.in_menu_bar = self.in_menu_bar || self.role == "AXMenuBarItem";
+        focus.in_menu = self.in_menu || self.role == "AXMenuItem";
+        focus.opens_menu = self.has_submenu;
         if self.role == "AXTextArea" {
             focus.multi_line = true;
         }
         if !self.is_protected {
+            if focus.name.is_none() && self.role == "AXWindow" {
+                focus.name = self.window_title.clone().or_else(|| self.app_name.clone());
+            }
             focus.text = self.text.clone();
         } else {
             focus.content_denied = true;
@@ -147,7 +162,7 @@ pub fn map_ax_role(role: &str) -> Role {
         "AXApplication" => Role::Application,
         "AXWindow" => Role::Window,
         "AXSheet" | "AXDialog" => Role::Dialog,
-        "AXButton" | "AXPopUpButton" | "AXMenuButton" => Role::Button,
+        "AXButton" | "AXPopUpButton" | "AXMenuButton" | "AXDisclosureTriangle" => Role::Button,
         "AXCheckBox" => Role::CheckBox,
         "AXRadioButton" => Role::RadioButton,
         "AXTextField" | "AXSearchField" => Role::TextField,
@@ -159,7 +174,7 @@ pub fn map_ax_role(role: &str) -> Role {
         "AXLink" => Role::Link,
         "AXMenu" => Role::Menu,
         "AXMenuBar" => Role::MenuBar,
-        "AXMenuItem" => Role::MenuItem,
+        "AXMenuItem" | "AXMenuBarItem" => Role::MenuItem,
         "AXTabGroup" => Role::TabGroup,
         "AXTable" => Role::Table,
         "AXSlider" => Role::Slider,
@@ -185,6 +200,10 @@ struct NativeReaderSnapshot {
     focused: bool,
     checked: i8,
     selected: i8,
+    expanded: i8,
+    in_menu_bar: bool,
+    in_menu: bool,
+    has_submenu: bool,
     app_name: [u16; MAX_META],
     app_name_len: usize,
     window_title: [u16; MAX_META],
@@ -211,7 +230,7 @@ type CtxDropCallback = extern "C" fn(*mut c_void);
 type SpeechEventCallback = extern "C" fn(u32, u64, u64, u64, *mut c_void);
 type VoiceEnumCallback =
     extern "C" fn(*const c_char, *const c_char, *const c_char, u8, bool, bool, bool, *mut c_void);
-type TapKeyCallback = extern "C" fn(u16, u64, bool, bool, *mut c_void) -> bool;
+type TapKeyCallback = extern "C" fn(u16, u64, bool, bool, u32, *mut c_void) -> bool;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -560,6 +579,10 @@ pub fn scoped_read(
         focused: false,
         checked: -1,
         selected: -1,
+        expanded: -1,
+        in_menu_bar: false,
+        in_menu: false,
+        has_submenu: false,
         app_name: [0; MAX_META],
         app_name_len: 0,
         window_title: [0; MAX_META],
@@ -631,6 +654,14 @@ pub fn scoped_read(
             1 => Some(true),
             _ => None,
         },
+        expanded: match raw.expanded {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        },
+        in_menu_bar: raw.in_menu_bar,
+        in_menu: raw.in_menu,
+        has_submenu: raw.has_submenu,
         text,
     })
 }
@@ -712,6 +743,10 @@ impl ScopedAxObserver {
                 3 => AxEventKind::TitleChanged,
                 4 => AxEventKind::SelectedTextChanged,
                 5 => AxEventKind::ValueChanged,
+                6 => AxEventKind::SelectedItemsChanged,
+                7 => AxEventKind::MenuOpened,
+                8 => AxEventKind::MenuClosed,
+                9 => AxEventKind::MenuItemSelected,
                 _ => return,
             };
             let sequence = state.seq.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1713,6 +1748,9 @@ pub enum TapSignalKind {
     Command(crate::commands::Command),
     Browse(crate::commands::BrowseCommand),
     PassiveEdit(u16, u64),
+    PassiveTypedChar(u16, u64, char),
+    ControlInterrupt,
+    EmergencyStop,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1745,6 +1783,7 @@ impl ScopedEventTap {
             flags: u64,
             is_down: bool,
             is_repeat: bool,
+            unicode_char: u32,
             ctx: *mut c_void,
         ) -> bool {
             if ctx.is_null() {
@@ -1752,6 +1791,31 @@ impl ScopedEventTap {
             }
             // SAFETY: ctx lives until C refcount drops to 0 after worker exit.
             let state = unsafe { &*(ctx as *const TapContext) };
+
+            // Independent lock-free Emergency Stop (Ctrl+Shift+Cmd+Escape):
+            // revokes tap authority immediately and passes through fail-open
+            // even if focus identity is unknown or stale.
+            if is_down && crate::commands::is_emergency_stop(keycode, flags) {
+                let gen = state.authority.revoke();
+                let _ = state.tx.try_send(TapSignal {
+                    generation: gen,
+                    element_hash: 0,
+                    kind: TapSignalKind::EmergencyStop,
+                });
+                return false;
+            }
+
+            // Bare Control always interrupts speech immediately and passes through.
+            if is_down && crate::commands::is_control_interrupt(keycode, flags) {
+                let gen = state.authority.generation();
+                let _ = state.tx.try_send(TapSignal {
+                    generation: gen,
+                    element_hash: 0,
+                    kind: TapSignalKind::ControlInterrupt,
+                });
+                return false;
+            }
+
             let Ok(mut policy) = state.policy.try_lock() else {
                 return false;
             };
@@ -1827,6 +1891,18 @@ impl ScopedEventTap {
                         element_hash: live_hash,
                         kind: TapSignalKind::PassiveEdit(keycode, flags),
                     });
+                    return false;
+                }
+                if is_down && unicode_char != 0 {
+                    if let Some(ch) = char::from_u32(unicode_char) {
+                        if !ch.is_control() {
+                            let _ = state.tx.try_send(TapSignal {
+                                generation: gen,
+                                element_hash: live_hash,
+                                kind: TapSignalKind::PassiveTypedChar(keycode, flags, ch),
+                            });
+                        }
+                    }
                 }
                 false
             })
@@ -1973,6 +2049,10 @@ mod tests {
             focused: true,
             checked: None,
             selected: None,
+            expanded: None,
+            in_menu_bar: false,
+            in_menu: false,
+            has_submenu: false,
             text: crate::text::context("should-not-leak".into(), 0, 0),
         };
         let focus = snap.to_focus_event(1);

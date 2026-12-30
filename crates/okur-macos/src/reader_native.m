@@ -44,6 +44,10 @@ typedef struct {
     bool focused;
     int8_t checked;  // -1 none, 0 off, 1 on
     int8_t selected; // -1 none, 0 false, 1 true
+    int8_t expanded; // -1 none, 0 collapsed, 1 expanded
+    bool in_menu_bar;
+    bool in_menu;
+    bool has_submenu;
     uint16_t app_name[AAR_MAX_META];
     size_t app_name_len;
     uint16_t window_title[AAR_MAX_META];
@@ -400,16 +404,152 @@ static int aar_revalidate_witness(
     }
 }
 
+static uint64_t aar_mix_u16_hash(uint64_t seed, const uint16_t *units, size_t len) {
+    uint64_t h = seed ^ 0xcbf29ce484222325ULL;
+    for (size_t i = 0; i < len; ++i) {
+        h ^= (uint64_t)(units[i] & 0xFF);
+        h *= 0x100000001b3ULL;
+        h ^= (uint64_t)((units[i] >> 8) & 0xFF);
+        h *= 0x100000001b3ULL;
+    }
+    return h == 0 ? 1ULL : h;
+}
+
+static bool aar_is_safe_system_ui_pid(pid_t elem_pid) {
+    if (elem_pid <= 0) return false;
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:elem_pid];
+    if (!app) return false;
+    NSString *bid = app.bundleIdentifier;
+    if (!bid) return false;
+    return [bid isEqualToString:@"com.apple.dock"] ||
+           [bid isEqualToString:@"com.apple.Spotlight"] ||
+           [bid isEqualToString:@"com.apple.controlcenter"] ||
+           [bid isEqualToString:@"com.apple.systemuiserver"] ||
+           [bid isEqualToString:@"com.apple.notificationcenterui"] ||
+           [bid isEqualToString:@"com.apple.WindowManager"];
+}
+
+// Find an open AXMenu child on a menu bar item or menu item (retained).
+static AXUIElementRef aar_find_menu_child(AXUIElementRef parent) {
+    if (!parent) return NULL;
+    CFTypeRef kids = aar_attr(parent, kAXChildrenAttribute);
+    if (!kids || CFGetTypeID(kids) != CFArrayGetTypeID()) {
+        if (kids) CFRelease(kids);
+        return NULL;
+    }
+    AXUIElementRef found = NULL;
+    CFIndex n = CFArrayGetCount((CFArrayRef)kids);
+    for (CFIndex i = 0; i < n && i < 16; ++i) {
+        AXUIElementRef ch = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)kids, i);
+        if (!ch || CFGetTypeID(ch) != AXUIElementGetTypeID()) continue;
+        CFTypeRef role = aar_attr(ch, kAXRoleAttribute);
+        bool is_menu = aar_cfstr_eq(role, CFSTR("AXMenu"));
+        if (role) CFRelease(role);
+        if (is_menu) {
+            found = (AXUIElementRef)CFRetain(ch);
+            break;
+        }
+    }
+    CFRelease(kids);
+    return found;
+}
+
+// Descend from an active AXMenuBar / AXExtrasMenuBar / AXMenu into the deepest
+// currently selected menu bar item or submenu item (bounded depth 6).
+static AXUIElementRef aar_descend_selected_menu(
+    AXUIElementRef start_container,
+    bool starts_in_menu_bar,
+    bool *out_in_menu_bar,
+    bool *out_in_menu,
+    bool *out_has_submenu
+) {
+    if (!start_container) return NULL;
+    CFTypeRef sel = aar_attr(start_container, kAXSelectedChildrenAttribute);
+    if (!sel || CFGetTypeID(sel) != CFArrayGetTypeID() || CFArrayGetCount((CFArrayRef)sel) == 0) {
+        if (sel) CFRelease(sel);
+        return NULL;
+    }
+    AXUIElementRef first = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)sel, 0);
+    AXUIElementRef current = (first && CFGetTypeID(first) == AXUIElementGetTypeID())
+        ? (AXUIElementRef)CFRetain(first)
+        : NULL;
+    CFRelease(sel);
+    if (!current) return NULL;
+
+    bool in_bar = starts_in_menu_bar;
+    bool in_menu = !starts_in_menu_bar;
+    bool has_sub = false;
+
+    for (int depth = 0; depth < 6; ++depth) {
+        AXUIElementRef sub_menu = aar_find_menu_child(current);
+        if (!sub_menu) {
+            has_sub = false;
+            break;
+        }
+        CFTypeRef sub_sel = aar_attr(sub_menu, kAXSelectedChildrenAttribute);
+        if (sub_sel && CFGetTypeID(sub_sel) == CFArrayGetTypeID() && CFArrayGetCount((CFArrayRef)sub_sel) > 0) {
+            AXUIElementRef next_item = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)sub_sel, 0);
+            if (next_item && CFGetTypeID(next_item) == AXUIElementGetTypeID()) {
+                CFRetain(next_item);
+                CFRelease(current);
+                current = next_item;
+                in_bar = false;
+                in_menu = true;
+                has_sub = false;
+                CFRelease(sub_sel);
+                CFRelease(sub_menu);
+                continue;
+            }
+        }
+        if (sub_sel) CFRelease(sub_sel);
+        CFRelease(sub_menu);
+        // Submenu exists on this item, and no child inside it is highlighted yet.
+        has_sub = !in_bar;
+        break;
+    }
+
+    if (out_in_menu_bar) *out_in_menu_bar = in_bar;
+    if (out_in_menu) *out_in_menu = in_menu;
+    if (out_has_submenu) *out_has_submenu = has_sub;
+    return current;
+}
+
+static AXUIElementRef aar_active_menu_item(
+    AXUIElementRef app_el,
+    bool *out_in_menu_bar,
+    bool *out_in_menu,
+    bool *out_has_submenu
+) {
+    if (!app_el) return NULL;
+    CFStringRef bars[2] = { kAXMenuBarAttribute, kAXExtrasMenuBarAttribute };
+    for (int i = 0; i < 2; ++i) {
+        AXUIElementRef bar = (AXUIElementRef)aar_attr(app_el, bars[i]);
+        if (!bar) continue;
+        if (CFGetTypeID(bar) == AXUIElementGetTypeID()) {
+            AXUIElementRef item = aar_descend_selected_menu(
+                bar, true, out_in_menu_bar, out_in_menu, out_has_submenu
+            );
+            CFRelease(bar);
+            if (item) return item;
+        } else {
+            CFRelease(bar);
+        }
+    }
+    return NULL;
+}
+
 int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_foreground, AAReaderSnapshot *out) {
     if (!out) return AAR_MALFORMED;
     memset(out, 0, sizeof(*out));
     out->checked = -1;
     out->selected = -1;
+    out->expanded = -1;
     if (pid <= 0) return AAR_WRONG_TARGET;
     @autoreleasepool {
         AXUIElementRef app_el = NULL;
         AXUIElementRef win_el = NULL;
         AXUIElementRef focus_el = NULL;
+        AXUIElementRef sys_el = NULL;
         CFTypeRef role = NULL;
         CFTypeRef subrole = NULL;
         CFTypeRef title = NULL;
@@ -417,6 +557,7 @@ int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_fo
         CFTypeRef el_desc = NULL;
         CFTypeRef enabled_val = NULL;
         CFTypeRef selected_val = NULL;
+        CFTypeRef expanded_val = NULL;
         CFTypeRef value_bool = NULL;
         AXValueRef range_param = NULL;
         CFTypeRef text_val = NULL;
@@ -441,19 +582,104 @@ int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_fo
                 return AAR_UNAVAILABLE;
             }
 
-            // Require an owned focused UI element; never read from an unverified fallback.
-            focus_el = (AXUIElementRef)aar_attr(app_el, kAXFocusedUIElementAttribute);
-            if (!aar_owner(focus_el, pid)) {
-                return AAR_STALE;
+            bool in_menu_bar = false;
+            bool in_menu = false;
+            bool has_submenu = false;
+            bool strict_focus_witness = true;
+            bool replaced_item_hash = false;
+
+            // 1. Check active menu bar / open submenu items first so keyboard
+            // menu navigation (Ctrl+F2, Apple menu, File/Edit/Format menus,
+            // submenus) announces every highlighted item immediately.
+            focus_el = aar_active_menu_item(app_el, &in_menu_bar, &in_menu, &has_submenu);
+            if (focus_el) {
+                strict_focus_witness = false;
+                replaced_item_hash = true;
             }
+
+            // 2. Otherwise inspect the application's owned focused UI element.
+            if (!focus_el) {
+                AXUIElementRef raw_focus = (AXUIElementRef)aar_attr(app_el, kAXFocusedUIElementAttribute);
+                if (aar_owner(raw_focus, pid)) {
+                    focus_el = raw_focus;
+                } else if (raw_focus) {
+                    CFRelease(raw_focus);
+                }
+            }
+
+            // 3. If focus is on an open context/popup AXMenu, descend to its selected item.
+            if (focus_el && !in_menu && !in_menu_bar) {
+                CFTypeRef probe_role = aar_attr(focus_el, kAXRoleAttribute);
+                if (aar_cfstr_eq(probe_role, CFSTR("AXMenu"))) {
+                    AXUIElementRef sel_item = aar_descend_selected_menu(
+                        focus_el, false, &in_menu_bar, &in_menu, &has_submenu
+                    );
+                    if (sel_item) {
+                        CFRelease(focus_el);
+                        focus_el = sel_item;
+                        strict_focus_witness = false;
+                        replaced_item_hash = true;
+                    }
+                } else if (aar_cfstr_eq(probe_role, CFSTR("AXMenuItem"))) {
+                    in_menu = true;
+                    AXUIElementRef sub = aar_find_menu_child(focus_el);
+                    if (sub) {
+                        has_submenu = true;
+                        CFRelease(sub);
+                    }
+                } else if (aar_cfstr_eq(probe_role, CFSTR("AXMenuBarItem"))) {
+                    in_menu_bar = true;
+                }
+                if (probe_role) CFRelease(probe_role);
+            }
+
             win_el = (AXUIElementRef)aar_attr(app_el, kAXFocusedWindowAttribute);
             if (win_el && !aar_owner(win_el, pid)) {
                 CFRelease(win_el);
                 win_el = NULL;
             }
 
-            int rev = aar_revalidate_witness(app_el, win_el, focus_el, pid, actual_launch, require_foreground, deadline);
-            if (rev != AAR_OK) return rev;
+            // 4. Safe fallback for Spotlight, Dock, system sheets, or apps whose
+            // focused element lives in a helper/system UI process, or empty windows.
+            if (!focus_el) {
+                sys_el = AXUIElementCreateSystemWide();
+                if (sys_el && AXUIElementSetMessagingTimeout(sys_el, 0.08f) == kAXErrorSuccess) {
+                    AXUIElementRef sys_focus = (AXUIElementRef)aar_attr(sys_el, kAXFocusedUIElementAttribute);
+                    if (sys_focus && CFGetTypeID(sys_focus) == AXUIElementGetTypeID()) {
+                        pid_t sys_pid = 0;
+                        if (AXUIElementGetPid(sys_focus, &sys_pid) == kAXErrorSuccess &&
+                            (sys_pid == pid || (require_foreground && aar_is_safe_system_ui_pid(sys_pid)))) {
+                            focus_el = sys_focus;
+                            strict_focus_witness = false;
+                        } else {
+                            CFRelease(sys_focus);
+                        }
+                    } else if (sys_focus) {
+                        CFRelease(sys_focus);
+                    }
+                }
+            }
+            if (!focus_el && win_el && require_foreground) {
+                focus_el = (AXUIElementRef)CFRetain(win_el);
+                strict_focus_witness = false;
+            }
+            if (!focus_el) {
+                return AAR_STALE;
+            }
+
+            if (strict_focus_witness) {
+                int rev = aar_revalidate_witness(app_el, win_el, focus_el, pid, actual_launch, require_foreground, deadline);
+                if (rev != AAR_OK) return rev;
+            } else {
+                if (NSProcessInfo.processInfo.systemUptime >= deadline) return AAR_UNAVAILABLE;
+                if (!AXIsProcessTrusted()) return AAR_PERMISSION;
+                if (IsSecureEventInputEnabled()) {
+                    out->is_protected = true;
+                    return AAR_PROTECTED;
+                }
+                if (aa_macos_app_launch_epoch_ms(pid) != actual_launch) return AAR_STALE;
+                if (require_foreground && !aa_macos_is_pid_frontmost(pid)) return AAR_WRONG_TARGET;
+            }
 
             role = aar_attr(focus_el, kAXRoleAttribute);
             if (aar_element_is_protected(focus_el, role, &subrole)) {
@@ -467,6 +693,9 @@ int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_fo
             out->pid = pid;
             out->launch_epoch_ms = actual_launch;
             out->element_hash = (uint64_t)CFHash(focus_el);
+            out->in_menu_bar = in_menu_bar;
+            out->in_menu = in_menu;
+            out->has_submenu = has_submenu;
             out->app_name_len = aar_copy_nsstring(app.localizedName, out->app_name, AAR_MAX_META);
             if (role && CFGetTypeID(role) == CFStringGetTypeID()) {
                 out->role_len = aar_copy_cfstring((CFStringRef)role, out->role, AAR_MAX_META);
@@ -488,6 +717,9 @@ int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_fo
             selected_val = aar_attr(focus_el, kAXSelectedAttribute);
             out->selected = aar_cfbool_tri(selected_val);
 
+            expanded_val = aar_attr(focus_el, kAXExpandedAttribute);
+            out->expanded = aar_cfbool_tri(expanded_val);
+
             if (aar_cfstr_eq(role, CFSTR("AXCheckBox")) || aar_cfstr_eq(role, CFSTR("AXRadioButton"))) {
                 value_bool = aar_attr(focus_el, kAXValueAttribute);
                 if (value_bool && CFGetTypeID(value_bool) == CFNumberGetTypeID()) {
@@ -496,12 +728,23 @@ int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_fo
                         out->checked = num != 0 ? 1 : 0;
                     }
                 }
+            } else if (aar_cfstr_eq(role, CFSTR("AXMenuItem"))) {
+                CFTypeRef mark = aar_attr(focus_el, kAXMenuItemMarkCharAttribute);
+                if (mark && CFGetTypeID(mark) == CFStringGetTypeID() && CFStringGetLength((CFStringRef)mark) > 0) {
+                    out->checked = 1;
+                }
+                if (mark) CFRelease(mark);
             }
 
             el_name = aar_attr(focus_el, kAXTitleAttribute);
             if (!el_name || CFGetTypeID(el_name) != CFStringGetTypeID() || CFStringGetLength((CFStringRef)el_name) == 0) {
                 if (el_name) { CFRelease(el_name); el_name = NULL; }
                 el_name = aar_attr(focus_el, kAXDescriptionAttribute);
+            }
+            if ((!el_name || CFGetTypeID(el_name) != CFStringGetTypeID() || CFStringGetLength((CFStringRef)el_name) == 0) &&
+                (aar_cfstr_eq(role, CFSTR("AXPopUpButton")) || aar_cfstr_eq(role, CFSTR("AXStaticText")))) {
+                if (el_name) { CFRelease(el_name); el_name = NULL; }
+                el_name = aar_attr(focus_el, kAXValueAttribute);
             }
             if (el_name && CFGetTypeID(el_name) == CFStringGetTypeID()) {
                 out->name_len = aar_copy_cfstring((CFStringRef)el_name, out->name, AAR_MAX_META);
@@ -565,6 +808,7 @@ int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_fo
                             if (item_name && CFGetTypeID(item_name) == CFStringGetTypeID()) {
                                 out->name_len = aar_copy_cfstring((CFStringRef)item_name, out->name, AAR_MAX_META);
                                 out->selected = 1;
+                                replaced_item_hash = true;
                             }
                             if (item_name) CFRelease(item_name);
                         }
@@ -577,6 +821,22 @@ int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_fo
             el_desc = aar_attr(focus_el, kAXHelpAttribute);
             if (el_desc && CFGetTypeID(el_desc) == CFStringGetTypeID()) {
                 out->description_len = aar_copy_cfstring((CFStringRef)el_desc, out->description, AAR_MAX_META);
+            } else if (aar_cfstr_eq(role, CFSTR("AXPopUpButton")) || aar_cfstr_eq(role, CFSTR("AXSlider"))) {
+                CFTypeRef val_attr = aar_attr(focus_el, kAXValueAttribute);
+                if (val_attr) {
+                    if (CFGetTypeID(val_attr) == CFStringGetTypeID()) {
+                        out->description_len = aar_copy_cfstring((CFStringRef)val_attr, out->description, AAR_MAX_META);
+                    } else if (CFGetTypeID(val_attr) == CFNumberGetTypeID()) {
+                        NSString *numStr = [(__bridge NSNumber *)val_attr stringValue];
+                        out->description_len = aar_copy_nsstring(numStr, out->description, AAR_MAX_META);
+                    }
+                    CFRelease(val_attr);
+                }
+            }
+
+            if (replaced_item_hash && out->name_len > 0) {
+                uint64_t seed = out->element_hash ^ (in_menu_bar ? 0x101ULL : 0ULL) ^ (in_menu ? 0x202ULL : 0ULL);
+                out->element_hash = aar_mix_u16_hash(seed, out->name, out->name_len);
             }
 
             if (aar_is_text_bearing_role(role)) {
@@ -587,10 +847,12 @@ int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_fo
                     if (selected.location > count || selected.length > count - selected.location) {
                         return AAR_MALFORMED;
                     }
-                    rev = aar_revalidate_witness(app_el, win_el, focus_el, pid, actual_launch, require_foreground, deadline);
-                    if (rev != AAR_OK) {
-                        memset(out, 0, sizeof(*out));
-                        return rev;
+                    if (strict_focus_witness) {
+                        int rev = aar_revalidate_witness(app_el, win_el, focus_el, pid, actual_launch, require_foreground, deadline);
+                        if (rev != AAR_OK) {
+                            memset(out, 0, sizeof(*out));
+                            return rev;
+                        }
                     }
                     if (count > 0) {
                         CFRange all = CFRangeMake(0, (CFIndex)count);
@@ -633,11 +895,17 @@ int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_fo
             }
 
             // Final post-read revalidation before returning content.
-            rev = aar_revalidate_witness(app_el, win_el, focus_el, pid, actual_launch, require_foreground, deadline);
-            if (rev != AAR_OK) {
+            if (strict_focus_witness) {
+                int rev = aar_revalidate_witness(app_el, win_el, focus_el, pid, actual_launch, require_foreground, deadline);
+                if (rev != AAR_OK) {
+                    memset(out, 0, sizeof(*out));
+                    if (rev == AAR_PROTECTED) out->is_protected = true;
+                    return rev;
+                }
+            } else if (IsSecureEventInputEnabled()) {
                 memset(out, 0, sizeof(*out));
-                if (rev == AAR_PROTECTED) out->is_protected = true;
-                return rev;
+                out->is_protected = true;
+                return AAR_PROTECTED;
             }
             return AAR_OK;
         } @catch (NSException *ex) {
@@ -648,6 +916,7 @@ int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_fo
             if (text_val) CFRelease(text_val);
             if (range_param) CFRelease(range_param);
             if (value_bool) CFRelease(value_bool);
+            if (expanded_val) CFRelease(expanded_val);
             if (selected_val) CFRelease(selected_val);
             if (enabled_val) CFRelease(enabled_val);
             if (el_desc) CFRelease(el_desc);
@@ -655,6 +924,7 @@ int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_fo
             if (title) CFRelease(title);
             if (subrole) CFRelease(subrole);
             if (role) CFRelease(role);
+            if (sys_el) CFRelease(sys_el);
             if (focus_el) CFRelease(focus_el);
             if (win_el) CFRelease(win_el);
             if (app_el) CFRelease(app_el);
@@ -707,6 +977,9 @@ static uint32_t aar_notif_kind(CFStringRef notif) {
     if (CFEqual(notif, kAXValueChangedNotification)) return 5;
     if (CFEqual(notif, kAXSelectedRowsChangedNotification) ||
         CFEqual(notif, kAXSelectedChildrenChangedNotification)) return 6;
+    if (CFEqual(notif, kAXMenuOpenedNotification)) return 7;
+    if (CFEqual(notif, kAXMenuClosedNotification)) return 8;
+    if (CFEqual(notif, kAXMenuItemSelectedNotification)) return 9;
     return 0;
 }
 
@@ -740,6 +1013,7 @@ static void *aar_observer_thread(void *arg) {
             kAXValueChangedNotification,
         };
         size_t n_notifs = sizeof(notifs) / sizeof(notifs[0]);
+        bool reg_core[5] = {false, false, false, false, false};
         size_t registered_count = 0;
         @try {
             if (!AXIsProcessTrusted()) goto done;
@@ -751,20 +1025,22 @@ static void *aar_observer_thread(void *arg) {
             for (size_t i = 0; i < n_notifs; ++i) {
                 AXError err = AXObserverAddNotification(observer, app_el, notifs[i], h);
                 if (err == kAXErrorSuccess || err == kAXErrorNotificationAlreadyRegistered) {
+                    reg_core[i] = true;
                     registered_count++;
-                } else {
+                } else if (err == kAXErrorInvalidUIElement || err == kAXErrorAPIDisabled ||
+                           err == kAXErrorNotImplemented) {
                     break;
                 }
             }
-            if (registered_count != n_notifs) {
-                for (size_t i = 0; i < registered_count; ++i) {
-                    AXObserverRemoveNotification(observer, app_el, notifs[i]);
-                }
+            if (registered_count == 0) {
                 goto done;
             }
-            // Optional selection-change notifications for Finder outlines/lists/icon views.
+            // Optional selection-change & menu-navigation notifications.
             (void)AXObserverAddNotification(observer, app_el, kAXSelectedRowsChangedNotification, h);
             (void)AXObserverAddNotification(observer, app_el, kAXSelectedChildrenChangedNotification, h);
+            (void)AXObserverAddNotification(observer, app_el, kAXMenuOpenedNotification, h);
+            (void)AXObserverAddNotification(observer, app_el, kAXMenuClosedNotification, h);
+            (void)AXObserverAddNotification(observer, app_el, kAXMenuItemSelectedNotification, h);
             source = AXObserverGetRunLoopSource(observer);
             if (!source) goto done;
             CFRunLoopRef rl = CFRunLoopGetCurrent();
@@ -785,8 +1061,15 @@ static void *aar_observer_thread(void *arg) {
             atomic_store(&h->alive, false);
             CFRunLoopRemoveSource(rl, source, kCFRunLoopDefaultMode);
             for (size_t i = 0; i < n_notifs; ++i) {
-                AXObserverRemoveNotification(observer, app_el, notifs[i]);
+                if (reg_core[i]) {
+                    AXObserverRemoveNotification(observer, app_el, notifs[i]);
+                }
             }
+            (void)AXObserverRemoveNotification(observer, app_el, kAXSelectedRowsChangedNotification);
+            (void)AXObserverRemoveNotification(observer, app_el, kAXSelectedChildrenChangedNotification);
+            (void)AXObserverRemoveNotification(observer, app_el, kAXMenuOpenedNotification);
+            (void)AXObserverRemoveNotification(observer, app_el, kAXMenuClosedNotification);
+            (void)AXObserverRemoveNotification(observer, app_el, kAXMenuItemSelectedNotification);
         } @catch (NSException *ex) {
             (void)ex;
             atomic_store(&h->alive, false);
@@ -1307,6 +1590,7 @@ bool aa_macos_speech_synthesize_buffer(
                 }
                 bufSynth = [AVSpeechSynthesizer new];
                 if (!bufSynth) return;
+                bufSynth.delegate = h->delegate;
                 AVSpeechUtterance *utt = [AVSpeechUtterance speechUtteranceWithString:text];
                 if (!utt) return;
                 if (voice_id) {
@@ -1410,6 +1694,9 @@ bool aa_macos_speech_synthesize_buffer(
         h->delegate.bufferDoneSem = nil;
     }
     dispatch_sync(h->queue, ^{
+        if (bufSynth) {
+            bufSynth.delegate = nil;
+        }
         if (h->active_buf_synth == bufSynth) {
             h->active_buf_synth = nil;
         }
@@ -1578,7 +1865,14 @@ void aa_macos_list_voices(AAVoiceEnumCallback cb, void *ctx) {
 // Race-free opt-in fail-open CGEventTap
 // ---------------------------------------------------------------------------
 
-typedef bool (*AATapKeyCallback)(uint16_t keycode, uint64_t flags, bool is_down, bool is_repeat, void *ctx);
+typedef bool (*AATapKeyCallback)(
+    uint16_t keycode,
+    uint64_t flags,
+    bool is_down,
+    bool is_repeat,
+    uint32_t unicode_char,
+    void *ctx
+);
 
 typedef struct {
     AATapKeyCallback cb;
@@ -1627,17 +1921,46 @@ static CGEventRef aar_tap_callback(CGEventTapProxy proxy, CGEventType type, CGEv
     }
     if (!atomic_load(&h->enabled) || !atomic_load(&h->alive)) return event;
     if (IsSecureEventInputEnabled()) return event;
+    if (type == kCGEventFlagsChanged) {
+        int64_t keycode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+        uint64_t flags = (uint64_t)CGEventGetFlags(event);
+        bool ctrl_only = (keycode == 59 || keycode == 62) &&
+                         ((flags & kCGEventFlagMaskControl) != 0) &&
+                         ((flags & (kCGEventFlagMaskShift | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand)) == 0);
+        if (ctrl_only) {
+            pthread_mutex_lock(&h->lock);
+            AATapKeyCallback cb = h->stopping ? NULL : h->cb;
+            void *ctx = h->ctx;
+            pthread_mutex_unlock(&h->lock);
+            if (cb) {
+                (void)cb((uint16_t)keycode, flags, true, false, 0, ctx);
+            }
+        }
+        return event;
+    }
     if (type != kCGEventKeyDown && type != kCGEventKeyUp) return event;
     int64_t keycode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
     if (keycode < 0 || keycode > 65535) return event;
     uint64_t flags = (uint64_t)CGEventGetFlags(event);
     bool is_down = (type == kCGEventKeyDown);
     bool is_repeat = CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) != 0;
+    uint32_t uchar = 0;
+    if (is_down && ((flags & (kCGEventFlagMaskCommand | kCGEventFlagMaskControl)) == 0)) {
+        UniChar ubuf[4] = {0};
+        UniCharCount ulen = 0;
+        CGEventKeyboardGetUnicodeString(event, 4, &ulen, ubuf);
+        if (ulen == 1 && ubuf[0] >= 0x20 && ubuf[0] != 0x7F) {
+            uchar = (uint32_t)ubuf[0];
+        } else if (ulen == 2 && ubuf[0] >= 0xD800 && ubuf[0] <= 0xDBFF &&
+                   ubuf[1] >= 0xDC00 && ubuf[1] <= 0xDFFF) {
+            uchar = 0x10000U + (((uint32_t)(ubuf[0] - 0xD800) << 10) | (uint32_t)(ubuf[1] - 0xDC00));
+        }
+    }
     pthread_mutex_lock(&h->lock);
     AATapKeyCallback cb = h->stopping ? NULL : h->cb;
     void *ctx = h->ctx;
     pthread_mutex_unlock(&h->lock);
-    if (cb && cb((uint16_t)keycode, flags, is_down, is_repeat, ctx)) {
+    if (cb && cb((uint16_t)keycode, flags, is_down, is_repeat, uchar, ctx)) {
         return NULL;
     }
     return event;
@@ -1650,7 +1973,9 @@ static void *aar_tap_thread(void *arg) {
         CFMachPortRef tap = NULL;
         @try {
             if (!CGPreflightListenEventAccess()) goto done;
-            CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp);
+            CGEventMask mask = CGEventMaskBit(kCGEventKeyDown)
+                             | CGEventMaskBit(kCGEventKeyUp)
+                             | CGEventMaskBit(kCGEventFlagsChanged);
             tap = CGEventTapCreate(
                 kCGSessionEventTap,
                 kCGHeadInsertEventTap,

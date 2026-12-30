@@ -472,6 +472,7 @@ fn run_headless_check() -> i32 {
                         .controls
                         .iter()
                         .any(|c| c.id == "runtime.recheck_readiness")
+                    && dialog.controls.iter().any(|c| c.id == "runtime.test_voice")
                     && dialog
                         .controls
                         .iter()
@@ -488,6 +489,19 @@ fn run_headless_check() -> i32 {
             });
             let stays_off_after_recheck =
                 !preview.runtime_state().is_some_and(|s| s.is_active()) && !owner_reg.is_owned();
+            // Exercise Test Voice on the main thread (real isolated PCM synthesis, stays Off).
+            let tv_msgs = preview.event(&FromUi::DialogPressed {
+                id: 1,
+                control: "runtime.test_voice".into(),
+            });
+            let test_voice_ok = tv_msgs.iter().any(|m| {
+                matches!(
+                    m,
+                    ToUi::DialogSet { control, value: Value::Text(t), .. }
+                    if control == "preview.status" && t.contains("Voice test verified")
+                )
+            }) && !preview.runtime_state().is_some_and(|s| s.is_active())
+                && !owner_reg.is_owned();
             if ax_trusted {
                 let _ = preview.event(&FromUi::DialogPressed {
                     id: 1,
@@ -515,12 +529,13 @@ fn run_headless_check() -> i32 {
                     && !owner_reg.is_owned();
                 runtime_control_ok = starts_off
                     && stays_off_after_recheck
+                    && test_voice_ok
                     && active_owned
                     && stopped_released
                     && emergency_released;
                 live_runtime_ok = runtime_control_ok;
             } else {
-                runtime_control_ok = starts_off && stays_off_after_recheck;
+                runtime_control_ok = starts_off && stays_off_after_recheck && test_voice_ok;
                 live_runtime_ok = true;
             }
             let _ = preview.event(&FromUi::DialogChanged {

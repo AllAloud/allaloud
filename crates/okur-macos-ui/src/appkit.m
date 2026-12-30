@@ -664,6 +664,7 @@ bool aa_ui_audit_dialog_a11y(const uint8_t *bytes, size_t len, AAA11yAuditResult
                 @"runtime.stop_session",
                 @"runtime.emergency_stop",
                 @"runtime.recheck_readiness",
+                @"runtime.test_voice",
                 @"voice.default_local",
                 @"voice.rate",
                 @"voice.volume",

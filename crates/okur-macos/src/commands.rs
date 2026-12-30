@@ -102,6 +102,11 @@ pub fn passive_edit(code: u16, flags: u64) -> Option<KeyEvent> {
         124 => Key::RightArrow,
         125 if !option => Key::DownArrow,
         126 if !option => Key::UpArrow,
+        115 if !option => Key::Home,
+        119 if !option => Key::End,
+        116 if !option => Key::PageUp,
+        121 if !option => Key::PageDown,
+        36 if !option && !shift => Key::Enter,
         51 if !shift => Key::Backspace,
         117 if !option && !shift => Key::Delete,
         _ => return None,
@@ -115,6 +120,48 @@ pub fn passive_edit(code: u16, flags: u64) -> Option<KeyEvent> {
         },
         true,
     ))
+}
+
+/// Whether a macOS key event is a bare Control press used to interrupt speech
+/// (always pass-through, never consumed).
+pub fn is_control_interrupt(code: u16, flags: u64) -> bool {
+    const CTRL: u64 = 1 << 18;
+    const OTHER: u64 = (1 << 17) | (1 << 19) | (1 << 20);
+    (code == 59 || code == 62) && (flags & CTRL != 0) && (flags & OTHER == 0)
+}
+
+/// Whether a macOS key event is the lock-free Emergency Stop chord
+/// (`Ctrl+Shift+Cmd+Escape`, always fails open).
+pub fn is_emergency_stop(code: u16, flags: u64) -> bool {
+    Command::from_native(code, flags) == Some(Command::Exit)
+}
+
+/// Build an always-pass-through `KeyEvent` carrying an already-verified
+/// ordinary (non-protected, non-Secure-Input) typed character for `TypingEcho`.
+pub fn passive_typed_key(code: u16, flags: u64, ch: char) -> Option<KeyEvent> {
+    if flags & ((1 << 18) | (1 << 20)) != 0 || ch.is_control() {
+        return None;
+    }
+    let shift = flags & (1 << 17) != 0;
+    let key = if ch == ' ' {
+        Key::Space
+    } else if ch.is_ascii_alphabetic() {
+        Key::Alpha(ch.to_ascii_uppercase())
+    } else if let Some(d) = ch.to_digit(10).and_then(|d| u8::try_from(d).ok()) {
+        Key::Digit(d)
+    } else {
+        Key::Other(u32::from(code))
+    };
+    let mut ev = KeyEvent::new(
+        key,
+        Modifiers {
+            shift,
+            ..Modifiers::none()
+        },
+        true,
+    );
+    ev.text = Some(ch);
+    Some(ev)
 }
 
 /// Virtual-buffer browse-mode commands admitted ONLY when `TapAuthority` marks

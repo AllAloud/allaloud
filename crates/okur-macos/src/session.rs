@@ -792,6 +792,26 @@ mod native_session {
                             engine.handle_key_event(&key);
                         }
                     }
+                    TapSignalKind::PassiveTypedChar(code, flags, ch) => {
+                        if let Some(mut key) = crate::commands::passive_typed_key(code, flags, ch) {
+                            key.time_ms = now_ms();
+                            engine.handle_key_event(&key);
+                        }
+                    }
+                    TapSignalKind::ControlInterrupt => {
+                        let mut key = okur_core::input::KeyEvent::new(
+                            okur_core::input::Key::Control,
+                            okur_core::input::Modifiers::none(),
+                            true,
+                        );
+                        key.time_ms = now_ms();
+                        engine.handle_key_event(&key);
+                    }
+                    TapSignalKind::EmergencyStop => {
+                        receipt.exit_reason = "emergency-stop";
+                        exit_requested = true;
+                        break;
+                    }
                 }
             }
             if exit_requested {
