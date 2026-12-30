@@ -374,9 +374,8 @@ pub fn observe_live_interactive_focus(
                 fe.plain_edit = !is_richedit_class(&focus_class);
             }
 
-            let is_menu = fe.in_menu
-                || fe.in_menu_bar
-                || matches!(fe.role, Role::MenuItem | Role::Menu | Role::MenuBar);
+            let is_menu =
+                fe.in_menu || fe.in_menu_bar || matches!(fe.role, Role::MenuItem | Role::MenuBar);
             let is_text_target = matches!(fe.role, Role::Edit | Role::Document | Role::ComboBox)
                 || is_admitted_native_edit_class(&focus_class);
 
@@ -429,9 +428,7 @@ pub fn observe_live_interactive_focus(
         fe.name = Some(obs.window_title.clone());
     }
     fe.text = obs.text.clone();
-    let is_menu = fe.in_menu
-        || fe.in_menu_bar
-        || matches!(fe.role, Role::MenuItem | Role::Menu | Role::MenuBar);
+    let is_menu = fe.in_menu || fe.in_menu_bar || matches!(fe.role, Role::MenuItem | Role::MenuBar);
     let fp = (obs.focus_hwnd_raw as u64).max(1);
     Ok(InteractiveFocusObservation {
         pid: obs.pid,

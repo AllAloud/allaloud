@@ -55,7 +55,7 @@ struct FocusSignature {
     name: Option<String>,
     checked: Option<bool>,
     expanded: Option<bool>,
-    selected: bool,
+    selected: Option<bool>,
     in_menu_bar: bool,
     in_menu: bool,
 }
@@ -675,7 +675,7 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                             let _ = rt.speech_mut().cancel_all();
                             continue;
                         }
-                        if is_sr_reading_chord(&ev) && sr {
+                        if is_sr_reading_chord(&ev) {
                             ev.modifiers.insert = true;
                         }
                         if let Some(att) = rt.active_attachment().cloned() {
