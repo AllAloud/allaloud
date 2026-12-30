@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>AllAloud Everyday Beta Web Fixture</title>
+  <style>
+    body { font-family: system-ui, sans-serif; line-height: 1.5; max-width: 56rem; margin: 1.5rem auto; padding: 0 1rem; }
+    .card { border: 1px solid #444; padding: 0.75rem 1rem; margin: 0.75rem 0; }
+    dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
+    table { border-collapse: collapse; margin: 0.5rem 0; }
+    th, td { border: 1px solid #444; padding: 0.25rem 0.6rem; text-align: left; }
+  </style>
+</head>
+<body>
+  <header role="banner">
+    <h1>AllAloud Everyday Beta Web Fixture</h1>
+    <nav aria-label="Primary Sections">
+      <a id="link-overview" href="#overview">Jump to Overview</a>
+      <a id="link-form" href="#interactive-form">Jump to Interactive Form</a>
+      <a id="link-table" href="#schedule-table">Jump to Schedule Table</a>
+    </nav>
+  </header>
+
+  <main id="main-content">
+    <section id="overview" aria-label="Overview and Multilingual Text">
+      <h2>Daily Reading Overview</h2>
+      <p id="intro-paragraph">
+        Welcome to the deterministic AllAloud web accessibility fixture.
+        Mixed scripts: English sample, <span lang="he">שלום עולם</span>, and <span lang="ru">Привет мир!</span>
+      </p>
+      <ul aria-label="Core Capabilities">
+        <li>Fast heading, link, and landmark navigation</li>
+        <li>Clear separation of browse mode and forms mode</li>
+        <li>Pre-read password privacy and fail-open input</li>
+      </ul>
+      <div class="card" role="region" aria-label="Nested Control Card">
+        <h3>Nested Action Card</h3>
+        <a id="nested-link" href="#interactive-form">Nested Form Shortcut</a>
+        <button id="toggle-muted" type="button" aria-pressed="false">Mute Alerts</button>
+        <button id="action-count" type="button">Increment Counter</button>
+        <span id="counter-out">Count: 0</span>
+      </div>
+    </section>
+
+    <section id="schedule-table" aria-label="Release Matrix">
+      <h2>Platform Verification Matrix</h2>
+      <table>
+        <caption>AllAloud Everyday Beta Targets</caption>
+        <thead>
+          <tr>
+            <th scope="col">Platform</th>
+            <th scope="col">Browser Engine</th>
+            <th scope="col">Accessibility Layer</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>macOS Apple Silicon</td>
+            <td>Safari &amp; Chromium</td>
+            <td>Native AX</td>
+          </tr>
+          <tr>
+            <td>Windows 11 ARM64 &amp; x64</td>
+            <td>Edge &amp; Chromium</td>
+            <td>Native UIA</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="interactive-form" aria-label="Synthetic Beta Form">
+      <h2>Interactive Form Controls</h2>
+      <form onsubmit="event.preventDefault(); document.getElementById('polite-status').textContent = 'Form submitted cleanly';">
+        <div>
+          <label for="display-name">Display Name</label>
+          <input id="display-name" type="text" value="Beta Tester">
+        </div>
+        <div>
+          <label for="notes-area">Session Notes</label>
+          <textarea id="notes-area" rows="2">First note line.
+Second note line.</textarea>
+        </div>
+        <div>
+          <label for="secret-canary">Synthetic Password Canary</label>
+          <input id="secret-canary" type="password" value="ALLALOUD_WEB_PW_CANARY_8421">
+        </div>
+        <div>
+          <label for="voice-choice">Preferred Voice Mode</label>
+          <select id="voice-choice">
+            <option value="single">Single Local Voice</option>
+            <option value="auto" selected>Automatic Multilingual</option>
+            <option value="meta">Metadata Only</option>
+          </select>
+        </div>
+        <div>
+          <input id="agree-box" type="checkbox">
+          <label for="agree-box">Enable offline diagnostics</label>
+        </div>
+        <fieldset>
+          <legend>Verbosity Preset</legend>
+          <input id="verb-concise" type="radio" name="verb" value="concise" checked>
+          <label for="verb-concise">Concise</label>
+          <input id="verb-detailed" type="radio" name="verb" value="detailed">
+          <label for="verb-detailed">Detailed</label>
+        </fieldset>
+        <button id="submit-form" type="submit">Save Synthetic Form</button>
+      </form>
+    </section>
+
+    <section id="dynamic-section" aria-label="Dynamic Content and Live Regions">
+      <h2>Dynamic Updates and Dialogs</h2>
+      <button id="btn-polite" type="button">Send Polite Update</button>
+      <button id="btn-polite-dup" type="button">Repeat Identical Polite Update</button>
+      <button id="btn-assertive" type="button">Trigger Assertive Alert</button>
+      <button id="btn-open-dialog" type="button">Open Settings Dialog</button>
+      <button id="btn-remove-item" type="button">Remove Dynamic Item</button>
+      <button id="btn-route-change" type="button">Switch Section Title</button>
+
+      <div id="polite-status" role="status" aria-live="polite">Status idle</div>
+      <div id="assertive-alert" role="alert" aria-live="assertive"></div>
+      <div id="dynamic-container">
+        <button id="ephemeral-target" type="button">Ephemeral Target Button</button>
+      </div>
+    </section>
+
+    <dialog id="fixture-dialog" aria-modal="true" aria-labelledby="dialog-heading">
+      <h2 id="dialog-heading">Synthetic Confirmation Dialog</h2>
+      <p>Confirm the synthetic action or press Escape to return focus.</p>
+      <label for="dialog-input">Confirmation Code</label>
+      <input id="dialog-input" type="text" value="OK">
+      <button id="dialog-confirm" type="button">Confirm Action</button>
+      <button id="dialog-close" type="button">Close Dialog</button>
+    </dialog>
+  </main>
+
+  <aside aria-label="Fixture Notes">
+    <h2>Synthetic Boundary</h2>
+    <p>Offline deterministic fixture. Contains zero personal data.</p>
+  </aside>
+
+  <footer role="contentinfo">AllAloud Synthetic Web Qualification Fixture</footer>
+
+  <script>
+    let counter = 0;
+    let politeSeq = 0;
+    document.getElementById('action-count').addEventListener('click', () => {
+      counter += 1;
+      document.getElementById('counter-out').textContent = 'Count: ' + counter;
+      document.getElementById('polite-status').textContent = 'Counter incremented to ' + counter;
+    });
+    document.getElementById('toggle-muted').addEventListener('click', (e) => {
+      const next = e.currentTarget.getAttribute('aria-pressed') !== 'true';
+      e.currentTarget.setAttribute('aria-pressed', String(next));
+      document.getElementById('polite-status').textContent = next ? 'Alerts muted' : 'Alerts active';
+    });
+    document.getElementById('btn-polite').addEventListener('click', () => {
+      politeSeq += 1;
+      document.getElementById('polite-status').textContent = 'Polite update #' + politeSeq;
+    });
+    document.getElementById('btn-polite-dup').addEventListener('click', () => {
+      const el = document.getElementById('polite-status');
+      el.textContent = el.textContent;
+    });
+    document.getElementById('btn-assertive').addEventListener('click', () => {
+      document.getElementById('assertive-alert').textContent = 'Urgent synthetic alert triggered';
+    });
+    const dlg = document.getElementById('fixture-dialog');
+    const openBtn = document.getElementById('btn-open-dialog');
+    openBtn.addEventListener('click', () => {
+      if (typeof dlg.showModal === 'function') {
+        dlg.showModal();
+      } else {
+        dlg.setAttribute('open', 'open');
+      }
+      document.getElementById('dialog-confirm').focus();
+    });
+    const closeDlg = (msg) => {
+      if (typeof dlg.close === 'function' && dlg.open) {
+        dlg.close();
+      } else {
+        dlg.removeAttribute('open');
+      }
+      if (msg) {
+        document.getElementById('polite-status').textContent = msg;
+      }
+      openBtn.focus();
+    };
+    document.getElementById('dialog-confirm').addEventListener('click', () => closeDlg('Dialog confirmed'));
+    document.getElementById('dialog-close').addEventListener('click', () => closeDlg('Dialog closed'));
+    dlg.addEventListener('cancel', (e) => {
+      e.preventDefault();
+      closeDlg('Dialog cancelled');
+    });
+    document.getElementById('btn-remove-item').addEventListener('click', () => {
+      const target = document.getElementById('ephemeral-target');
+      if (target) {
+        target.remove();
+        document.getElementById('polite-status').textContent = 'Dynamic item removed';
+      }
+    });
+    document.getElementById('btn-route-change').addEventListener('click', () => {
+      document.title = 'AllAloud Fixture — Settings View';
+      window.location.hash = '#interactive-form';
+      document.getElementById('polite-status').textContent = 'Navigated to Settings View';
+    });
+  </script>
+</body>
+</html>
