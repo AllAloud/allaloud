@@ -1,0 +1,29 @@
+## 1. Baseline Audit & Upstream xa11y Plan
+- [x] 1.1 Verify branch `integration/xa11y-upstream`, git status, disk budget, crates.io `xa11y*` availability (`=0.17.2`), and document the PR #799/#800 (`ba0f4f27`) upgrade & measurement plan in `docs/allaloud/xa11y-upstream-0.17.3-adoption-plan-20261230.md`.
+- [x] 1.2 Validate OpenSpec change `qualify-productive-web-and-text-navigation` strictly with `openspec validate --all --strict`.
+
+## 2. Semantic Tables, Unicode/RTL Find, Clock & Core Localization
+- [x] 2.1 Plumb real table metadata (row/col indices, spans, counts, headers, captions, ARIA virtualized indices) in `allaloud-windows-model/src/uia_snapshot.rs` (0 new UIA COM calls) and `allaloud-macos/src/{reader_native.m, reader_native.rs, web_tree.rs}`.
+- [x] 2.2 Upgrade `allaloud-core/src/{buffer.rs, linearize.rs, cursor.rs, speech.rs}` and Fluent `en-US/*.ftl` for `thead`/`tbody`/`tfoot` row groups, merged `colspan`/`rowspan` occupancy grids, empty cells, nested innermost table resolution, irregular rows, virtualized ARIA indices, honest missing-coordinate fallback, and Unicode/RTL-safe `find_matching_offsets` (passing `catalog` 7/7 and all corpus parity tests).
+- [x] 2.3 Add `LocaleFormats::{he_il, ru_ru}` in `allaloud-core/src/clock.rs` and localized runtime message templates (`allaloud-runtime/src/l10n.rs`) covering EN/HE/RU live messages, help, clock unavailability, Elements List, Find in Page, and table fallbacks.
+
+## 3. Runtime Hardening & Shared Web Dialog Controllers
+- [x] 3.1 Harden `NativeReaderRuntime` (`native_reader.rs`): strict document/epoch-bound unambiguous `sync_virtual_cursor_to_native_focus`, `clear_stale_native_text` & `on_protected_observation`, Say All modal/focus cancellation, honest unavailable-clock handling, live multilingual + persistence-synced `adjust_speech_rate`, and deterministic audio-device epoch & failure-recovery tests.
+- [x] 3.2 Implement shared neutral `ElementsListController` (6 categories, live filter, counts, jump/focus without accidental activation, explicit activate, cancel/restore, DOM mutation identity re-resolution, pre-read password privacy) and `VirtualFindController` / `VirtualFindState` (modal-scoped, Unicode/RTL EN/HE/RU, next/prev, wrap, cancel/restore) in `crates/allaloud-runtime/src/web_dialogs.rs`.
+- [x] 3.3 Update `CanonicalSettingsController` (`settings_controller.rs`) to accept live rate sync updates cleanly (following existing isolated-profile & corrupt-file non-clobber contracts) and keep `command_reference_text` 100% consistent with every live shortcut.
+
+## 4. Live macOS AppKit & Windows Win32 Integration and Keyboard Audit
+- [x] 4.1 Extend macOS `allaloud-macos` (`commands.rs`, `tap_policy.rs`, `reader_native.m`, `reader_native.rs`) with `u64` `TapPolicy` pairing, Elements List (`Ctrl+Shift+Cmd+E`), Virtual Find (`Ctrl+Shift+Cmd+F`, Next/Prev `Ctrl+Shift+Cmd+J`/`U`), expanded table chords (`Home`/`End`/`Shift+Arrows`/`C`), and audited pass-through / `Cmd+F` / CapsLock / repeat / key-up symmetry.
+- [x] 4.2 Extend macOS `allaloud-macos-ui` (`wire.rs`, `appkit.m`, `macos.rs`, `live_runtime.rs`) with multi-dialog support, accessible `NSTableView` (`ListBox`) + `SearchBox` rendering, previous-app focus restoration, live Elements List / Virtual Find / rate-sync wiring, and `TextContext` fresh-read race protection.
+- [x] 4.3 Extend Windows live loop (`crates/allaloud/src/settings_preview.rs`, `crates/allaloud-windows/src/scoped_reader.rs`) to route Elements List (`Insert/CapsLock+F7`/`F6`/`F5`), Virtual Find (`Insert/CapsLock+Ctrl+F`, `Insert/CapsLock+F3`/`Shift+F3`), expanded table chords (`Ctrl+Alt+Home/End/Shift+Arrows/Numpad5/C`) through `AllAloudUI.exe`, fix the fresh `TextContext` race before reading chords, audit `CapsLock`/AltGr/repeat/modified-chord pass-through, and sync live rate changes to the Control Center & isolated profile.
+
+## 5. Comprehensive Automated & Native Verification
+- [x] 5.1 Expand `tests/fixtures/web-interactive-beta-fixture.html` with merged-cell, nested, irregular, empty-cell, and ARIA-virtualized tables, duplicate-name controls, mixed EN/HE/RU RTL/LTR search targets, and password canaries (zero personal data).
+- [x] 5.2 Run unit, regression, negative-control, and `--release` native macOS fixtures (AppKit/TextEdit, real Google Chrome, WKWebView, safe Safari assessment/automation check, large dynamic tables/documents, canary privacy, offscreen AppKit a11y audit for Control Center + Elements List + Find dialogs, matched before/after benchmarks).
+- [x] 5.3 Run Windows 11 ARM64 VM verification (`check-sources`, `check-crate-layers`, `check-structure`, 0-warning workspace Clippy, full tests including non-elevated `allaloud-setup`, WinForms + real Edge `--release` lab with tables/Elements List/Find/race/rate/audio recovery, matched before/after benchmarks).
+- [ ] 5.4 Run `cargo fmt --all --check`, strict macOS Clippy, full workspace tests, Linux regression preservation check, and 7/7 green hosted CI across Windows x64, Windows ARM64, macOS ARM64, and Linux x64/ARM64.
+
+## 6. OpenSpec Audit, Refreshed Packages & Private Distribution Readiness
+- [ ] 6.1 Audit prior OpenSpec changes; archive only completed changes with full acceptance evidence and applied specs while leaving all open human/physical/signing gates untouched.
+- [ ] 6.2 Stage and verify refreshed immutable `--release` ZIPs (macOS ARM64, Windows ARM64, Windows x64) while retaining `dist/closed-beta-6c11e3d4/` as fallback; verify `SHA256SUMS`, bundle/PE architecture, codesign, extraction, headless smoke, and zero `okur*` active branding.
+- [ ] 6.3 Update private distribution manifest, onboarding guides (`.md`/`.txt`/`.html`), EN/HE/RU invitation email drafts, `docs/allaloud/handoff.md`, and `docs/allaloud/roadmap.md`; push final verified candidate and docs receipt commits cleanly to `integration/xa11y-upstream`.

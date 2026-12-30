@@ -143,6 +143,93 @@ impl LocaleFormats {
         }
     }
 
+    /// Hebrew (Israel) locale time/date formats (24-hour clock, Hebrew weekday & month names).
+    pub fn he_il() -> Self {
+        let names = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let months = names(&[
+            "ינואר",
+            "פברואר",
+            "מרץ",
+            "אפריל",
+            "מאי",
+            "יוני",
+            "יולי",
+            "אוגוסט",
+            "ספטמבר",
+            "אוקטובר",
+            "נובמבר",
+            "דצמבר",
+        ]);
+        let days = names(&[
+            "יום ראשון",
+            "יום שני",
+            "יום שלישי",
+            "יום רביעי",
+            "יום חמישי",
+            "יום שישי",
+            "שבת",
+        ]);
+        Self {
+            short_time: "HH:mm".into(),
+            long_time: "HH:mm:ss".into(),
+            long_date: "dddd, d MMMM yyyy".into(),
+            months: std::array::from_fn(|i| months.get(i).cloned().unwrap_or_default()),
+            days: std::array::from_fn(|i| days.get(i).cloned().unwrap_or_default()),
+            am: "לפנה״צ".into(),
+            pm: "אחה״צ".into(),
+            first_day_of_week: 0,
+            first_week: FirstWeek::ContainsJanuaryFirst,
+        }
+    }
+
+    /// Russian locale time/date formats (24-hour clock, Russian weekday & genitive month names).
+    pub fn ru_ru() -> Self {
+        let names = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let months = names(&[
+            "января",
+            "февраля",
+            "марта",
+            "апреля",
+            "мая",
+            "июня",
+            "июля",
+            "августа",
+            "сентября",
+            "октября",
+            "ноября",
+            "декабря",
+        ]);
+        let days = names(&[
+            "воскресенье",
+            "понедельник",
+            "вторник",
+            "среда",
+            "четверг",
+            "пятница",
+            "суббота",
+        ]);
+        Self {
+            short_time: "HH:mm".into(),
+            long_time: "HH:mm:ss".into(),
+            long_date: "dddd, d MMMM yyyy".into(),
+            months: std::array::from_fn(|i| months.get(i).cloned().unwrap_or_default()),
+            days: std::array::from_fn(|i| days.get(i).cloned().unwrap_or_default()),
+            am: String::new(),
+            pm: String::new(),
+            first_day_of_week: 1,
+            first_week: FirstWeek::FirstFourDayWeek,
+        }
+    }
+
+    /// Choose locale date/time formats for an AllAloud configured language.
+    pub fn for_language(lang: crate::settings::multilingual::Language) -> Self {
+        match lang {
+            crate::settings::multilingual::Language::English => Self::en_us(),
+            crate::settings::multilingual::Language::Hebrew => Self::he_il(),
+            crate::settings::multilingual::Language::Russian => Self::ru_ru(),
+        }
+    }
+
     /// Formats `at` with a Windows time or date picture string: `h hh H HH m mm s ss t tt d dd
     /// ddd dddd M MM MMM MMMM y yy yyyy`, with `'quoted'` literals.
     pub fn format(&self, picture: &str, at: &LocalDateTime) -> String {
@@ -374,5 +461,18 @@ mod tests {
         let sunday = LocalDateTime::from_unix_ms(1_792_315_080_000, 180);
         assert_eq!(sunday.weekday(), 0);
         assert_eq!(LocaleFormats::en_us().week_number(&sunday), 42);
+    }
+
+    #[test]
+    fn hebrew_and_russian_locale_formats_render_clean_24h_time_and_dates() {
+        let he = FixedClock::new(recorded(), LocaleFormats::he_il());
+        assert_eq!(say_time(&he, false), "22:11");
+        assert_eq!(say_time(&he, true), "22:11:47");
+        assert_eq!(say_date(&he, false), "יום רביעי, 14 אוקטובר 2026");
+
+        let ru = FixedClock::new(recorded(), LocaleFormats::ru_ru());
+        assert_eq!(say_time(&ru, false), "22:11");
+        assert_eq!(say_time(&ru, true), "22:11:47");
+        assert_eq!(say_date(&ru, false), "среда, 14 октября 2026");
     }
 }

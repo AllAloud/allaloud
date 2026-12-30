@@ -1689,9 +1689,15 @@ impl VirtualCursor {
                 .cells
                 .iter()
                 .flatten()
+                .filter_map(Option::as_ref)
                 .filter(|c| c.offset <= at)
                 .max_by_key(|c| c.offset)?;
-            Some((table.table_id, cell.row, cell.col, cell.col_header.clone()))
+            Some((
+                table.table_id,
+                cell.announced_row(),
+                cell.announced_col(),
+                cell.col_header.clone(),
+            ))
         };
         let (table, row, col, header) = cell_at(offset)?;
         let before = previous
@@ -3227,7 +3233,7 @@ impl VirtualCursor {
         self.current_table_pos.map(|(_, r, _)| r + 1)
     }
 
-    /// Resolves the current table and cell coordinates based on `current_table_pos` or `offset`.
+    /// Resolves the innermost enclosing table and cell coordinates based on `current_table_pos` or `offset`.
     fn resolve_table_pos(&mut self) -> Option<(usize, usize, usize)> {
         // The cell the last table move reached, while the cursor is still there: the line
         // keys move it from cell to cell too (Down along a header row before the table
@@ -3237,30 +3243,63 @@ impl VirtualCursor {
                 .buffer
                 .tables
                 .get(t)
-                .and_then(|table| table.cells.get(r))
-                .and_then(|row| row.get(c))
+                .and_then(|table| table.cell_slot(r, c))
                 .is_some_and(|cell| cell.offset == self.offset);
             if at {
                 return Some(pos);
             }
             self.current_table_pos = None;
         }
-        for (t_idx, table) in self.buffer.tables.iter().enumerate() {
-            if self.offset >= table.start_offset && self.offset <= table.end_offset {
-                for (r_idx, row) in table.cells.iter().enumerate() {
-                    for (c_idx, cell) in row.iter().enumerate() {
-                        if self.offset >= cell.offset {
-                            self.current_table_pos = Some((t_idx, r_idx, c_idx));
-                        }
+        // Pick the INNERMOST table containing `self.offset` so nested tables navigate
+        // independently of their outer container table.
+        let (t_idx, table) = self
+            .buffer
+            .tables
+            .iter()
+            .enumerate()
+            .filter(|(_, table)| {
+                self.offset >= table.start_offset && self.offset <= table.end_offset
+            })
+            .min_by_key(|(_, table)| table.end_offset.saturating_sub(table.start_offset))?;
+
+        let mut best: Option<(usize, usize, usize)> = None;
+        for (r_idx, row) in table.cells.iter().enumerate() {
+            for (c_idx, slot) in row.iter().enumerate() {
+                let Some(cell) = slot.as_ref() else {
+                    continue;
+                };
+                if self.offset >= cell.offset {
+                    let origin = (cell.row.saturating_sub(1), cell.col.saturating_sub(1));
+                    let replace = match best {
+                        None => true,
+                        Some((best_off, _, _)) => cell.offset > best_off,
+                    };
+                    if replace {
+                        best = Some((cell.offset, origin.0.min(r_idx), origin.1.min(c_idx)));
                     }
                 }
-                if self.current_table_pos.is_none() {
-                    self.current_table_pos = Some((t_idx, 0, 0));
-                }
-                return self.current_table_pos;
             }
         }
-        None
+        if let Some((_, r_idx, c_idx)) = best {
+            self.current_table_pos = Some((t_idx, r_idx, c_idx));
+        } else if let Some(first) = table.first_cell() {
+            self.current_table_pos = Some((
+                t_idx,
+                first.row.saturating_sub(1),
+                first.col.saturating_sub(1),
+            ));
+        } else {
+            self.current_table_pos = Some((t_idx, 0, 0));
+        }
+        self.current_table_pos
+    }
+
+    fn spoken_cell_content(text: &str) -> &str {
+        if text.trim().is_empty() {
+            msg::blank().as_str()
+        } else {
+            text
+        }
     }
 
     /// Moves to the next data table (`T`).
@@ -3298,42 +3337,40 @@ impl VirtualCursor {
     /// 956/s1; without them, 992/s1].
     fn enter_table(&mut self, table_idx: usize) -> Option<String> {
         let table = self.buffer.tables.get(table_idx)?;
-        let first_cell = table.cells.first().and_then(|r| r.first());
+        let first_cell = table.first_cell();
         self.offset = first_cell.map_or(table.start_offset, |c| c.offset);
         self.current_node_id = Some(first_cell.map_or(table.table_id, |c| c.node_id));
-        self.current_table_pos = Some((table_idx, 0, 0));
+        self.current_table_pos = Some((
+            table_idx,
+            first_cell.map_or(0, |c| c.row.saturating_sub(1)),
+            first_cell.map_or(0, |c| c.col.saturating_sub(1)),
+        ));
 
         let first_cell_text = first_cell.map(|c| c.speech.as_str()).unwrap_or("");
+        let first_col = first_cell.map_or(1, TableCellInfo::announced_col);
+        let first_row = first_cell.map_or(1, TableCellInfo::announced_row);
 
         let speech = SpeechFormatter::format_table_entry(
             SpeechFormatter::table_entry_line(
-                table.cols,
-                table.rows,
+                table.total_cols(),
+                table.total_rows(),
                 self.short_messages(),
                 table.aria_grid,
             ),
             table.caption.as_deref(),
-            1,
-            1,
+            first_col,
+            first_row,
             first_cell_text,
         );
         if self.smart_tables {
-            return Some(format!("{speech}\n{}", msg::table_cell(1, 1).render()));
+            return Some(format!(
+                "{speech}\n{}",
+                msg::table_cell(first_col, first_row).render()
+            ));
         }
         Some(speech)
     }
 
-    /// Smart Navigation's tables: in a table's cell the arrows move by cell, said as the
-    /// Ctrl+Alt+arrows say it, "Revenue | $18,000 | Column 2 of 4", "Q1 | Row 2 of 4" [obs,
-    /// 956/s2-s7]. Right past a row goes on to the next row's first cell, "Row 2 | Branch |
-    /// Central | Column 1 of 3" [obs, 1143/s10], and past the last row's end, as Down past the
-    /// last row, to the table's "table end" line [obs, 956/s8, s15; 1143/s24]; Up on the first
-    /// row goes to the table's first line, "table with 3 columns and 3 rows" [obs, 1143/s2];
-    /// Left on the first cell says nothing [obs, 1143/s5]. Left, Up and Ctrl+Left on the "table
-    /// end" line go back to the last cell, said with its place, "$8,800 | Column 4, Row 4" [obs,
-    /// 956/s13, s16; 1143/s27]. The word keys say the cell whole and stay in it ("9 a.m. to 9
-    /// p.m." five times [obs, 1143/s15-s21]; 956/s14). `None` where the key is not the table's:
-    /// off, or outside a table's cells.
     pub fn smart_table_key(&mut self, key: SmartTableKey) -> Option<SmartTableSaid> {
         if !self.smart_tables {
             return None;
@@ -3358,7 +3395,7 @@ impl VirtualCursor {
         }
         let (t_idx, r_idx, c_idx) = self.resolve_table_pos()?;
         let table = self.buffer.tables.get(t_idx)?;
-        let cell = table.cells.get(r_idx).and_then(|row| row.get(c_idx))?;
+        let cell = table.cell_slot(r_idx, c_idx)?;
         let last_row = r_idx + cell.row_span.max(1) >= table.rows;
         let past_right = c_idx + cell.col_span.max(1) >= table.cols;
         let cell_text = cell.speech.clone();
@@ -3366,8 +3403,6 @@ impl VirtualCursor {
             SmartTableKey::Right if past_right && last_row => self.leave_table(t_idx),
             SmartTableKey::Right if past_right => self.wrap_to_row(t_idx, r_idx + 1, true),
             SmartTableKey::Right => self.move_table_cell_right(),
-            // A line break, which the synthesizer says as "blank" and the history leaves out
-            // [obs, 1143/s5].
             SmartTableKey::Left if c_idx == 0 && r_idx == 0 => Some("\n".to_owned()),
             SmartTableKey::Left if c_idx == 0 => self.wrap_to_row(t_idx, r_idx - 1, false),
             SmartTableKey::Left => self.move_table_cell_left(),
@@ -3377,8 +3412,6 @@ impl VirtualCursor {
             SmartTableKey::Up => self.move_table_cell_up(),
             SmartTableKey::NextWord | SmartTableKey::PriorWord => Some(cell_text),
         };
-        // The cell said by a word key is read as a word alone, every symbol named: "9 a dot m
-        // period. to 9 p dot m period." [obs, 1143/s15].
         let word = matches!(key, SmartTableKey::NextWord | SmartTableKey::PriorWord);
         Some(SmartTableSaid { speech, word })
     }
@@ -3402,24 +3435,26 @@ impl VirtualCursor {
         Some(self.current_line())
     }
 
-    /// Right past a row's end, onto row `r_idx`'s first cell, said with its row first, "Row 2
-    /// | Branch | Central | Column 1 of 3" [obs, 1143/s10]; Left before a row's start, onto row
-    /// `r_idx`'s last cell, said the same way (inferred from Right; not recorded).
     fn wrap_to_row(&mut self, t_idx: usize, r_idx: usize, forward: bool) -> Option<String> {
         let table = self.buffer.tables.get(t_idx)?;
         let row = table.cells.get(r_idx)?;
         let (c_idx, cell) = if forward {
-            (0, row.first()?)
+            row.iter()
+                .enumerate()
+                .find_map(|(i, s)| s.as_ref().map(|c| (i, c)))?
         } else {
-            (row.len().checked_sub(1)?, row.last()?)
+            row.iter()
+                .enumerate()
+                .rev()
+                .find_map(|(i, s)| s.as_ref().map(|c| (i, c)))?
         };
         let speech = format!(
             "{}\n{}",
-            msg::table_row(cell.row).render(),
+            msg::table_row(cell.announced_row()).render(),
             SpeechFormatter::format_table_cell_col(
-                &cell.speech,
-                cell.col,
-                table.cols,
+                Self::spoken_cell_content(&cell.speech),
+                cell.announced_col(),
+                table.total_cols(),
                 cell.col_header.as_deref(),
                 cell.col_span,
             )
@@ -3433,11 +3468,10 @@ impl VirtualCursor {
     /// Back into table `t_idx` from its "table end" line: its last cell, with its place.
     fn reenter_table(&mut self, t_idx: usize) -> Option<String> {
         let table = self.buffer.tables.get(t_idx)?;
-        let (rows, cols) = (table.rows, table.cols);
         let cell = table.last_cell()?;
         let speech = [
             cell.speech.clone(),
-            msg::table_cell(cell.col, cell.row).render(),
+            msg::table_cell(cell.announced_col(), cell.announced_row()).render(),
         ]
         .into_iter()
         .filter(|part| !part.is_empty())
@@ -3445,7 +3479,11 @@ impl VirtualCursor {
         .join("\n");
         self.offset = cell.offset;
         self.current_node_id = Some(cell.node_id);
-        self.current_table_pos = Some((t_idx, rows.saturating_sub(1), cols.saturating_sub(1)));
+        self.current_table_pos = Some((
+            t_idx,
+            cell.row.saturating_sub(1),
+            cell.col.saturating_sub(1),
+        ));
         Some(speech)
     }
 
@@ -3454,9 +3492,6 @@ impl VirtualCursor {
         if self.buffer.tables.is_empty() {
             return Some(self.none_message(msg::quicknav_none_tables()));
         }
-        // The prior table is the last one starting before the cursor: from inside a table, that
-        // table [obs, 109/s10]; before the first, the search goes on from the bottom and says
-        // so.
         let maybe_idx = self
             .buffer
             .tables
@@ -3467,25 +3502,27 @@ impl VirtualCursor {
         let table = self.buffer.tables.get(table_idx)?;
         self.offset = table.start_offset;
         self.current_node_id = Some(table.table_id);
-        self.current_table_pos = Some((table_idx, 0, 0));
+        let first_cell = table.first_cell();
+        self.current_table_pos = Some((
+            table_idx,
+            first_cell.map_or(0, |c| c.row.saturating_sub(1)),
+            first_cell.map_or(0, |c| c.col.saturating_sub(1)),
+        ));
 
-        let first_cell_text = table
-            .cells
-            .first()
-            .and_then(|r| r.first())
-            .map(|c| c.speech.as_str())
-            .unwrap_or("");
+        let first_cell_text = first_cell.map(|c| c.speech.as_str()).unwrap_or("");
+        let first_col = first_cell.map_or(1, TableCellInfo::announced_col);
+        let first_row = first_cell.map_or(1, TableCellInfo::announced_row);
 
         let speech = SpeechFormatter::format_table_entry(
             SpeechFormatter::table_entry_line(
-                table.cols,
-                table.rows,
+                table.total_cols(),
+                table.total_rows(),
                 self.short_messages(),
                 table.aria_grid,
             ),
             table.caption.as_deref(),
-            1,
-            1,
+            first_col,
+            first_row,
             first_cell_text,
         );
         Some(if wrapped {
@@ -3505,21 +3542,27 @@ impl VirtualCursor {
             Some(t) => t,
             None => return Some(msg::table_not_in_table().to_string()),
         };
-        let cur_cell = table.cells.get(r_idx).and_then(|r| r.get(c_idx));
-        let step = cur_cell.map(|c| c.col_span).unwrap_or(1);
-        let new_c = c_idx + step;
-        if new_c < table.cols {
-            self.current_table_pos = Some((t_idx, r_idx, new_c));
-            if let Some(cell) = table.cells.get(r_idx).and_then(|r| r.get(new_c)) {
-                self.offset = cell.offset;
-                self.current_node_id = Some(cell.node_id);
-                return Some(SpeechFormatter::format_table_cell_col(
-                    &cell.speech,
-                    cell.col,
-                    table.cols,
-                    cell.col_header.as_deref(),
-                    cell.col_span,
-                ));
+        if !table.has_coordinates() {
+            return Some(msg::table_coordinates_unavailable().to_string());
+        }
+        let cur_cell = table.cell_slot(r_idx, c_idx);
+        let origin_c = cur_cell.map_or(c_idx, |c| c.col.saturating_sub(1));
+        let step = cur_cell.map_or(1, |c| c.col_span.max(1));
+        let start_c = origin_c.saturating_add(step);
+        if let Some(row) = table.cells.get(r_idx) {
+            for new_c in start_c..row.len() {
+                if let Some(cell) = row.get(new_c).and_then(Option::as_ref) {
+                    self.current_table_pos = Some((t_idx, r_idx, new_c));
+                    self.offset = cell.offset;
+                    self.current_node_id = Some(cell.node_id);
+                    return Some(SpeechFormatter::format_table_cell_col(
+                        Self::spoken_cell_content(&cell.speech),
+                        cell.announced_col(),
+                        table.total_cols(),
+                        cell.col_header.as_deref(),
+                        cell.col_span,
+                    ));
+                }
             }
         }
         self.table_edge(msg::table_row_end().to_string())
@@ -3535,27 +3578,31 @@ impl VirtualCursor {
             Some(t) => t,
             None => return Some(msg::table_not_in_table().to_string()),
         };
-        if c_idx > 0 {
-            let prev_c = c_idx - 1;
-            let target_c = if let Some(cell) = table.cells.get(r_idx).and_then(|r| r.get(prev_c)) {
-                cell.col - 1
-            } else {
-                prev_c
-            };
-            self.current_table_pos = Some((t_idx, r_idx, target_c));
-            if let Some(cell) = table.cells.get(r_idx).and_then(|r| r.get(target_c)) {
-                self.offset = cell.offset;
-                self.current_node_id = Some(cell.node_id);
-                return Some(SpeechFormatter::format_table_cell_col(
-                    &cell.speech,
-                    cell.col,
-                    table.cols,
-                    cell.col_header.as_deref(),
-                    cell.col_span,
-                ));
+        if !table.has_coordinates() {
+            return Some(msg::table_coordinates_unavailable().to_string());
+        }
+        let origin_c = table
+            .cell_slot(r_idx, c_idx)
+            .map_or(c_idx, |c| c.col.saturating_sub(1));
+        if origin_c > 0 {
+            if let Some(row) = table.cells.get(r_idx) {
+                for prev_c in (0..origin_c).rev() {
+                    if let Some(cell) = row.get(prev_c).and_then(Option::as_ref) {
+                        let target_c = cell.col.saturating_sub(1);
+                        self.current_table_pos = Some((t_idx, r_idx, target_c));
+                        self.offset = cell.offset;
+                        self.current_node_id = Some(cell.node_id);
+                        return Some(SpeechFormatter::format_table_cell_col(
+                            Self::spoken_cell_content(&cell.speech),
+                            cell.announced_col(),
+                            table.total_cols(),
+                            cell.col_header.as_deref(),
+                            cell.col_span,
+                        ));
+                    }
+                }
             }
         }
-        // Before the first column, "beginning of row" [obs, 615/s2, 616/s2].
         self.table_edge(msg::table_row_start().to_string())
     }
 
@@ -3569,21 +3616,25 @@ impl VirtualCursor {
             Some(t) => t,
             None => return Some(msg::table_not_in_table().to_string()),
         };
-        let cur_cell = table.cells.get(r_idx).and_then(|r| r.get(c_idx));
-        let step = cur_cell.map(|c| c.row_span).unwrap_or(1);
-        let new_r = r_idx + step;
-        if new_r < table.rows {
-            self.current_table_pos = Some((t_idx, new_r, c_idx));
-            if let Some(cell) = table.cells.get(new_r).and_then(|r| r.get(c_idx)) {
+        if !table.has_coordinates() {
+            return Some(msg::table_coordinates_unavailable().to_string());
+        }
+        let cur_cell = table.cell_slot(r_idx, c_idx);
+        let origin_r = cur_cell.map_or(r_idx, |c| c.row.saturating_sub(1));
+        let step = cur_cell.map_or(1, |c| c.row_span.max(1));
+        let start_r = origin_r.saturating_add(step);
+        for new_r in start_r..table.rows {
+            if let Some(cell) = table.cell_slot(new_r, c_idx) {
+                self.current_table_pos = Some((t_idx, new_r, c_idx));
                 self.offset = cell.offset;
                 self.current_node_id = Some(cell.node_id);
                 return Some(SpeechFormatter::format_table_cell_row(
-                    &cell.speech,
-                    cell.row,
-                    table.rows,
+                    Self::spoken_cell_content(&cell.speech),
+                    cell.announced_row(),
+                    table.total_rows(),
                     cell.row_header.as_deref(),
                     cell.row_span,
-                    cell.col,
+                    cell.announced_col(),
                 ));
             }
         }
@@ -3600,28 +3651,30 @@ impl VirtualCursor {
             Some(t) => t,
             None => return Some(msg::table_not_in_table().to_string()),
         };
-        if r_idx > 0 {
-            let prev_r = r_idx - 1;
-            let target_r = if let Some(cell) = table.cells.get(prev_r).and_then(|r| r.get(c_idx)) {
-                cell.row - 1
-            } else {
-                prev_r
-            };
-            self.current_table_pos = Some((t_idx, target_r, c_idx));
-            if let Some(cell) = table.cells.get(target_r).and_then(|r| r.get(c_idx)) {
-                self.offset = cell.offset;
-                self.current_node_id = Some(cell.node_id);
-                return Some(SpeechFormatter::format_table_cell_row(
-                    &cell.speech,
-                    cell.row,
-                    table.rows,
-                    cell.row_header.as_deref(),
-                    cell.row_span,
-                    cell.col,
-                ));
+        if !table.has_coordinates() {
+            return Some(msg::table_coordinates_unavailable().to_string());
+        }
+        let origin_r = table
+            .cell_slot(r_idx, c_idx)
+            .map_or(r_idx, |c| c.row.saturating_sub(1));
+        if origin_r > 0 {
+            for prev_r in (0..origin_r).rev() {
+                if let Some(cell) = table.cell_slot(prev_r, c_idx) {
+                    let target_r = cell.row.saturating_sub(1);
+                    self.current_table_pos = Some((t_idx, target_r, c_idx));
+                    self.offset = cell.offset;
+                    self.current_node_id = Some(cell.node_id);
+                    return Some(SpeechFormatter::format_table_cell_row(
+                        Self::spoken_cell_content(&cell.speech),
+                        cell.announced_row(),
+                        table.total_rows(),
+                        cell.row_header.as_deref(),
+                        cell.row_span,
+                        cell.announced_col(),
+                    ));
+                }
             }
         }
-        // Above the first row, "top of column" [obs, 592/s8].
         self.table_edge(msg::table_column_top().to_string())
     }
 
@@ -3635,21 +3688,28 @@ impl VirtualCursor {
             Some(t) => t,
             None => return Some(msg::table_not_in_table().to_string()),
         };
+        if !table.has_coordinates() {
+            return Some(msg::table_coordinates_unavailable().to_string());
+        }
         if let Some(cell) = table.first_cell() {
-            self.current_table_pos = Some((t_idx, 0, 0));
+            self.current_table_pos = Some((
+                t_idx,
+                cell.row.saturating_sub(1),
+                cell.col.saturating_sub(1),
+            ));
             self.offset = cell.offset;
             self.current_node_id = Some(cell.node_id);
             return Some(SpeechFormatter::format_table_cell_coordinates(
-                &cell.text,
-                cell.col,
-                cell.row,
+                Self::spoken_cell_content(&cell.text),
+                cell.announced_col(),
+                cell.announced_row(),
                 cell.col_header.as_deref(),
                 cell.row_header.as_deref(),
                 cell.col_span,
                 cell.row_span,
             ));
         }
-        Some(msg::table_not_in_table().to_string())
+        Some(msg::table_coordinates_unavailable().to_string())
     }
 
     /// Moves to the last cell of the current table (`Ctrl+Alt+End`).
@@ -3662,25 +3722,28 @@ impl VirtualCursor {
             Some(t) => t,
             None => return Some(msg::table_not_in_table().to_string()),
         };
+        if !table.has_coordinates() {
+            return Some(msg::table_coordinates_unavailable().to_string());
+        }
         if let Some(cell) = table.last_cell() {
             self.current_table_pos = Some((
                 t_idx,
-                table.rows.saturating_sub(1),
-                table.cols.saturating_sub(1),
+                cell.row.saturating_sub(1),
+                cell.col.saturating_sub(1),
             ));
             self.offset = cell.offset;
             self.current_node_id = Some(cell.node_id);
             return Some(SpeechFormatter::format_table_cell_coordinates(
-                &cell.speech,
-                cell.col,
-                cell.row,
+                Self::spoken_cell_content(&cell.speech),
+                cell.announced_col(),
+                cell.announced_row(),
                 cell.col_header.as_deref(),
                 cell.row_header.as_deref(),
                 cell.col_span,
                 cell.row_span,
             ));
         }
-        Some(msg::table_not_in_table().to_string())
+        Some(msg::table_coordinates_unavailable().to_string())
     }
 
     /// Moves to the first cell in the active row (`Ctrl+Alt+Shift+LeftArrow`).
@@ -3693,13 +3756,18 @@ impl VirtualCursor {
             Some(t) => t,
             None => return Some(msg::table_not_in_table().to_string()),
         };
+        if !table.has_coordinates() {
+            return Some(msg::table_coordinates_unavailable().to_string());
+        }
         if let Some(cell) = table.row_start(r_idx + 1) {
-            self.current_table_pos = Some((t_idx, r_idx, 0));
+            self.current_table_pos = Some((t_idx, r_idx, cell.col.saturating_sub(1)));
             self.offset = cell.offset;
             self.current_node_id = Some(cell.node_id);
-            return Some(SpeechFormatter::format_table_row_start(&cell.text));
+            return Some(SpeechFormatter::format_table_row_start(
+                Self::spoken_cell_content(&cell.text),
+            ));
         }
-        Some(msg::table_not_in_table().to_string())
+        Some(msg::table_coordinates_unavailable().to_string())
     }
 
     /// Moves to the last cell in the active row (`Ctrl+Alt+Shift+RightArrow`).
@@ -3712,13 +3780,18 @@ impl VirtualCursor {
             Some(t) => t,
             None => return Some(msg::table_not_in_table().to_string()),
         };
+        if !table.has_coordinates() {
+            return Some(msg::table_coordinates_unavailable().to_string());
+        }
         if let Some(cell) = table.row_end(r_idx + 1) {
-            self.current_table_pos = Some((t_idx, r_idx, table.cols.saturating_sub(1)));
+            self.current_table_pos = Some((t_idx, r_idx, cell.col.saturating_sub(1)));
             self.offset = cell.offset;
             self.current_node_id = Some(cell.node_id);
-            return Some(SpeechFormatter::format_table_row_end(&cell.text));
+            return Some(SpeechFormatter::format_table_row_end(
+                Self::spoken_cell_content(&cell.text),
+            ));
         }
-        Some(msg::table_not_in_table().to_string())
+        Some(msg::table_coordinates_unavailable().to_string())
     }
 
     /// Moves to the top cell in the active column (`Ctrl+Alt+Shift+UpArrow`).
@@ -3731,13 +3804,18 @@ impl VirtualCursor {
             Some(t) => t,
             None => return Some(msg::table_not_in_table().to_string()),
         };
+        if !table.has_coordinates() {
+            return Some(msg::table_coordinates_unavailable().to_string());
+        }
         if let Some(cell) = table.col_top(c_idx + 1) {
-            self.current_table_pos = Some((t_idx, 0, c_idx));
+            self.current_table_pos = Some((t_idx, cell.row.saturating_sub(1), c_idx));
             self.offset = cell.offset;
             self.current_node_id = Some(cell.node_id);
-            return Some(SpeechFormatter::format_table_col_top(&cell.text));
+            return Some(SpeechFormatter::format_table_col_top(
+                Self::spoken_cell_content(&cell.text),
+            ));
         }
-        Some(msg::table_not_in_table().to_string())
+        Some(msg::table_coordinates_unavailable().to_string())
     }
 
     /// Moves to the bottom cell in the active column (`Ctrl+Alt+Shift+DownArrow`).
@@ -3750,13 +3828,18 @@ impl VirtualCursor {
             Some(t) => t,
             None => return Some(msg::table_not_in_table().to_string()),
         };
+        if !table.has_coordinates() {
+            return Some(msg::table_coordinates_unavailable().to_string());
+        }
         if let Some(cell) = table.col_bottom(c_idx + 1) {
-            self.current_table_pos = Some((t_idx, table.rows.saturating_sub(1), c_idx));
+            self.current_table_pos = Some((t_idx, cell.row.saturating_sub(1), c_idx));
             self.offset = cell.offset;
             self.current_node_id = Some(cell.node_id);
-            return Some(SpeechFormatter::format_table_col_bottom(&cell.text));
+            return Some(SpeechFormatter::format_table_col_bottom(
+                Self::spoken_cell_content(&cell.text),
+            ));
         }
-        Some(msg::table_not_in_table().to_string())
+        Some(msg::table_coordinates_unavailable().to_string())
     }
 
     /// Reads the current cell with coordinates and headers (`Ctrl+Alt+NumPad5` / `SayCurrentCell`).
@@ -3769,18 +3852,21 @@ impl VirtualCursor {
             Some(t) => t,
             None => return Some(msg::table_not_in_table().to_string()),
         };
-        if let Some(cell) = table.cells.get(r_idx).and_then(|r| r.get(c_idx)) {
+        if !table.has_coordinates() {
+            return Some(msg::table_coordinates_unavailable().to_string());
+        }
+        if let Some(cell) = table.cell_slot(r_idx, c_idx) {
             return Some(SpeechFormatter::format_current_cell(
-                &cell.text,
-                cell.col,
-                cell.row,
+                Self::spoken_cell_content(&cell.text),
+                cell.announced_col(),
+                cell.announced_row(),
                 cell.col_header.as_deref(),
                 cell.row_header.as_deref(),
                 cell.col_span,
                 cell.row_span,
             ));
         }
-        Some(msg::table_not_in_table().to_string())
+        Some(msg::table_coordinates_unavailable().to_string())
     }
 
     /// Reads the column header of the current cell (`Ctrl+Alt+Shift+H`).
@@ -3793,13 +3879,13 @@ impl VirtualCursor {
             Some(t) => t,
             None => return Some(msg::table_not_in_table().to_string()),
         };
-        if let Some(cell) = table.cells.get(r_idx).and_then(|r| r.get(c_idx)) {
+        if let Some(cell) = table.cell_slot(r_idx, c_idx) {
             return Some(SpeechFormatter::format_column_header(
                 cell.col_header.as_deref(),
-                cell.col,
+                cell.announced_col(),
             ));
         }
-        Some(msg::table_not_in_table().to_string())
+        Some(msg::table_coordinates_unavailable().to_string())
     }
 
     /// Reads the row header of the current cell (`Ctrl+Alt+Shift+R`).
@@ -3812,13 +3898,13 @@ impl VirtualCursor {
             Some(t) => t,
             None => return Some(msg::table_not_in_table().to_string()),
         };
-        if let Some(cell) = table.cells.get(r_idx).and_then(|r| r.get(c_idx)) {
+        if let Some(cell) = table.cell_slot(r_idx, c_idx) {
             return Some(SpeechFormatter::format_row_header(
                 cell.row_header.as_deref(),
-                cell.row,
+                cell.announced_row(),
             ));
         }
-        Some(msg::table_not_in_table().to_string())
+        Some(msg::table_coordinates_unavailable().to_string())
     }
 
     /// The current row's cells one after another, as JAWS's speech history keeps them, with
@@ -3882,11 +3968,16 @@ impl VirtualCursor {
             );
         };
         let cells: Vec<&TableCellInfo> = match line {
-            TableLine::Row => table.cells.get(target)?.iter().collect(),
+            TableLine::Row => table
+                .cells
+                .get(target)?
+                .iter()
+                .filter_map(Option::as_ref)
+                .collect(),
             TableLine::Column => table
                 .cells
                 .iter()
-                .filter_map(|row| row.get(target))
+                .filter_map(|row| row.get(target).and_then(Option::as_ref))
                 .collect(),
         };
         // A cell spanning several rows or columns is in the grid at each of them: read once.
@@ -3902,7 +3993,7 @@ impl VirtualCursor {
             TableLine::Row => (target, c_idx),
             TableLine::Column => (r_idx, target),
         };
-        if let Some(cell) = table.cells.get(row).and_then(|r| r.get(col)) {
+        if let Some(cell) = table.cell_slot(row, col) {
             self.current_table_pos = Some((t_idx, row, col));
             self.offset = cell.offset;
             self.current_node_id = Some(cell.node_id);
@@ -3997,27 +4088,52 @@ impl VirtualCursor {
     }
 
     /// Returns the byte start offsets of all lines matching `query`.
+    /// Returns the byte start offsets of all admitted, non-protected lines within the
+    /// active modal scope (if any) matching `query`, stripping invisible Unicode bidi
+    /// formatting controls so mixed RTL/LTR EN/HE/RU text matches reliably.
     pub fn find_matching_offsets(&self, query: &str, case_sensitive: bool) -> Vec<usize> {
-        let trimmed = query.trim();
-        if trimmed.is_empty() {
+        self.find_matching_lines(query, case_sensitive)
+            .into_iter()
+            .map(|(_, offset, _)| offset)
+            .collect()
+    }
+
+    /// Returns `(line_index, start_offset, text)` for every admitted, non-protected line
+    /// within the active modal scope (if any) matching `query`.
+    pub fn find_matching_lines(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+    ) -> Vec<(usize, usize, String)> {
+        let normalized_q = normalize_search_text(query.trim(), case_sensitive);
+        if normalized_q.is_empty() {
             return Vec::new();
         }
-        if case_sensitive {
-            self.buffer
-                .lines
-                .iter()
-                .filter(|l| l.text.contains(trimmed))
-                .map(|l| l.start_offset)
-                .collect()
-        } else {
-            let q_lower = trimmed.to_lowercase();
-            self.buffer
-                .lines
-                .iter()
-                .filter(|l| l.text.to_lowercase().contains(&q_lower))
-                .map(|l| l.start_offset)
-                .collect()
-        }
+        let modal_bounds = self.active_modal_range();
+        self.buffer
+            .lines
+            .iter()
+            .filter(|line| {
+                if let Some((min_off, max_off)) = modal_bounds {
+                    if line.start_offset < min_off || line.start_offset > max_off {
+                        return false;
+                    }
+                }
+                if let Some(node) = self.buffer.node(line.node_id) {
+                    if node.attributes.get("password").is_some_and(|v| v == "true")
+                        || node
+                            .attributes
+                            .get("content_denied")
+                            .is_some_and(|v| v == "true")
+                    {
+                        return false;
+                    }
+                }
+                let hay = normalize_search_text(&line.text, case_sensitive);
+                hay.contains(&normalized_q)
+            })
+            .map(|l| (l.line_index, l.start_offset, l.text.clone()))
+            .collect()
     }
 
     /// Searches forward in the virtual buffer for `query` and positions the cursor at the match.
@@ -4096,6 +4212,29 @@ impl VirtualCursor {
             let speech = self.jump_to_element_offset(last_offset);
             Some(format!("{}\n{}", msg::quicknav_wrap_bottom(), speech))
         }
+    }
+}
+
+/// Strip invisible Unicode bidirectional formatting marks so RTL/LTR mixed searches
+/// in Hebrew, English, and Russian match naturally regardless of isolate wrappers.
+pub fn normalize_search_text(input: &str, case_sensitive: bool) -> String {
+    let stripped: String = input
+        .chars()
+        .filter(|&c| {
+            !matches!(
+                c,
+                '\u{061C}'
+                    | '\u{200E}'
+                    | '\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+            )
+        })
+        .collect();
+    if case_sensitive {
+        stripped
+    } else {
+        stripped.to_lowercase()
     }
 }
 

@@ -108,10 +108,14 @@ pub struct BufferParagraph {
 pub struct TableCellInfo {
     pub node_id: usize,
     pub offset: usize,
-    pub row: usize,      // 1-indexed row position
-    pub col: usize,      // 1-indexed col position
+    pub row: usize,      // 1-indexed grid row position
+    pub col: usize,      // 1-indexed grid col position
     pub row_span: usize, // number of rows spanned (default 1)
     pub col_span: usize, // number of columns spanned (default 1)
+    /// Optional 1-based ARIA virtualized row index (`aria-rowindex`).
+    pub display_row: Option<usize>,
+    /// Optional 1-based ARIA virtualized column index (`aria-colindex`).
+    pub display_col: Option<usize>,
     pub is_header: bool,
     pub is_col_header: bool,
     pub is_row_header: bool,
@@ -122,56 +126,122 @@ pub struct TableCellInfo {
     pub speech: String,
 }
 
+impl TableCellInfo {
+    /// Logical 1-based row coordinate announced to the user (ARIA virtual index if present).
+    pub fn announced_row(&self) -> usize {
+        self.display_row.unwrap_or(self.row)
+    }
+
+    /// Logical 1-based column coordinate announced to the user (ARIA virtual index if present).
+    pub fn announced_col(&self) -> usize {
+        self.display_col.unwrap_or(self.col)
+    }
+}
+
 /// 2D grid structure representing a data table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableGrid {
     pub table_id: usize,
     pub rows: usize,
     pub cols: usize,
+    /// Optional declared total rows from `aria-rowcount` / provider grid metadata (virtualized tables).
+    pub declared_rows: Option<usize>,
+    /// Optional declared total columns from `aria-colcount` / provider grid metadata.
+    pub declared_cols: Option<usize>,
     pub caption: Option<String>,
     pub start_offset: usize,
     pub end_offset: usize,
     /// Where its "table end" line starts (the page's line after its last cell).
     pub end_line: usize,
-    pub cells: Vec<Vec<TableCellInfo>>,
+    /// Sparse 2D cell grid: spanned cells occupy every covered slot pointing to the
+    /// origin cell; genuinely missing trailing/irregular slots stay `None` (never fabricated).
+    pub cells: Vec<Vec<Option<TableCellInfo>>>,
     /// An ARIA grid (`role="grid"`), which JAWS calls a grid: "grid with 5 columns and 7
     /// rows", "grid end" [obs, round-aria24, 2694/s1, 2699/s1].
     pub aria_grid: bool,
 }
 
 impl TableGrid {
+    /// Announced total row count (virtualized `aria-rowcount` if larger/declared, else actual grid rows).
+    pub fn total_rows(&self) -> usize {
+        self.declared_rows.map_or(self.rows, |d| d.max(self.rows))
+    }
+
+    /// Announced total column count (virtualized `aria-colcount` if larger/declared, else actual grid cols).
+    pub fn total_cols(&self) -> usize {
+        self.declared_cols.map_or(self.cols, |d| d.max(self.cols))
+    }
+
+    /// Whether the provider exposed at least one valid coordinate cell.
+    pub fn has_coordinates(&self) -> bool {
+        self.rows > 0 && self.cols > 0 && self.cells.iter().any(|r| r.iter().any(Option::is_some))
+    }
+
     pub fn cell(&self, row: usize, col: usize) -> Option<&TableCellInfo> {
         if row == 0 || col == 0 {
             return None;
         }
-        self.cells.get(row - 1).and_then(|r| r.get(col - 1))
+        self.cells
+            .get(row - 1)
+            .and_then(|r| r.get(col - 1))
+            .and_then(Option::as_ref)
+    }
+
+    pub fn cell_slot(&self, r_idx: usize, c_idx: usize) -> Option<&TableCellInfo> {
+        self.cells
+            .get(r_idx)
+            .and_then(|r| r.get(c_idx))
+            .and_then(Option::as_ref)
     }
 
     pub fn first_cell(&self) -> Option<&TableCellInfo> {
-        self.cell(1, 1)
+        self.cells
+            .iter()
+            .find_map(|row| row.iter().find_map(Option::as_ref))
     }
 
     pub fn last_cell(&self) -> Option<&TableCellInfo> {
-        if self.rows == 0 || self.cols == 0 {
-            return None;
-        }
-        self.cell(self.rows, self.cols)
+        self.cells
+            .iter()
+            .rev()
+            .find_map(|row| row.iter().rev().find_map(Option::as_ref))
     }
 
     pub fn row_start(&self, row: usize) -> Option<&TableCellInfo> {
-        self.cell(row, 1)
+        if row == 0 {
+            return None;
+        }
+        self.cells
+            .get(row - 1)
+            .and_then(|r| r.iter().find_map(Option::as_ref))
     }
 
     pub fn row_end(&self, row: usize) -> Option<&TableCellInfo> {
-        self.cell(row, self.cols)
+        if row == 0 {
+            return None;
+        }
+        self.cells
+            .get(row - 1)
+            .and_then(|r| r.iter().rev().find_map(Option::as_ref))
     }
 
     pub fn col_top(&self, col: usize) -> Option<&TableCellInfo> {
-        self.cell(1, col)
+        if col == 0 {
+            return None;
+        }
+        self.cells
+            .iter()
+            .find_map(|r| r.get(col - 1).and_then(Option::as_ref))
     }
 
     pub fn col_bottom(&self, col: usize) -> Option<&TableCellInfo> {
-        self.cell(self.rows, col)
+        if col == 0 {
+            return None;
+        }
+        self.cells
+            .iter()
+            .rev()
+            .find_map(|r| r.get(col - 1).and_then(Option::as_ref))
     }
 }
 
@@ -1448,7 +1518,8 @@ impl VirtualBuffer {
     pub fn table_at_offset(&self, offset: usize) -> Option<&TableGrid> {
         self.tables
             .iter()
-            .find(|t| offset >= t.start_offset && offset <= t.end_offset)
+            .filter(|t| offset >= t.start_offset && offset <= t.end_offset)
+            .min_by_key(|t| t.end_offset.saturating_sub(t.start_offset))
     }
 
     /// Resolves the node for a table starting at `offset`.

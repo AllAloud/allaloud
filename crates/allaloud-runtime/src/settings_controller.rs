@@ -16,10 +16,11 @@ use allaloud_core::settings::multilingual::{
     VoiceChoice,
 };
 use allaloud_core::settings::registry::{self, Kind};
-use allaloud_core::settings::{Settings, SettingsStore};
+use allaloud_core::settings::{Settings, SettingsStore, VoiceSettings};
 use allaloud_core::settings_layers::SettingsLayers;
 use allaloud_ui_model::{Control, ControlKind, DialogSpec, FromUi, ToUi, Value};
 
+use crate::l10n::UiLocale;
 use crate::lifecycle::{SessionOwnerLease, SessionOwnerRegistry};
 use crate::settings_file::SettingsFolder;
 use crate::speech::multilingual::{
@@ -178,6 +179,11 @@ pub trait RuntimeSessionControlPort {
     /// Whether this controller drives a real native reader runtime (true) vs
     /// a settings-only lease stub (false). Never mislabel preview as live reader.
     fn is_live_reader_runtime(&self) -> bool {
+        false
+    }
+    /// Route a UI event from a floating web tool dialog (`id >= 100`, such as
+    /// Elements List or Virtual Find) directly to the live runtime worker.
+    fn route_tool_ui_event(&mut self, _event: &FromUi) -> bool {
         false
     }
 }
@@ -585,6 +591,14 @@ impl CanonicalSettingsController {
         self.runtime_control.as_ref().map(|c| c.status())
     }
 
+    /// Forward a `FromUi` event belonging to a floating web tool dialog (`id >= 100`)
+    /// directly to the live runtime worker without affecting Control Center state.
+    pub fn route_tool_ui_event(&mut self, event: &FromUi) -> bool {
+        self.runtime_control
+            .as_mut()
+            .is_some_and(|c| c.route_tool_ui_event(event))
+    }
+
     fn selected_duration_secs(&self) -> Option<u64> {
         match self.selected_duration_idx {
             0 => Some(15),
@@ -613,6 +627,99 @@ impl CanonicalSettingsController {
 
     pub fn dirty(&self) -> bool {
         self.draft != self.committed
+    }
+
+    /// Synchronize a live in-session speech rate change (e.g. from `Ctrl+Alt+PageUp/Down`
+    /// or `Ctrl+Shift+Cmd+]/[`) into Control Center draft/committed settings and
+    /// isolated profile persistence (preserving corrupt files untouched), returning
+    /// UI updates if the Control Center dialog is open.
+    pub fn sync_live_voice_rate(&mut self, updated_voice: &VoiceSettings) -> Vec<ToUi> {
+        let clamped_default = updated_voice.rate.clamp(-10, 10);
+        self.draft.voice.rate = clamped_default;
+        self.committed.voice.rate = clamped_default;
+
+        if let Some(ref updated_ml) = updated_voice.multilingual {
+            for target_ml in [
+                self.draft.voice.multilingual.as_mut(),
+                self.committed.voice.multilingual.as_mut(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if let (Some(dst), Some(src)) = (
+                    target_ml.voices.english.as_mut(),
+                    updated_ml.voices.english.as_ref(),
+                ) {
+                    dst.rate = src.rate.clamp(-10, 10);
+                }
+                if let (Some(dst), Some(src)) = (
+                    target_ml.voices.hebrew.as_mut(),
+                    updated_ml.voices.hebrew.as_ref(),
+                ) {
+                    dst.rate = src.rate.clamp(-10, 10);
+                }
+                if let (Some(dst), Some(src)) = (
+                    target_ml.voices.russian.as_mut(),
+                    updated_ml.voices.russian.as_ref(),
+                ) {
+                    dst.rate = src.rate.clamp(-10, 10);
+                }
+            }
+        }
+
+        if let Some(profile) = &self.profile {
+            if let Err(err) = profile.save(&self.committed) {
+                self.status = if err.kind() == io::ErrorKind::InvalidData {
+                    "Live speech rate applied (corrupt settings.toml preserved untouched).".into()
+                } else {
+                    "Live speech rate applied for this session.".into()
+                };
+            } else {
+                self.status = format!(
+                    "Live speech rate saved ({}%).",
+                    (50 + clamped_default * 5).clamp(5, 100)
+                );
+            }
+        } else {
+            self.status = format!(
+                "Live speech rate updated ({}%).",
+                (50 + clamped_default * 5).clamp(5, 100)
+            );
+        }
+
+        let Some(id) = self.active else {
+            return Vec::new();
+        };
+        let mut msgs = vec![ToUi::DialogSet {
+            id,
+            control: "voice.rate".into(),
+            value: Value::Number(clamped_default),
+        }];
+        if let Some(ref ml) = self.draft.voice.multilingual {
+            if let Some(ref en) = ml.voices.english {
+                msgs.push(ToUi::DialogSet {
+                    id,
+                    control: CTRL_ML_EN_RATE.into(),
+                    value: Value::Number(i32::from(en.rate)),
+                });
+            }
+            if let Some(ref he) = ml.voices.hebrew {
+                msgs.push(ToUi::DialogSet {
+                    id,
+                    control: CTRL_ML_HE_RATE.into(),
+                    value: Value::Number(i32::from(he.rate)),
+                });
+            }
+            if let Some(ref ru) = ml.voices.russian {
+                msgs.push(ToUi::DialogSet {
+                    id,
+                    control: CTRL_ML_RU_RATE.into(),
+                    value: Value::Number(i32::from(ru.rate)),
+                });
+            }
+        }
+        msgs.extend(self.status_messages(id));
+        msgs
     }
 
     fn effective_ml(&self) -> MultilingualSettings {
@@ -1523,7 +1630,8 @@ impl CanonicalSettingsController {
             FromUi::DialogPressed { id, control }
                 if self.active == Some(*id) && control == CTRL_COMMAND_REFERENCE =>
             {
-                let reference = command_reference_text(self.provider);
+                let locale = UiLocale::from_voice_settings(&self.draft.voice);
+                let reference = locale.command_reference(self.provider);
                 if let Some(ref mut readiness) = self.readiness {
                     readiness.shortcuts_and_recovery = reference.clone();
                 }
@@ -1571,23 +1679,6 @@ impl CanonicalSettingsController {
                 Vec::new()
             }
             _ => Vec::new(),
-        }
-    }
-}
-
-fn command_reference_text(provider: Provider) -> String {
-    match provider {
-        Provider::MacAvSpeech => {
-            "macOS Commands: Control stops speech & Say All. Ctrl+Shift+Cmd + T Title, Tab Focus, B Window, I Line, K Word, Comma Char, S Selection, A Say All, ]/[ Faster/Slower rate, D Time/Date (2x), G Page Summary. Object Review: Ctrl+Shift+Cmd + Up Parent, Down Child, Left/Right Siblings, N/V Next/Prev Object, O Current, Return Activate, Delete Sync Focus. Web (Chrome/Safari): H/1-6 Headings, U/V Links, R/Q Landmarks, F/E/B/X/C Forms, T Tables (Ctrl+Opt+Arrows Cells), L/I Lists, Enter/Space Activate or Forms mode, Esc Browse mode, Ctrl+Shift+Cmd+Z Toggle mode, Ctrl+Shift+Cmd+Esc Emergency Stop."
-                .into()
-        }
-        Provider::WindowsOneCore | Provider::WindowsSapi5 => {
-            "Windows Commands (SR = Insert or CapsLock): Control stops speech & Say All. SR + T Title, Tab Focus, B Window, Up Line, Down Say All, Shift+Down Selection, Numpad5 Word, F12 Time/Date (2x), Ctrl+I Page Summary, Ctrl+Alt+PageUp/PageDown Faster/Slower rate. Object Review: SR+Alt + Up Parent, Down Child, Left/Right Siblings, N/P Next/Prev Object, Space Current, Enter Activate, Backspace Sync Focus. Web (Edge): H/1-6 Headings, U/V Links, R/Q Landmarks, F/E/B/X/C Forms, T Tables (Ctrl+Alt+Arrows Cells), L/I Lists, Enter/Space Activate or Forms mode, Esc Browse mode, SR+Z Toggle mode, Ctrl+Alt+Shift+Esc Emergency Stop."
-                .into()
-        }
-        Provider::LinuxSpeechDispatcher => {
-            "Linux X11 Commands (SR = Insert or CapsLock): Control stops speech. SR + T Title, Tab Focus, Up Line, Down Say All, Shift+Down Selection. Emergency Stop restores ordinary X11 input immediately."
-                .into()
         }
     }
 }
@@ -2181,5 +2272,91 @@ mod tests {
                 scope: "live".into(),
             })
         );
+    }
+
+    #[test]
+    fn live_voice_rate_sync_updates_ui_persists_cleanly_and_preserves_corrupt_files(
+    ) -> io::Result<()> {
+        let dir = test_dir("live-rate-sync")?;
+        let _cleanup = Cleanup(dir.clone());
+        let catalog = sample_catalog(Provider::MacAvSpeech);
+
+        {
+            let profile = CanonicalIsolatedProfile::create(&dir)?;
+            let mut ctrl = CanonicalSettingsController::new(
+                Provider::MacAvSpeech,
+                catalog.clone(),
+                Some(profile),
+            );
+            assert!(ctrl.open().is_some());
+            ctrl.event(&change(1, CTRL_ML_MODE, Value::Selected(2)));
+            ctrl.event(&change(1, CTRL_ML_EN_VOICE, Value::Selected(1)));
+            ctrl.event(&press(1, "apply"));
+
+            let mut updated = ctrl.committed().voice.clone();
+            updated.rate = 3;
+            if let Some(ref mut ml) = updated.multilingual {
+                if let Some(ref mut en) = ml.voices.english {
+                    en.rate = 4;
+                }
+            }
+            let msgs = ctrl.sync_live_voice_rate(&updated);
+            assert!(msgs.iter().any(|m| matches!(
+                m,
+                ToUi::DialogSet {
+                    id: 1,
+                    control,
+                    value: Value::Number(3)
+                } if control == "voice.rate"
+            )));
+            assert!(msgs.iter().any(|m| matches!(
+                m,
+                ToUi::DialogSet {
+                    id: 1,
+                    control,
+                    value: Value::Number(4)
+                } if control == CTRL_ML_EN_RATE
+            )));
+            assert!(!ctrl.dirty());
+        }
+
+        // Reopen profile and confirm live rate persisted cleanly!
+        {
+            let profile = CanonicalIsolatedProfile::reopen(&dir)?;
+            let ctrl = CanonicalSettingsController::new(
+                Provider::MacAvSpeech,
+                catalog.clone(),
+                Some(profile),
+            );
+            assert_eq!(ctrl.committed().voice.rate, 3);
+            assert_eq!(
+                ctrl.committed()
+                    .voice
+                    .multilingual
+                    .as_ref()
+                    .and_then(|m| m.voices.english.as_ref())
+                    .map(|c| c.rate),
+                Some(4)
+            );
+        }
+
+        // Corrupt settings.toml MUST remain untouched on live rate sync.
+        let corrupt = test_dir("live-rate-corrupt")?;
+        let _cleanup_c = Cleanup(corrupt.clone());
+        {
+            let _p = CanonicalIsolatedProfile::create(&corrupt)?;
+            fs::write(corrupt.join("settings.toml"), "[voice\nbroken = !!!")?;
+        }
+        let reopened = CanonicalIsolatedProfile::reopen(&corrupt)?;
+        let mut ctrl =
+            CanonicalSettingsController::new(Provider::MacAvSpeech, catalog, Some(reopened));
+        let mut updated = ctrl.committed().voice.clone();
+        updated.rate = 2;
+        let _ = ctrl.sync_live_voice_rate(&updated);
+        assert_eq!(
+            fs::read_to_string(corrupt.join("settings.toml"))?,
+            "[voice\nbroken = !!!"
+        );
+        Ok(())
     }
 }

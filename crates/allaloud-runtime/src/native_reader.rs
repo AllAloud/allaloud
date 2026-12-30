@@ -15,25 +15,30 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use allaloud_core::aom::{AomNode, Role};
-use allaloud_core::clock::{say_date, say_time, Clock, FixedClock, LocalDateTime, LocaleFormats};
+use allaloud_core::clock::{say_date, say_time, Clock, FixedClock};
+#[cfg(test)]
+use allaloud_core::clock::{LocalDateTime, LocaleFormats};
 #[cfg(test)]
 use allaloud_core::event::Politeness;
 use allaloud_core::event::{
     AccessibilityEvent, FocusEvent, LiveRegionEvent, MenuEvent, TextContext,
 };
 use allaloud_core::input::KeyEvent;
+use allaloud_core::settings::multilingual::Mode as ConfigMode;
 use allaloud_core::settings::{Settings, TypingEcho, VoiceSettings};
 use allaloud_core::speech::SpeechOutput;
 use allaloud_core::{ScreenReaderEngine, VirtualBuffer, VirtualCursor};
+use allaloud_ui_model::{FromUi, ToUi};
 
 use crate::document_sync::{
     CausalLiveRegionTracker, CursorAnchor, DocumentIdentity, DocumentSyncTracker, FallbackReason,
     FullSyncAction, LiveRegionCausality, LiveRegionDecision, ModalDialogDescriptor,
     ModalDialogStack, ModalTransition, SubtreePatchOutcome,
 };
+use crate::l10n::UiLocale;
+use crate::web_dialogs::{ElementCategory, WebToolAction, WebToolDialogHost};
 
 use crate::lifecycle::{
     AppAttachment, AppIdentity, DailyLifecyclePolicy, DailySessionLifecycle, EmergencyReason,
@@ -302,6 +307,19 @@ pub struct KeyCommandOutcome {
     pub consumed: bool,
 }
 
+/// Outcome of attempting to synchronize the virtual cursor to a verified
+/// non-protected native focus change. Ambiguous or stale identities refuse
+/// rather than jumping arbitrarily.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorSyncOutcome {
+    Synced { node_id: usize, offset: usize },
+    NotInWebDocument,
+    StaleEpochOrDocument,
+    ProtectedRefused,
+    AmbiguousIdentity { matches: usize },
+    NotFound,
+}
+
 /// Summary of the current non-protected virtual-buffer node so native adapters
 /// can focus or semantically activate it without re-walking the tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -353,6 +371,9 @@ where
     doc_sync: DocumentSyncTracker,
     live_regions: CausalLiveRegionTracker,
     modal_stack: ModalDialogStack,
+    web_tools: WebToolDialogHost,
+    pending_tool_ui: Vec<ToUi>,
+    ui_locale_override: Option<UiLocale>,
     user_action_epoch: u64,
     last_app_epoch: u64,
     last_audio_device_epoch: u64,
@@ -411,6 +432,9 @@ where
                 doc_sync: DocumentSyncTracker::default(),
                 live_regions: CausalLiveRegionTracker::default(),
                 modal_stack: ModalDialogStack::default(),
+                web_tools: WebToolDialogHost::default(),
+                pending_tool_ui: Vec::new(),
+                ui_locale_override: None,
                 user_action_epoch: 1,
                 last_app_epoch: 0,
                 last_audio_device_epoch: initial_audio_epoch,
@@ -478,6 +502,47 @@ where
         &self.modal_stack
     }
 
+    pub fn web_tools(&self) -> &WebToolDialogHost {
+        &self.web_tools
+    }
+
+    /// Active runtime localization derived from canonical `VoiceSettings`
+    /// unless overridden explicitly via [`Self::set_ui_locale`].
+    pub fn ui_locale(&self) -> UiLocale {
+        self.ui_locale_override
+            .unwrap_or_else(|| UiLocale::from_voice_settings(self.lifecycle.speech().settings()))
+    }
+
+    pub fn set_ui_locale(&mut self, locale: Option<UiLocale>) {
+        self.ui_locale_override = locale;
+    }
+
+    /// Drain pending UI messages (such as automatic tool-dialog closes emitted
+    /// on app switch, document switch, or Emergency Stop) for the native UI host.
+    pub fn drain_tool_ui_messages(&mut self) -> Vec<ToUi> {
+        std::mem::take(&mut self.pending_tool_ui)
+    }
+
+    /// Clear cached native text, caret, and selection across both runtime and
+    /// semantic engine without tearing down virtual-buffer state. Called before
+    /// text-reading chords whenever a fresh native observation fails, shifts
+    /// focus, or yields `text == None`.
+    pub fn clear_stale_native_text(&mut self) {
+        self.last_native_text = None;
+        self.engine.clear_cached_text();
+    }
+
+    /// Immediately fail closed when a live native observation detects a
+    /// protected/password control or secure desktop: revokes focus authority,
+    /// clears all cached text/context, cancels speech, and suspends lifecycle.
+    pub fn on_protected_observation(&mut self) {
+        self.metrics.protected_refusals = self.metrics.protected_refusals.saturating_add(1);
+        self.lifecycle.input_safety_mut().revoke_focus_fail_open();
+        self.clear_reading_context();
+        let _ = self.lifecycle.speech_mut().cancel_all();
+        self.lifecycle.suspend_with(SuspendReason::ProtectedFocus);
+    }
+
     pub fn user_action_epoch(&self) -> u64 {
         self.user_action_epoch
     }
@@ -531,10 +596,11 @@ where
         self.say_all.cancel();
         self.engine.forms_mode = forms;
         self.engine.cursor.forms_mode_active = forms;
+        let locale = self.ui_locale();
         let cue = if forms {
-            "Forms mode"
+            locale.forms_mode()
         } else {
-            "Virtual cursor"
+            locale.virtual_cursor()
         };
         self.enqueue_with_recovery(SpeechKind::KeyboardFeedback, cue, &[], &[], true)
     }
@@ -543,7 +609,8 @@ where
     /// `Ctrl+Shift+Cmd+Z`) when inside a browser document.
     pub fn toggle_web_browse_mode(&mut self) -> EventDisposition {
         if self.engine.app_mode != allaloud_core::engine::AppMode::VirtualBuffer {
-            return self.announce_unsupported_guidance("Not in a web document.");
+            let msg = self.ui_locale().not_in_web_document();
+            return self.announce_unsupported_guidance(msg);
         }
         let next_forms = !self.engine.forms_mode;
         self.set_web_forms_mode(next_forms)
@@ -555,9 +622,175 @@ where
     }
 
     /// Synchronize the active web `VirtualCursor` to a verified non-protected
-    /// native focus change (for example after `Tab` / `Shift+Tab` or exiting
-    /// Forms mode) so subsequent arrow/quick-key Browse navigation continues
-    /// from the focused element rather than jumping to an unrelated line.
+    /// native focus change, strictly checking `app_epoch`, optional
+    /// `expected_doc_revision`, modal dialog scope, privacy, and unambiguous
+    /// cardinality (`matches == 1`). Refuses colliding AX element hashes or
+    /// duplicate `(role, name)` controls rather than jumping arbitrarily, and
+    /// keeps both `cursor.offset` and `cursor.current_node_id` coherent.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_virtual_cursor_verified(
+        &mut self,
+        app_epoch: u64,
+        expected_doc_revision: Option<u64>,
+        dom_id: Option<&str>,
+        macos_element_hash: Option<u64>,
+        runtime_id: Option<&str>,
+        role: &Role,
+        name: Option<&str>,
+    ) -> CursorSyncOutcome {
+        if self.engine.app_mode != allaloud_core::engine::AppMode::VirtualBuffer {
+            return CursorSyncOutcome::NotInWebDocument;
+        }
+        self.sync_app_epoch();
+        let Some(att) = self.active_attachment() else {
+            return CursorSyncOutcome::StaleEpochOrDocument;
+        };
+        if att.app_epoch != app_epoch {
+            return CursorSyncOutcome::StaleEpochOrDocument;
+        }
+        if let Some(want_rev) = expected_doc_revision {
+            if self.doc_sync.doc_revision() != want_rev {
+                return CursorSyncOutcome::StaleEpochOrDocument;
+            }
+        }
+
+        let is_protected = |n: &AomNode| {
+            n.attributes.get("password").is_some_and(|v| v == "true")
+                || n.attributes
+                    .get("content_denied")
+                    .is_some_and(|v| v == "true")
+        };
+        let modal_range = self.engine.cursor.active_modal_range();
+        let in_scope = |node_id: usize| -> Option<usize> {
+            let off = self.engine.cursor.buffer.start_of(node_id)?;
+            match modal_range {
+                Some((start, end)) if off < start || off > end => None,
+                _ => Some(off),
+            }
+        };
+
+        enum MatchCheck {
+            None,
+            Protected,
+            Unique { node_id: usize, offset: usize },
+            Ambiguous { count: usize },
+        }
+
+        let evaluate = |predicate: &dyn Fn(&AomNode) -> bool| -> MatchCheck {
+            let mut count = 0usize;
+            let mut first: Option<(usize, usize)> = None;
+            for node in self.engine.cursor.buffer.nodes() {
+                if !predicate(node) {
+                    continue;
+                }
+                if is_protected(node) {
+                    return MatchCheck::Protected;
+                }
+                let Some(off) = in_scope(node.id) else {
+                    continue;
+                };
+                count = count.saturating_add(1);
+                if first.is_none() {
+                    first = Some((node.id, off));
+                }
+            }
+            match (count, first) {
+                (0, _) => MatchCheck::None,
+                (1, Some((node_id, offset))) => MatchCheck::Unique { node_id, offset },
+                (n, _) => MatchCheck::Ambiguous { count: n },
+            }
+        };
+
+        // Priority 1: stable DOM ID.
+        if let Some(want_dom) = dom_id.map(str::trim).filter(|s| !s.is_empty()) {
+            match evaluate(&|n| {
+                n.attributes
+                    .get("dom_id")
+                    .or_else(|| n.attributes.get("id"))
+                    .is_some_and(|v| v == want_dom)
+            }) {
+                MatchCheck::Unique { node_id, offset } => {
+                    self.engine.cursor.offset = offset;
+                    self.engine.cursor.current_node_id = Some(node_id);
+                    return CursorSyncOutcome::Synced { node_id, offset };
+                }
+                MatchCheck::Protected => return CursorSyncOutcome::ProtectedRefused,
+                MatchCheck::Ambiguous { count } => {
+                    return CursorSyncOutcome::AmbiguousIdentity { matches: count };
+                }
+                MatchCheck::None => {}
+            }
+        }
+
+        // Priority 2: macOS AX element hash (reject hash collisions cleanly!).
+        if let Some(hash) = macos_element_hash.filter(|&h| h != 0) {
+            let needle = hash.to_string();
+            match evaluate(&|n| {
+                n.attributes
+                    .get("macos_element_hash")
+                    .is_some_and(|v| v == &needle)
+            }) {
+                MatchCheck::Unique { node_id, offset } => {
+                    self.engine.cursor.offset = offset;
+                    self.engine.cursor.current_node_id = Some(node_id);
+                    return CursorSyncOutcome::Synced { node_id, offset };
+                }
+                MatchCheck::Protected => return CursorSyncOutcome::ProtectedRefused,
+                MatchCheck::Ambiguous { count } => {
+                    return CursorSyncOutcome::AmbiguousIdentity { matches: count };
+                }
+                MatchCheck::None => {}
+            }
+        }
+
+        // Priority 3: UIA / AT-SPI runtime ID.
+        if let Some(rid) = runtime_id.map(str::trim).filter(|s| !s.is_empty()) {
+            match evaluate(&|n| {
+                n.attributes
+                    .get("uia_runtime_id")
+                    .or_else(|| n.attributes.get("runtime_id"))
+                    .is_some_and(|v| v == rid)
+            }) {
+                MatchCheck::Unique { node_id, offset } => {
+                    self.engine.cursor.offset = offset;
+                    self.engine.cursor.current_node_id = Some(node_id);
+                    return CursorSyncOutcome::Synced { node_id, offset };
+                }
+                MatchCheck::Protected => return CursorSyncOutcome::ProtectedRefused,
+                MatchCheck::Ambiguous { count } => {
+                    return CursorSyncOutcome::AmbiguousIdentity { matches: count };
+                }
+                MatchCheck::None => {}
+            }
+        }
+
+        // Priority 4: unique (role discriminant, name) fallback ONLY when unambiguous.
+        // Using role discriminant ensures a focus event's `Role::Link { href: None }`
+        // matches virtual-buffer `Role::Link { href: Some(...) }` nodes accurately.
+        if let Some(trimmed) = name.map(str::trim).filter(|s| !s.is_empty()) {
+            let want_disc = std::mem::discriminant(role);
+            match evaluate(&|n| {
+                std::mem::discriminant(&n.role) == want_disc
+                    && n.name.as_deref().map(str::trim) == Some(trimmed)
+            }) {
+                MatchCheck::Unique { node_id, offset } => {
+                    self.engine.cursor.offset = offset;
+                    self.engine.cursor.current_node_id = Some(node_id);
+                    return CursorSyncOutcome::Synced { node_id, offset };
+                }
+                MatchCheck::Protected => return CursorSyncOutcome::ProtectedRefused,
+                MatchCheck::Ambiguous { count } => {
+                    return CursorSyncOutcome::AmbiguousIdentity { matches: count };
+                }
+                MatchCheck::None => {}
+            }
+        }
+
+        CursorSyncOutcome::NotFound
+    }
+
+    /// Synchronize the active web `VirtualCursor` to a verified non-protected
+    /// native focus change (delegates to [`Self::sync_virtual_cursor_verified`]).
     pub fn sync_virtual_cursor_to_native_focus(
         &mut self,
         macos_element_hash: Option<u64>,
@@ -565,129 +798,116 @@ where
         role: &Role,
         name: Option<&str>,
     ) -> bool {
-        if self.engine.app_mode != allaloud_core::engine::AppMode::VirtualBuffer {
+        let Some(app_epoch) = self.active_attachment().map(|a| a.app_epoch) else {
             return false;
+        };
+        matches!(
+            self.sync_virtual_cursor_verified(
+                app_epoch,
+                None,
+                None,
+                macos_element_hash,
+                runtime_id,
+                role,
+                name,
+            ),
+            CursorSyncOutcome::Synced { .. }
+        )
+    }
+
+    /// Adjust live speech rate by `delta_step` (on AllAloud's `-10..=10` scale),
+    /// updating BOTH the default voice rate AND active multilingual per-language
+    /// voice rates so the change immediately reaches the native speech sink in
+    /// single-voice and multilingual Auto/MetadataOnly modes alike. Returns the
+    /// updated `VoiceSettings` when changed so callers can sync settings/profile.
+    pub fn adjust_speech_rate_with_settings(
+        &mut self,
+        delta_step: i32,
+    ) -> (EventDisposition, Option<VoiceSettings>) {
+        if self.active_attachment().is_none() {
+            return (EventDisposition::DroppedInactiveState, None);
         }
-        let is_protected_node =
-            |n: &AomNode| n.attributes.get("password").is_some_and(|v| v == "true");
-        let mut matched_id: Option<usize> = None;
-        if let Some(hash) = macos_element_hash {
-            let needle = hash.to_string();
-            matched_id = self
-                .engine
-                .cursor
-                .buffer
-                .nodes()
-                .find(|n| {
-                    !is_protected_node(n)
-                        && n.attributes
-                            .get("macos_element_hash")
-                            .is_some_and(|v| v == &needle)
-                })
-                .map(|n| n.id);
-        }
-        if matched_id.is_none() {
-            if let Some(rid) = runtime_id.map(str::trim).filter(|s| !s.is_empty()) {
-                matched_id = self
-                    .engine
-                    .cursor
-                    .buffer
-                    .nodes()
-                    .find(|n| {
-                        !is_protected_node(n)
-                            && n.attributes
-                                .get("uia_runtime_id")
-                                .or_else(|| n.attributes.get("runtime_id"))
-                                .is_some_and(|v| v == rid)
-                    })
-                    .map(|n| n.id);
-            }
-        }
-        if matched_id.is_none() {
-            if let Some(trimmed) = name.map(str::trim).filter(|s| !s.is_empty()) {
-                if let Some(id) = self
-                    .engine
-                    .cursor
-                    .buffer
-                    .node_with_role_and_name(role, trimmed)
-                {
-                    if self
-                        .engine
-                        .cursor
-                        .buffer
-                        .node(id)
-                        .is_some_and(|n| !is_protected_node(n))
-                    {
-                        matched_id = Some(id);
+        self.say_all.cancel();
+        let locale = self.ui_locale();
+        let mut voice = self.lifecycle.speech().settings().clone();
+        let next_default = voice.rate.saturating_add(delta_step).clamp(-10, 10);
+        let mut any_changed = next_default != voice.rate;
+        voice.rate = next_default;
+
+        let delta_i16 = i16::try_from(delta_step).unwrap_or(if delta_step > 0 { 10 } else { -10 });
+        if let Some(ref mut ml) = voice.multilingual {
+            if ml.mode != ConfigMode::Off {
+                for slot in [
+                    &mut ml.voices.english,
+                    &mut ml.voices.hebrew,
+                    &mut ml.voices.russian,
+                ] {
+                    if let Some(choice) = slot.as_mut() {
+                        let next_lang = choice.rate.saturating_add(delta_i16).clamp(-10, 10);
+                        if next_lang != choice.rate {
+                            choice.rate = next_lang;
+                            any_changed = true;
+                        }
                     }
                 }
             }
         }
-        let Some(node_id) = matched_id else {
-            return false;
-        };
-        let Some(offset) = self.engine.cursor.buffer.start_of(node_id) else {
-            return false;
-        };
-        self.engine.cursor.offset = offset;
-        true
+
+        if !any_changed {
+            let msg = if delta_step >= 0 {
+                locale.rate_at_max()
+            } else {
+                locale.rate_at_min()
+            };
+            return (self.announce_session_status(msg), None);
+        }
+
+        if self.reload_settings(voice.clone()).is_err() {
+            return (EventDisposition::SpeechFaulted, None);
+        }
+        let percent = (50 + voice.rate * 5).clamp(5, 100);
+        let msg = locale.speech_rate_percent(percent);
+        (self.announce_session_status(&msg), Some(voice))
     }
 
     /// Adjust live speech rate by `delta_step` (on AllAloud's `-10..=10` scale),
     /// reload the single speech pipeline immediately, and speak a concise
     /// confirmation without ending the session.
     pub fn adjust_speech_rate(&mut self, delta_step: i32) -> EventDisposition {
-        if self.active_attachment().is_none() {
-            return EventDisposition::DroppedInactiveState;
-        }
-        self.say_all.cancel();
-        let mut voice = self.lifecycle.speech().settings().clone();
-        let next = voice.rate.saturating_add(delta_step).clamp(-10, 10);
-        if next == voice.rate {
-            let msg = if next >= 10 {
-                "Maximum speech rate."
-            } else {
-                "Minimum speech rate."
-            };
-            return self.announce_session_status(msg);
-        }
-        voice.rate = next;
-        let _ = self.reload_settings(voice);
-        let percent = (50 + next * 5).clamp(5, 100);
-        self.announce_session_status(&format!("Speech rate {percent} percent."))
+        self.adjust_speech_rate_with_settings(delta_step).0
     }
 
     /// Speak current local time on single press, or local long date when
-    /// pressed a second time within 1,500 ms.
+    /// pressed a second time within 1,500 ms. Never silently labels UTC as
+    /// local time when no native local clock is attached.
     pub fn announce_time_or_date(&mut self, now_ms: u64) -> EventDisposition {
         if self.active_attachment().is_none() {
             return EventDisposition::DroppedInactiveState;
         }
         self.say_all.cancel();
+        let locale = self.ui_locale();
+        let Some(ref clock) = self.clock else {
+            return self.announce_session_status(locale.clock_unavailable());
+        };
         let double_press = self
             .last_time_announce_ms
             .is_some_and(|prev| now_ms.saturating_sub(prev) <= 1_500);
         self.last_time_announce_ms = if double_press { None } else { Some(now_ms) };
-        let spoken = if let Some(ref clock) = self.clock {
-            if double_press {
-                say_date(clock.as_ref(), false)
-            } else {
-                say_time(clock.as_ref(), false)
+        let spoken = match locale {
+            UiLocale::En => {
+                if double_press {
+                    say_date(clock.as_ref(), false)
+                } else {
+                    say_time(clock.as_ref(), false)
+                }
             }
-        } else {
-            let unix_ms = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .ok()
-                .and_then(|d| i64::try_from(d.as_millis()).ok())
-                .unwrap_or(0);
-            let fallback = FixedClock::new(
-                LocalDateTime::from_unix_ms(unix_ms, 0),
-                LocaleFormats::en_us(),
-            );
-            if double_press {
-                say_date(&fallback, false)
-            } else {
-                say_time(&fallback, false)
+            UiLocale::He | UiLocale::Ru => {
+                let localized = FixedClock::new(clock.now(), locale.clock_formats());
+                if double_press {
+                    say_date(&localized, false)
+                } else {
+                    say_time(&localized, false)
+                }
             }
         };
         self.announce_session_status(&spoken)
@@ -699,8 +919,9 @@ where
         if self.active_attachment().is_none() {
             return EventDisposition::DroppedInactiveState;
         }
+        let locale = self.ui_locale();
         if self.engine.app_mode != allaloud_core::engine::AppMode::VirtualBuffer {
-            return self.announce_unsupported_guidance("Not in a web document.");
+            return self.announce_unsupported_guidance(locale.not_in_web_document());
         }
         self.say_all.cancel();
         let mut title: Option<String> = None;
@@ -736,26 +957,160 @@ where
                 _ => {}
             }
         }
-        let plural = |n: usize, one: &str, many: &str| {
-            if n == 1 {
-                format!("1 {one}")
-            } else {
-                format!("{n} {many}")
-            }
-        };
-        let header = match title {
-            Some(t) => format!("Page summary: {t}. "),
-            None => "Page summary: ".to_owned(),
-        };
-        let summary = format!(
-            "{header}{}, {}, {}, {}, {}.",
-            plural(headings, "heading", "headings"),
-            plural(links, "link", "links"),
-            plural(landmarks, "landmark", "landmarks"),
-            plural(controls, "form control", "form controls"),
-            plural(tables, "table", "tables"),
+        let summary = locale.page_summary(
+            title.as_deref(),
+            headings,
+            links,
+            landmarks,
+            controls,
+            tables,
         );
         self.announce_session_status(&summary)
+    }
+
+    /// Open the shared accessible Elements List dialog bound to the current
+    /// admitted web document, epoch, and modal scope.
+    pub fn open_elements_list(
+        &mut self,
+        app_epoch: u64,
+        initial_category: ElementCategory,
+    ) -> (EventDisposition, Vec<ToUi>) {
+        self.sync_app_epoch();
+        let Some(att) = self.active_attachment().cloned() else {
+            return (EventDisposition::DroppedInactiveState, Vec::new());
+        };
+        if app_epoch != att.app_epoch {
+            return (EventDisposition::DroppedStaleEpoch, Vec::new());
+        }
+        let locale = self.ui_locale();
+        if self.engine.app_mode != allaloud_core::engine::AppMode::VirtualBuffer {
+            return (
+                self.announce_unsupported_guidance(locale.not_in_web_document()),
+                Vec::new(),
+            );
+        }
+        self.say_all.cancel();
+        let doc_identity = self.doc_sync.identity().cloned();
+        let doc_rev = self.doc_sync.doc_revision();
+        let out = self.web_tools.open_elements_list(
+            att.app,
+            att.app_epoch,
+            doc_identity,
+            doc_rev,
+            &self.engine.cursor,
+            initial_category,
+            locale,
+        );
+        let disp = match out.spoken.as_deref() {
+            Some(text) => self.enqueue_with_recovery(SpeechKind::Ordinary, text, &[], &[], true),
+            None => EventDisposition::ProcessedMetadataOnly,
+        };
+        (disp, out.ui_messages)
+    }
+
+    /// Open the shared accessible Virtual Find in Page dialog bound to the
+    /// active admitted web document, epoch, and modal scope.
+    pub fn open_virtual_find(&mut self, app_epoch: u64) -> (EventDisposition, Vec<ToUi>) {
+        self.sync_app_epoch();
+        let Some(att) = self.active_attachment().cloned() else {
+            return (EventDisposition::DroppedInactiveState, Vec::new());
+        };
+        if app_epoch != att.app_epoch {
+            return (EventDisposition::DroppedStaleEpoch, Vec::new());
+        }
+        let locale = self.ui_locale();
+        if self.engine.app_mode != allaloud_core::engine::AppMode::VirtualBuffer {
+            return (
+                self.announce_unsupported_guidance(locale.not_in_web_document()),
+                Vec::new(),
+            );
+        }
+        self.say_all.cancel();
+        let doc_identity = self.doc_sync.identity().cloned();
+        let doc_rev = self.doc_sync.doc_revision();
+        let out = self.web_tools.open_virtual_find(
+            att.app,
+            att.app_epoch,
+            doc_identity,
+            doc_rev,
+            &self.engine.cursor,
+            locale,
+        );
+        let disp = match out.spoken.as_deref() {
+            Some(text) => self.enqueue_with_recovery(SpeechKind::Ordinary, text, &[], &[], true),
+            None => EventDisposition::ProcessedMetadataOnly,
+        };
+        (disp, out.ui_messages)
+    }
+
+    /// Run direct in-page Virtual Find Next (`forward = true`) or Find Previous
+    /// (`forward = false`) over the admitted virtual document lines (zero AX/UIA calls).
+    pub fn find_in_page(
+        &mut self,
+        app_epoch: u64,
+        query: Option<&str>,
+        case_sensitive: Option<bool>,
+        forward: bool,
+    ) -> EventDisposition {
+        self.sync_app_epoch();
+        let Some(att) = self.active_attachment() else {
+            return EventDisposition::DroppedInactiveState;
+        };
+        if app_epoch != att.app_epoch {
+            return EventDisposition::DroppedStaleEpoch;
+        }
+        let locale = self.ui_locale();
+        if self.engine.app_mode != allaloud_core::engine::AppMode::VirtualBuffer {
+            return self.announce_unsupported_guidance(locale.not_in_web_document());
+        }
+        self.say_all.cancel();
+        let out = self.web_tools.find_in_page(
+            &mut self.engine.cursor,
+            query,
+            case_sensitive,
+            forward,
+            locale,
+        );
+        match out.spoken.as_deref() {
+            Some(text) => {
+                self.enqueue_with_recovery(SpeechKind::KeyboardFeedback, text, &[], &[], true)
+            }
+            None => EventDisposition::ProcessedMetadataOnly,
+        }
+    }
+
+    /// Route a `FromUi` event from an active web tool dialog (Elements List or
+    /// Virtual Find) through the shared controller, speaking concise feedback
+    /// and returning any `ToUi` updates plus requested native focus/activate action.
+    pub fn handle_web_tool_ui_event(
+        &mut self,
+        event: &FromUi,
+    ) -> Option<(EventDisposition, Vec<ToUi>, WebToolAction)> {
+        self.sync_app_epoch();
+        let att = self.active_attachment().cloned();
+        let app_epoch = att.as_ref().map_or(0, |a| a.app_epoch);
+        let doc_identity = self.doc_sync.identity().cloned();
+        let doc_rev = self.doc_sync.doc_revision();
+        let in_virtual = self.engine.app_mode == allaloud_core::engine::AppMode::VirtualBuffer;
+        let out = self.web_tools.handle_ui_event(
+            event,
+            att.as_ref().map(|a| &a.app),
+            app_epoch,
+            doc_identity.as_ref(),
+            doc_rev,
+            in_virtual,
+            &mut self.engine.cursor,
+        )?;
+        if matches!(out.action, WebToolAction::ActivateNative { .. }) {
+            self.note_user_action();
+        }
+        let disp = match out.spoken.as_deref() {
+            Some(text) => {
+                self.enqueue_with_recovery(SpeechKind::KeyboardFeedback, text, &[], &[], true)
+            }
+            None => EventDisposition::ProcessedMetadataOnly,
+        };
+        Some((disp, out.ui_messages, out.action))
     }
 
     /// Return from web virtual-buffer mode to native control mode (for example
@@ -770,6 +1125,8 @@ where
             self.doc_sync.invalidate();
             self.live_regions.clear();
             self.modal_stack.clear();
+            let closes = self.web_tools.close_active();
+            self.pending_tool_ui.extend(closes);
         }
     }
 
@@ -917,8 +1274,11 @@ where
         self.doc_sync.invalidate();
         self.live_regions.clear();
         self.modal_stack.clear();
+        let closes = self.web_tools.close_active();
+        self.pending_tool_ui.extend(closes);
         self.last_doc_hash = None;
         self.last_native_text = None;
+        self.engine.clear_cached_text();
         self.engine.forms_mode = false;
         self.engine.app_mode = allaloud_core::engine::AppMode::NativeControl;
         self.engine.cursor =
@@ -1168,7 +1528,10 @@ where
         if transitions.is_empty() {
             return EventDisposition::ProcessedMetadataOnly;
         }
-        self.say_all.cancel();
+        if self.say_all.is_active() {
+            self.say_all.cancel();
+            let _ = self.lifecycle.speech_mut().cancel_all();
+        }
         self.review_cursor.invalidate();
         let mut last_disp = EventDisposition::ProcessedMetadataOnly;
         for (idx, tr) in transitions.into_iter().enumerate() {
@@ -1212,7 +1575,10 @@ where
         if app_epoch != att.app_epoch {
             return EventDisposition::DroppedStaleEpoch;
         }
-        self.say_all.cancel();
+        if self.say_all.is_active() {
+            self.say_all.cancel();
+            let _ = self.lifecycle.speech_mut().cancel_all();
+        }
         self.review_cursor.invalidate();
         self.metrics.web_dialog_transitions = self.metrics.web_dialog_transitions.saturating_add(1);
         let transition = if entered {
@@ -1460,6 +1826,8 @@ where
                 self.say_all.cancel();
                 self.modal_stack.clear();
                 self.live_regions.clear();
+                let closes = self.web_tools.close_active();
+                self.pending_tool_ui.extend(closes);
                 let _ = self.lifecycle.gate().advance_document_epoch();
                 let _ = self.lifecycle.speech_mut().on_target_or_app_switch();
                 // Reset any sticky `protected_input` flag left by `clear_reading_context()`
@@ -1817,7 +2185,8 @@ where
             }
         };
         if lines.is_empty() {
-            return self.announce_unsupported_guidance("No text available to read continuously.");
+            let msg = self.ui_locale().no_text_to_read();
+            return self.announce_unsupported_guidance(msg);
         }
         let _ = self.lifecycle.speech_mut().cancel_all();
         let doc_epoch = self.lifecycle.gate().document_epoch();
@@ -2244,9 +2613,11 @@ mod tests {
 
     struct RecordingSink {
         spoken: Vec<String>,
+        submitted_rates: Vec<i16>,
         interrupts: Vec<bool>,
         cancels: u64,
         fail_next_submits: u32,
+        fail_device_changes: u32,
         recoveries: u64,
         dev_epoch: u64,
         next_utt: u64,
@@ -2256,9 +2627,11 @@ mod tests {
         fn new() -> Self {
             Self {
                 spoken: Vec::new(),
+                submitted_rates: Vec::new(),
                 interrupts: Vec::new(),
                 cancels: 0,
                 fail_next_submits: 0,
+                fail_device_changes: 0,
                 recoveries: 0,
                 dev_epoch: 1,
                 next_utt: 0,
@@ -2271,14 +2644,32 @@ mod tests {
             Provider::MacAvSpeech
         }
         fn catalog(&self) -> Vec<OwnedCatalogVoice> {
-            vec![OwnedCatalogVoice {
-                provider: Provider::MacAvSpeech,
-                opaque_id: "en-local".into(),
-                display_name: "Samantha".into(),
-                language_tag: Some("en-US".into()),
-                availability: Availability::VerifiedInstalledLocal,
-                is_novelty: false,
-            }]
+            vec![
+                OwnedCatalogVoice {
+                    provider: Provider::MacAvSpeech,
+                    opaque_id: "en-local".into(),
+                    display_name: "Samantha".into(),
+                    language_tag: Some("en-US".into()),
+                    availability: Availability::VerifiedInstalledLocal,
+                    is_novelty: false,
+                },
+                OwnedCatalogVoice {
+                    provider: Provider::MacAvSpeech,
+                    opaque_id: "he-local".into(),
+                    display_name: "Carmit".into(),
+                    language_tag: Some("he-IL".into()),
+                    availability: Availability::VerifiedInstalledLocal,
+                    is_novelty: false,
+                },
+                OwnedCatalogVoice {
+                    provider: Provider::MacAvSpeech,
+                    opaque_id: "ru-local".into(),
+                    display_name: "Milena".into(),
+                    language_tag: Some("ru-RU".into()),
+                    availability: Availability::VerifiedInstalledLocal,
+                    is_novelty: false,
+                },
+            ]
         }
         fn select_and_verify(
             &mut self,
@@ -2297,7 +2688,7 @@ mod tests {
             &mut self,
             text: &str,
             _voice_id: &str,
-            _rate: i16,
+            rate: i16,
             _volume: u16,
             interrupt: bool,
             _output_epoch: u64,
@@ -2308,11 +2699,20 @@ mod tests {
                 return Err(SinkError::SubmitFailed);
             }
             self.spoken.push(text.to_owned());
+            self.submitted_rates.push(rate);
             self.interrupts.push(interrupt);
             self.next_utt = self.next_utt.saturating_add(1);
             Ok(self.next_utt)
         }
         fn cancel_active(&mut self) -> Result<(), SinkError> {
+            self.cancels = self.cancels.saturating_add(1);
+            Ok(())
+        }
+        fn on_audio_device_change(&mut self) -> Result<(), SinkError> {
+            if self.fail_device_changes > 0 {
+                self.fail_device_changes -= 1;
+                return Err(SinkError::Unavailable);
+            }
             self.cancels = self.cancels.saturating_add(1);
             Ok(())
         }
@@ -3267,6 +3667,284 @@ mod tests {
         assert_eq!(
             rt.runtime_metrics().audio_device_changes_handled,
             before_dev + 1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cursor_sync_refuses_ambiguous_ids_and_stale_revisions_and_tracks_node_id(
+    ) -> Result<(), LifecycleError> {
+        let mut rt = make_runtime(Some(sample_app()))?;
+        let Some(att) = rt.active_attachment().cloned() else {
+            return Err(LifecycleError::InvalidStateTransition);
+        };
+
+        let mut page = AomNode::new(1, Role::Document).with_name("Disambiguation Fixture");
+        let mut link1 = AomNode::new(2, Role::Link { href: None }).with_name("Learn More");
+        link1
+            .attributes
+            .insert("macos_element_hash".into(), "777".into());
+        let mut link2 = AomNode::new(3, Role::Link { href: None }).with_name("Learn More");
+        link2
+            .attributes
+            .insert("macos_element_hash".into(), "777".into());
+        let mut unique_btn = AomNode::new(4, Role::Button).with_name("Checkout");
+        unique_btn
+            .attributes
+            .insert("dom_id".into(), "btn-checkout".into());
+        unique_btn
+            .attributes
+            .insert("macos_element_hash".into(), "909".into());
+        page.children = vec![link1, link2, unique_btn];
+
+        let _ = rt.handle_document_tree(&att.app, att.app_epoch, 501, 10, &page, false);
+        let rev = rt.document_sync().doc_revision();
+        let start_offset = rt.engine().cursor.offset;
+
+        // Colliding AX hash MUST refuse and NOT move cursor!
+        assert_eq!(
+            rt.sync_virtual_cursor_verified(
+                att.app_epoch,
+                Some(rev),
+                None,
+                Some(777),
+                None,
+                &Role::Link { href: None },
+                Some("Learn More"),
+            ),
+            CursorSyncOutcome::AmbiguousIdentity { matches: 2 }
+        );
+        assert_eq!(rt.engine().cursor.offset, start_offset);
+
+        // Ambiguous duplicate (role, name) without unique ID MUST refuse!
+        assert_eq!(
+            rt.sync_virtual_cursor_verified(
+                att.app_epoch,
+                Some(rev),
+                None,
+                None,
+                None,
+                &Role::Link { href: None },
+                Some("Learn More"),
+            ),
+            CursorSyncOutcome::AmbiguousIdentity { matches: 2 }
+        );
+
+        // Stale document revision MUST refuse!
+        assert_eq!(
+            rt.sync_virtual_cursor_verified(
+                att.app_epoch,
+                Some(rev + 99),
+                Some("btn-checkout"),
+                Some(909),
+                None,
+                &Role::Button,
+                Some("Checkout"),
+            ),
+            CursorSyncOutcome::StaleEpochOrDocument
+        );
+
+        // Exact unique match updates BOTH offset and current_node_id!
+        let synced = rt.sync_virtual_cursor_verified(
+            att.app_epoch,
+            Some(rev),
+            Some("btn-checkout"),
+            Some(909),
+            None,
+            &Role::Button,
+            Some("Checkout"),
+        );
+        assert!(matches!(
+            synced,
+            CursorSyncOutcome::Synced { node_id: 4, .. }
+        ));
+        assert_eq!(rt.engine().cursor.current_node_id, Some(4));
+        Ok(())
+    }
+
+    #[test]
+    fn text_context_race_never_leaks_prior_selection_and_multilingual_rate_and_honest_clock(
+    ) -> Result<(), LifecycleError> {
+        let mut rt = make_runtime(Some(sample_app()))?;
+        let Some(att) = rt.active_attachment().cloned() else {
+            return Err(LifecycleError::InvalidStateTransition);
+        };
+
+        // 1. Without a native clock, announce_time_or_date MUST NOT mislabel UTC as local time!
+        rt.speech_mut().sink_mut().spoken.clear();
+        assert_eq!(
+            rt.announce_time_or_date(5_000),
+            EventDisposition::ProcessedSpoken
+        );
+        assert_eq!(
+            rt.speech().sink().spoken.last().map(String::as_str),
+            Some("Local clock unavailable.")
+        );
+
+        // 2. Hebrew & Russian localized clock + messages.
+        let fixed = FixedClock::new(
+            LocalDateTime {
+                year: 2026,
+                month: 12,
+                day: 30,
+                hour: 20,
+                minute: 45,
+                second: 0,
+            },
+            LocaleFormats::en_us(),
+        );
+        rt.set_clock(Box::new(fixed));
+        rt.set_ui_locale(Some(UiLocale::He));
+        let _ = rt.announce_time_or_date(20_000);
+        assert_eq!(
+            rt.speech().sink().spoken.last().map(String::as_str),
+            Some("20:45")
+        );
+        let _ = rt.announce_time_or_date(20_400);
+        assert!(rt
+            .speech()
+            .sink()
+            .spoken
+            .last()
+            .is_some_and(|s| s.contains("דצמבר")));
+
+        rt.set_ui_locale(Some(UiLocale::Ru));
+        let _ = rt.announce_time_or_date(30_000);
+        let _ = rt.announce_time_or_date(30_400);
+        assert!(rt
+            .speech()
+            .sink()
+            .spoken
+            .last()
+            .is_some_and(|s| s.contains("декабря")));
+        rt.set_ui_locale(None);
+
+        // 3. Multilingual Auto mode rate update MUST reach the native sink's submitted rate!
+        let ml_voice = VoiceSettings {
+            rate: 0,
+            multilingual: Some(
+                allaloud_core::settings::multilingual::MultilingualSettings {
+                    mode: ConfigMode::Auto,
+                    default_language: allaloud_core::settings::multilingual::Language::English,
+                    fallback_language: Some(
+                        allaloud_core::settings::multilingual::Language::English,
+                    ),
+                    voices: allaloud_core::settings::multilingual::LanguageVoices {
+                        english: Some(allaloud_core::settings::multilingual::VoiceChoice {
+                            provider: Provider::MacAvSpeech,
+                            id: "en-local".into(),
+                            rate: 0,
+                        }),
+                        hebrew: Some(allaloud_core::settings::multilingual::VoiceChoice {
+                            provider: Provider::MacAvSpeech,
+                            id: "he-local".into(),
+                            rate: 1,
+                        }),
+                        russian: Some(allaloud_core::settings::multilingual::VoiceChoice {
+                            provider: Provider::MacAvSpeech,
+                            id: "ru-local".into(),
+                            rate: -1,
+                        }),
+                    },
+                },
+            ),
+            ..VoiceSettings::default()
+        };
+        let _ = rt.reload_settings(ml_voice);
+        rt.speech_mut().sink_mut().submitted_rates.clear();
+        let (disp, updated) = rt.adjust_speech_rate_with_settings(2);
+        assert_eq!(disp, EventDisposition::ProcessedSpoken);
+        let Some(updated_voice) = updated else {
+            return Err(LifecycleError::InvalidStateTransition);
+        };
+        assert_eq!(updated_voice.rate, 2);
+        let ml = updated_voice
+            .multilingual
+            .as_ref()
+            .ok_or(LifecycleError::InvalidStateTransition)?;
+        assert_eq!(ml.voices.english.as_ref().map(|v| v.rate), Some(2));
+        assert_eq!(ml.voices.hebrew.as_ref().map(|v| v.rate), Some(3));
+        assert_eq!(ml.voices.russian.as_ref().map(|v| v.rate), Some(1));
+        assert_eq!(
+            rt.speech().sink().submitted_rates.last().copied(),
+            Some(2),
+            "updated rate must reach the active native speech sink in Multilingual Auto mode!"
+        );
+
+        // 4. Fresh TextContext race: clear_stale_native_text() prevents prior control's
+        //    selection from leaking when fresh observation fails or focus shifts!
+        let prior_tc = TextContext {
+            text: "SecretPriorBuffer".into(),
+            caret: 6,
+            selection: Some((0, 17)),
+            font: None,
+            word: None,
+            misspelled: Vec::new(),
+            structure: None,
+            line: None,
+        };
+        let mut edit_focus = FocusEvent::new(Role::Edit).with_name("Notes");
+        edit_focus.text = Some(prior_tc.clone());
+        let _ = rt.handle_native_focus(
+            &att.app,
+            att.app_epoch,
+            att.subscription_id,
+            500,
+            1,
+            100,
+            Admission::Ordinary,
+            edit_focus,
+        );
+        let _ = rt.handle_native_text_context(
+            &att.app,
+            att.app_epoch,
+            att.subscription_id,
+            500,
+            2,
+            110,
+            Admission::Ordinary,
+            prior_tc,
+            false,
+        );
+        rt.clear_stale_native_text();
+        rt.speech_mut().sink_mut().spoken.clear();
+        let sel_key = KeyEvent::new(
+            Key::DownArrow,
+            Modifiers {
+                insert: true,
+                shift: true,
+                ..Modifiers::none()
+            },
+            true,
+        );
+        let _ = rt.handle_key_command_with_decision(
+            att.app_epoch,
+            att.target_generation,
+            500,
+            3,
+            &sel_key,
+        );
+        assert!(
+            rt.speech()
+                .sink()
+                .spoken
+                .iter()
+                .all(|s| !s.contains("SecretPriorBuffer")),
+            "stale cached selection leaked after clear_stale_native_text: {:?}",
+            rt.speech().sink().spoken
+        );
+
+        // 5. Repeated audio-device changes + transient device failure + recovery!
+        rt.speech_mut().sink_mut().fail_device_changes = 1;
+        rt.speech_mut().sink_mut().dev_epoch = 2;
+        rt.poll_environment();
+        assert_eq!(rt.runtime_metrics().audio_device_changes_handled, 1);
+        rt.speech_mut().sink_mut().dev_epoch = 3;
+        rt.poll_environment();
+        assert_eq!(rt.runtime_metrics().audio_device_changes_handled, 2);
+        assert_eq!(
+            rt.announce_session_status("Audio recovered"),
+            EventDisposition::ProcessedSpoken
         );
         Ok(())
     }

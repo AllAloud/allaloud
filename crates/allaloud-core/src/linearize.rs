@@ -1721,36 +1721,126 @@ impl<'a> Builder<'a> {
     }
 
     /// §9: "table with C columns and R rows", caption, one line per cell, "table end".
+    /// Supports `thead`/`tbody`/`tfoot`/`rowgroup` wrappers without descending into
+    /// nested tables, merged `rowspan`/`colspan` occupancy grids, irregular rows
+    /// (without fabricating missing coordinates), and virtualized ARIA indices.
     fn visit_table(&mut self, node: &AomNode) {
+        fn parse_pos(node: &AomNode, keys: &[&str]) -> Option<usize> {
+            keys.iter()
+                .find_map(|k| attr(node, k)?.trim().parse::<isize>().ok())
+                .and_then(|v| (v > 0).then(|| usize::try_from(v).ok()).flatten())
+        }
+        fn collect_table_children<'a>(
+            container: &'a AomNode,
+            rows_out: &mut Vec<&'a AomNode>,
+            non_row_out: &mut Vec<&'a AomNode>,
+        ) {
+            for child in &container.children {
+                if child.states.hidden {
+                    continue;
+                }
+                if child.role == Role::TableRow {
+                    rows_out.push(child);
+                } else if matches!(child.role, Role::Group | Role::Generic)
+                    && (attr(child, "aria_role") == Some("rowgroup")
+                        || child.children.iter().any(|c| c.role == Role::TableRow))
+                {
+                    collect_table_children(child, rows_out, non_row_out);
+                } else {
+                    non_row_out.push(child);
+                }
+            }
+        }
+        fn row_cells_of(row: &AomNode) -> Vec<&AomNode> {
+            row.children
+                .iter()
+                .filter(|c| !c.states.hidden && c.role == Role::TableCell)
+                .collect()
+        }
+        fn estimate_grid_dims(rows: &[&AomNode]) -> (usize, usize) {
+            let mut occupied: Vec<Vec<bool>> = Vec::new();
+            let mut max_cols = 0usize;
+            for (r_idx, row) in rows.iter().enumerate() {
+                if occupied.len() <= r_idx {
+                    occupied.resize_with(r_idx + 1, Vec::new);
+                }
+                let mut c_idx = 0usize;
+                for cell in row_cells_of(row) {
+                    let row_span = parse_pos(cell, &["row_span", "aria_rowspan", "rowspan"])
+                        .unwrap_or(1)
+                        .clamp(1, 64);
+                    let col_span = parse_pos(cell, &["col_span", "aria_colspan", "colspan"])
+                        .unwrap_or(1)
+                        .clamp(1, 64);
+                    if let Some(explicit_c) = parse_pos(cell, &["grid_col"]).map(|c| c - 1) {
+                        if explicit_c >= c_idx
+                            && explicit_c < 256
+                            && !occupied
+                                .get(r_idx)
+                                .and_then(|r| r.get(explicit_c))
+                                .copied()
+                                .unwrap_or(false)
+                        {
+                            c_idx = explicit_c;
+                        }
+                    }
+                    while occupied
+                        .get(r_idx)
+                        .and_then(|r| r.get(c_idx))
+                        .copied()
+                        .unwrap_or(false)
+                    {
+                        c_idx = c_idx.saturating_add(1);
+                    }
+                    for dr in 0..row_span {
+                        let rr = r_idx + dr;
+                        if occupied.len() <= rr {
+                            occupied.resize_with(rr + 1, Vec::new);
+                        }
+                        if let Some(occ_row) = occupied.get_mut(rr) {
+                            let need = c_idx + col_span;
+                            if occ_row.len() < need {
+                                occ_row.resize(need, false);
+                            }
+                            for cc in c_idx..need {
+                                if let Some(slot) = occ_row.get_mut(cc) {
+                                    *slot = true;
+                                }
+                            }
+                        }
+                    }
+                    max_cols = max_cols.max(c_idx + col_span);
+                    c_idx = c_idx.saturating_add(col_span);
+                }
+            }
+            (occupied.len().max(rows.len()), max_cols)
+        }
+
         self.flush();
-        let rows: Vec<&AomNode> = node
-            .children
-            .iter()
-            .filter(|c| c.role == Role::TableRow)
-            .collect();
-        let cols = rows
-            .iter()
-            .map(|r| {
-                r.children
-                    .iter()
-                    .filter(|c| c.role == Role::TableCell)
-                    .count()
-            })
-            .max()
-            .unwrap_or(0);
+        let mut rows: Vec<&AomNode> = Vec::new();
+        let mut non_rows: Vec<&AomNode> = Vec::new();
+        collect_table_children(node, &mut rows, &mut non_rows);
+        let (est_rows, est_cols) = estimate_grid_dims(&rows);
+        let declared_rows = parse_pos(node, &["aria_rowcount", "row_count"]);
+        let declared_cols = parse_pos(node, &["aria_colcount", "col_count"]);
+        let entry_rows = declared_rows.map_or(est_rows, |d| d.max(est_rows));
+        let entry_cols = declared_cols.map_or(est_cols, |d| d.max(est_cols));
+
         let aria_grid = attr(node, "aria_role") == Some("grid");
         let start = if aria_grid {
-            msg::grid_entry(cols, rows.len()).render()
+            msg::grid_entry(entry_cols, entry_rows).render()
         } else {
-            msg::table_entry(cols, rows.len()).render()
+            msg::table_entry(entry_cols, entry_rows).render()
         };
         let start_offset = self.emit_boundary(node.id, node.role.clone(), &start);
+        let table_slot = self.buffer.tables.len();
+        let table_offset_slot = self.buffer.table_offsets.len();
 
         let mut caption = None;
         // UIA names a table by its caption; without a caption element, the name is the caption.
         // A name from outside the table (aria-labelledby) has no line of its own in it; T
         // still says it [obs, round-aria24, 2694/s1, 2695/s2].
-        if node.children.iter().all(|c| c.role == Role::TableRow) {
+        if non_rows.is_empty() {
             if let Some(name) = node.name.as_deref().map(squash).filter(|n| !n.is_empty()) {
                 if attr(node, "named_outside") != Some("true") {
                     self.emit_boundary(node.id, Role::Text, &name);
@@ -1758,24 +1848,32 @@ impl<'a> Builder<'a> {
                 caption = Some(name);
             }
         }
-        let mut grid: Vec<Vec<TableCellInfo>> = Vec::new();
-        for child in &node.children {
-            if child.role != Role::TableRow {
-                let before = self.buffer.lines.len();
-                self.visit(child, Some(node));
-                if caption.is_none() {
-                    caption = self.buffer.lines.get(before).map(|l| l.text.clone());
-                }
-                continue;
+        for child in &non_rows {
+            let before = self.buffer.lines.len();
+            self.visit(child, Some(node));
+            if caption.is_none() {
+                caption = self.buffer.lines.get(before).map(|l| l.text.clone());
             }
+        }
+
+        let mut grid: Vec<Vec<Option<TableCellInfo>>> = Vec::new();
+        for (r_idx, child) in rows.iter().enumerate() {
             self.buffer.mark_readable(child.id);
-            let row_index = grid.len() + 1;
-            let mut row_cells = Vec::new();
-            for cell in child.children.iter().filter(|c| c.role == Role::TableCell) {
+            if grid.len() <= r_idx {
+                grid.resize_with(r_idx + 1, Vec::new);
+            }
+            let row_aria_idx = parse_pos(child, &["aria_rowindex"]);
+            let mut c_idx = 0usize;
+            for cell in row_cells_of(child) {
                 self.flush();
                 let before = self.buffer.lines.len();
                 self.buffer.mark_readable(cell.id);
                 self.push_own_text(cell);
+                if cell.text.is_none() && cell.children.is_empty() {
+                    if let Some(name) = cell.name.as_deref().filter(|s| !s.trim().is_empty()) {
+                        self.push_inline_text(cell, name);
+                    }
+                }
                 for c in &cell.children {
                     self.visit(c, Some(cell));
                 }
@@ -1785,13 +1883,6 @@ impl<'a> Builder<'a> {
                     None => self.emit(cell.id, Role::TableCell, "", String::new()),
                 };
                 self.end_paragraph_since(before);
-                // One the page answers clicks on says so after its text: "Date | clickable",
-                // and in table navigation "Balance | $999,741.00 | clickable | Column 5 of 5"
-                // [obs, round-aria24, 2695/s2, 2706/s1]. JAWS says it of a table's cell, not
-                // of a clickable division (292/s8), nor of a cell holding a link, which is
-                // what is clicked (2708/s1). Clicks it takes from a listener above it count
-                // when the listener is its row's or table's, not the page's (GitHub's tables)
-                // [obs, 3154/s1-s6].
                 fn holds_link(node: &AomNode) -> bool {
                     node.children
                         .iter()
@@ -1830,55 +1921,113 @@ impl<'a> Builder<'a> {
                     .iter()
                     .map(|l| l.speech.as_str())
                     .collect::<Vec<_>>()
-                    .join(
-                        "
-",
-                    );
+                    .join("\n");
                 self.buffer.spans.push(BufferSpan {
                     start_offset: offset,
                     end_offset: self.offset(),
                     node_id: cell.id,
                     role: Role::TableCell,
                 });
+
+                let row_span = parse_pos(cell, &["row_span", "aria_rowspan", "rowspan"])
+                    .unwrap_or(1)
+                    .clamp(1, 64);
+                let col_span = parse_pos(cell, &["col_span", "aria_colspan", "colspan"])
+                    .unwrap_or(1)
+                    .clamp(1, 64);
+                if let Some(explicit_c) = parse_pos(cell, &["grid_col"]).map(|c| c - 1) {
+                    if explicit_c >= c_idx
+                        && explicit_c < 256
+                        && grid
+                            .get(r_idx)
+                            .and_then(|r| r.get(explicit_c))
+                            .and_then(Option::as_ref)
+                            .is_none()
+                    {
+                        c_idx = explicit_c;
+                    }
+                }
+                while grid
+                    .get(r_idx)
+                    .and_then(|r| r.get(c_idx))
+                    .and_then(Option::as_ref)
+                    .is_some()
+                {
+                    c_idx = c_idx.saturating_add(1);
+                }
+
                 let scope = attr(cell, "scope");
-                row_cells.push(TableCellInfo {
+                let aria_role = attr(cell, "aria_role");
+                let is_header = attr(cell, "tag") == Some("th")
+                    || matches!(aria_role, Some("columnheader" | "rowheader"));
+                let is_col_header = scope == Some("col")
+                    || aria_role == Some("columnheader")
+                    || (is_header && r_idx == 0 && scope != Some("row"));
+                let is_row_header = scope == Some("row") || aria_role == Some("rowheader");
+                let display_row = parse_pos(cell, &["aria_rowindex"]).or(row_aria_idx);
+                let display_col = parse_pos(cell, &["aria_colindex"]);
+
+                let info = TableCellInfo {
                     node_id: cell.id,
                     offset,
-                    row: row_index,
-                    col: row_cells.len() + 1,
-                    row_span: 1,
-                    col_span: 1,
-                    is_header: attr(cell, "tag") == Some("th"),
-                    is_col_header: scope == Some("col"),
-                    is_row_header: scope == Some("row"),
+                    row: r_idx + 1,
+                    col: c_idx + 1,
+                    row_span,
+                    col_span,
+                    display_row,
+                    display_col,
+                    is_header,
+                    is_col_header,
+                    is_row_header,
                     col_header: None,
                     row_header: None,
                     text,
                     speech,
-                });
+                };
+                for dr in 0..row_span {
+                    let rr = r_idx + dr;
+                    if grid.len() <= rr {
+                        grid.resize_with(rr + 1, Vec::new);
+                    }
+                    if let Some(grid_row) = grid.get_mut(rr) {
+                        let need = c_idx + col_span;
+                        if grid_row.len() < need {
+                            grid_row.resize(need, None);
+                        }
+                        for cc in c_idx..need {
+                            if let Some(slot) = grid_row.get_mut(cc) {
+                                *slot = Some(info.clone());
+                            }
+                        }
+                    }
+                }
+                c_idx = c_idx.saturating_add(col_span);
             }
-            grid.push(row_cells);
         }
-        // Resolve each data cell's column and row headers.
-        let col_headers: Vec<Option<String>> = (0..cols)
+        let actual_cols = grid.iter().map(Vec::len).max().unwrap_or(0);
+        // Resolve each data cell's column and row headers across spanned slots.
+        let col_headers: Vec<Option<String>> = (0..actual_cols)
             .map(|c| {
                 grid.iter()
-                    .filter_map(|r| r.get(c))
-                    .find(|cell| cell.is_col_header)
+                    .filter_map(|r| r.get(c).and_then(Option::as_ref))
+                    .find(|cell| cell.is_col_header && !cell.text.trim().is_empty())
                     .map(|cell| cell.text.clone())
             })
             .collect();
         for row in &mut grid {
             let row_header = row
                 .iter()
-                .find(|cell| cell.is_row_header)
+                .filter_map(Option::as_ref)
+                .find(|cell| cell.is_row_header && !cell.text.trim().is_empty())
                 .map(|cell| cell.text.clone());
-            for (c, cell) in row.iter_mut().enumerate() {
-                if !cell.is_col_header {
-                    cell.col_header = col_headers.get(c).cloned().flatten();
-                }
-                if !cell.is_row_header {
-                    cell.row_header = row_header.clone();
+            for (c, slot) in row.iter_mut().enumerate() {
+                if let Some(cell) = slot.as_mut() {
+                    if !cell.is_col_header {
+                        cell.col_header = col_headers.get(c).cloned().flatten();
+                    }
+                    if !cell.is_row_header {
+                        cell.row_header = row_header.clone();
+                    }
                 }
             }
         }
@@ -1892,18 +2041,25 @@ impl<'a> Builder<'a> {
         let end_line = self.emit_boundary(node.id, node.role.clone(), end.as_str());
         self.buffer.bounded.push((start_offset, end_line));
         let end_offset = self.offset();
-        self.buffer.table_offsets.push(start_offset);
-        self.buffer.tables.push(TableGrid {
-            table_id: node.id,
-            rows: grid.len(),
-            cols,
-            caption,
-            start_offset,
-            end_offset,
-            end_line,
-            cells: grid,
-            aria_grid,
-        });
+        self.buffer
+            .table_offsets
+            .insert(table_offset_slot, start_offset);
+        self.buffer.tables.insert(
+            table_slot,
+            TableGrid {
+                table_id: node.id,
+                rows: grid.len(),
+                cols: actual_cols,
+                declared_rows,
+                declared_cols,
+                caption,
+                start_offset,
+                end_offset,
+                end_line,
+                cells: grid,
+                aria_grid,
+            },
+        );
         self.buffer.spans.push(BufferSpan {
             start_offset,
             end_offset,
@@ -3262,5 +3418,197 @@ mod focus_stop_tests {
             .map(|l| (l.start_offset, 2));
         assert!(hello.is_some());
         assert_eq!(buffer.focus_stops, hello.into_iter().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn semantic_tables_handle_spans_rowgroups_empty_nested_irregular_virtualized_and_missing() {
+        let th = |id: usize, scope: &str, text: &str, col_span: Option<&str>| {
+            let mut n = AomNode::new(id, Role::TableCell).with_text(text);
+            n.attributes.insert("tag".into(), "th".into());
+            n.attributes.insert("scope".into(), scope.into());
+            if let Some(cs) = col_span {
+                n.attributes.insert("col_span".into(), cs.into());
+            }
+            n
+        };
+        let td = |id: usize, text: &str, row_span: Option<&str>, col_span: Option<&str>| {
+            let mut n = AomNode::new(id, Role::TableCell);
+            if !text.is_empty() {
+                n = n.with_text(text);
+            }
+            if let Some(rs) = row_span {
+                n.attributes.insert("row_span".into(), rs.into());
+            }
+            if let Some(cs) = col_span {
+                n.attributes.insert("col_span".into(), cs.into());
+            }
+            n
+        };
+
+        let inner_table = AomNode::new(400, Role::Table).with_children(vec![
+            AomNode::new(401, Role::TableRow).with_children(vec![
+                th(402, "col", "Inner Key", None),
+                th(403, "col", "Inner Val", None),
+            ]),
+            AomNode::new(404, Role::TableRow)
+                .with_children(vec![td(405, "K1", None, None), td(406, "V1", None, None)]),
+        ]);
+        let mut cell_with_nested =
+            AomNode::new(121, Role::TableCell).with_children(vec![inner_table]);
+        cell_with_nested
+            .attributes
+            .insert("tag".into(), "td".into());
+
+        let mut thead =
+            AomNode::new(101, Role::Group).with_children(vec![AomNode::new(102, Role::TableRow)
+                .with_children(vec![
+                    th(103, "col", "Region", None),
+                    th(104, "col", "Metrics", Some("2")),
+                ])]);
+        thead
+            .attributes
+            .insert("aria_role".into(), "rowgroup".into());
+
+        let mut tbody = AomNode::new(110, Role::Group).with_children(vec![
+            AomNode::new(111, Role::TableRow).with_children(vec![
+                td(112, "North", Some("2"), None),
+                td(113, "100", None, None),
+                td(114, "", None, None),
+            ]),
+            AomNode::new(120, Role::TableRow).with_children(vec![cell_with_nested]),
+        ]);
+        tbody
+            .attributes
+            .insert("aria_role".into(), "rowgroup".into());
+
+        let outer_table = AomNode::new(100, Role::Table)
+            .with_name("Quarterly Summary")
+            .with_children(vec![thead, tbody]);
+
+        let mut virt_row1 = AomNode::new(201, Role::TableRow).with_children(vec![
+            {
+                let mut c = td(202, "Row50-A", None, None);
+                c.attributes.insert("aria_colindex".into(), "1".into());
+                c
+            },
+            {
+                let mut c = td(203, "Row50-B", None, None);
+                c.attributes.insert("aria_colindex".into(), "2".into());
+                c
+            },
+        ]);
+        virt_row1
+            .attributes
+            .insert("aria_rowindex".into(), "50".into());
+        let mut virt_row2 = AomNode::new(204, Role::TableRow).with_children(vec![
+            {
+                let mut c = td(205, "Row51-A", None, None);
+                c.attributes.insert("aria_colindex".into(), "1".into());
+                c
+            },
+            {
+                let mut c = td(206, "Row51-B", None, None);
+                c.attributes.insert("aria_colindex".into(), "2".into());
+                c
+            },
+        ]);
+        virt_row2
+            .attributes
+            .insert("aria_rowindex".into(), "51".into());
+        let mut virt_table =
+            AomNode::new(200, Role::Table).with_children(vec![virt_row1, virt_row2]);
+        virt_table
+            .attributes
+            .insert("aria_rowcount".into(), "500".into());
+        virt_table
+            .attributes
+            .insert("aria_colcount".into(), "2".into());
+
+        let empty_table = AomNode::new(300, Role::Table);
+
+        let root = AomNode::new(0, Role::Document)
+            .with_name("Tables Fixture")
+            .with_children(vec![outer_table, virt_table, empty_table]);
+        let buf = crate::buffer::VirtualBuffer::from_aom(&root);
+        let mut cur = crate::cursor::VirtualCursor::new(buf);
+
+        let entered = cur.move_next_table().unwrap_or_default();
+        assert!(entered.contains("3 columns and 3 rows"), "{entered}");
+        let right = cur.move_table_cell_right().unwrap_or_default();
+        assert!(
+            right.contains("Metrics") && right.contains("Spans 2 columns"),
+            "{right}"
+        );
+        let down = cur.move_table_cell_down().unwrap_or_default();
+        assert!(
+            down.contains("100") && down.contains("Row 2 of 3"),
+            "{down}"
+        );
+        let empty_cell = cur.move_table_cell_right().unwrap_or_default();
+        assert!(
+            empty_cell.contains("blank") && empty_cell.contains("Column 3 of 3"),
+            "{empty_cell}"
+        );
+        let jagged_bottom = cur.move_table_cell_down().unwrap_or_default();
+        assert!(
+            jagged_bottom.contains("bottom of column"),
+            "{jagged_bottom}"
+        );
+
+        assert!(cur.move_to_node_id(405));
+        let inner_right = cur.move_table_cell_right().unwrap_or_default();
+        assert!(
+            inner_right.contains("V1")
+                && inner_right.contains("Column 2 of 2")
+                && inner_right.contains("Inner Val"),
+            "{inner_right}"
+        );
+
+        assert!(cur.move_to_node_id(202));
+        let virt_down = cur.move_table_cell_down().unwrap_or_default();
+        assert!(
+            virt_down.contains("Row51-A") && virt_down.contains("Row 51 of 500"),
+            "{virt_down}"
+        );
+
+        assert!(cur.move_to_node_id(300));
+        let unavail = cur.read_current_cell().unwrap_or_default();
+        assert!(
+            unavail.contains("Table coordinates unavailable"),
+            "{unavail}"
+        );
+    }
+
+    #[test]
+    fn unicode_rtl_find_respects_modal_scope_and_redacts_passwords() {
+        let mut pw = AomNode::new(4, Role::Edit)
+            .with_name("Secret Password")
+            .with_value("CANARY_999");
+        pw.attributes.insert("password".into(), "true".into());
+        let mut dlg = AomNode::new(5, Role::Dialog).with_name("Confirm");
+        dlg.states.modal = true;
+        dlg.children = vec![
+            AomNode::new(6, Role::Paragraph).with_text("Привет мир inside dialog"),
+            AomNode::new(7, Role::Button).with_name("OK"),
+        ];
+        let root = AomNode::new(0, Role::Document).with_children(vec![
+            AomNode::new(1, Role::Paragraph).with_text("Outside English text"),
+            AomNode::new(2, Role::Paragraph).with_text("\u{2067}שלום עולם\u{2069} mixed RTL"),
+            AomNode::new(3, Role::Paragraph).with_text("ПРИВЕТ МИР uppercase Russian"),
+            pw,
+            dlg,
+        ]);
+        let buf = crate::buffer::VirtualBuffer::from_aom(&root);
+        let mut cur = crate::cursor::VirtualCursor::new(buf);
+
+        assert_eq!(cur.find_matching_offsets("שלום עולם", false).len(), 1);
+        assert_eq!(cur.find_matching_offsets("привет мир", false).len(), 2);
+        assert!(cur.find_matching_offsets("CANARY_999", false).is_empty());
+
+        let _ = cur.enter_modal(5);
+        assert!(cur
+            .find_matching_offsets("Outside English", false)
+            .is_empty());
+        assert_eq!(cur.find_matching_offsets("привет мир", false).len(), 1);
     }
 }

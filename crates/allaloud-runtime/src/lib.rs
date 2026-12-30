@@ -10,6 +10,8 @@ pub mod events;
 pub mod hook;
 pub mod host;
 #[cfg(feature = "multilingual-routing")]
+pub mod l10n;
+#[cfg(feature = "multilingual-routing")]
 pub mod lifecycle;
 pub mod logging;
 #[cfg(feature = "multilingual-routing")]
@@ -23,6 +25,8 @@ pub mod settings_file;
 pub mod speech;
 pub mod synthesizer;
 pub mod ui_host;
+#[cfg(feature = "multilingual-routing")]
+pub mod web_dialogs;
 
 pub use error::RuntimeError;
 pub use events::{EventSink, EventSource, MockEventSource};

@@ -38,6 +38,11 @@ allaloud-core/src/linearize.rs: "mark"
 allaloud-core/src/linearize.rs: "radiogroup"
 allaloud-core/src/linearize.rs: "switch"
 allaloud-core/src/linearize.rs: "fieldset"
+allaloud-core/src/linearize.rs: "rowspan"
+allaloud-core/src/linearize.rs: "colspan"
+allaloud-core/src/linearize.rs: "rowgroup"
+allaloud-core/src/linearize.rs: "columnheader"
+allaloud-core/src/linearize.rs: "rowheader"
 # A message's short form and description are looked up by its name with these endings.
 allaloud-core/src/messages.rs: "short"
 allaloud-core/src/ui/voice_adjustment.rs: "cancel"
@@ -623,32 +628,8 @@ allaloud-core/src/settings/multilingual.rs: "windows-onecore"
 allaloud-core/src/settings/multilingual.rs: "linux-speech-dispatcher"
 
 [locale-data]
-# The English locale clock.rs falls back to when the system gives none (tests): month and day
-# names, patterns and day periods come from the platform's locale, not from the catalog.
-allaloud-core/src/clock.rs: "AM"
-allaloud-core/src/clock.rs: "April"
-allaloud-core/src/clock.rs: "August"
-allaloud-core/src/clock.rs: "December"
-allaloud-core/src/clock.rs: "February"
-allaloud-core/src/clock.rs: "Friday"
-allaloud-core/src/clock.rs: "January"
-allaloud-core/src/clock.rs: "July"
-allaloud-core/src/clock.rs: "June"
-allaloud-core/src/clock.rs: "March"
-allaloud-core/src/clock.rs: "May"
-allaloud-core/src/clock.rs: "Monday"
-allaloud-core/src/clock.rs: "November"
-allaloud-core/src/clock.rs: "October"
-allaloud-core/src/clock.rs: "PM"
-allaloud-core/src/clock.rs: "Saturday"
-allaloud-core/src/clock.rs: "September"
-allaloud-core/src/clock.rs: "Sunday"
-allaloud-core/src/clock.rs: "Thursday"
-allaloud-core/src/clock.rs: "Tuesday"
-allaloud-core/src/clock.rs: "Wednesday"
-allaloud-core/src/clock.rs: "dddd, MMMM d, yyyy"
-allaloud-core/src/clock.rs: "h:mm tt"
-allaloud-core/src/clock.rs: "h:mm:ss tt"
+# Locale calendar data (EN/HE/RU month/weekday names, patterns and day periods) in clock.rs.
+allaloud-core/src/clock.rs: *
 
 [symbols]
 # Symbol and character names as JAWS sends them to the synthesizer: pronounce.rs holds JAWS's

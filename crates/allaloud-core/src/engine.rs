@@ -936,6 +936,14 @@ impl ScreenReaderEngine {
         self.placemarker_list_seen = None;
     }
 
+    /// Clears cached native text, caret, selection, and pending edit state so
+    /// stale content from a prior control can never leak when a fresh native
+    /// observation fails, shifts focus, or transitions to a protected control.
+    pub fn clear_cached_text(&mut self) {
+        self.last_text = None;
+        self.pending_edit = None;
+    }
+
     /// A page as AllAloud reads it: with the custom labels given on its site, the user's reading
     /// choices, and what Flexible Web hides on it.
     pub(super) fn prepared(&self, buffer: VirtualBuffer) -> VirtualBuffer {

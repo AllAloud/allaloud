@@ -441,6 +441,58 @@ fn convert(node: &UiaNode, next_id: &mut usize) -> allaloud_core::AomNode {
         set_attr("setsize", size.to_string());
     }
 
+    // Table & ARIA grid structural metadata (zero extra COM calls; properties already cached).
+    if !node.is_password && !node.content_denied {
+        match role {
+            Role::Table => {
+                if let Some(rc) = node.grid_row_count.filter(|&v| v > 0) {
+                    set_attr("row_count", rc.to_string());
+                }
+                if let Some(cc) = node.grid_column_count.filter(|&v| v > 0) {
+                    set_attr("col_count", cc.to_string());
+                }
+                if let Some(arc) = aria_property(node, "rowcount") {
+                    set_attr("aria_rowcount", arc.to_owned());
+                }
+                if let Some(acc) = aria_property(node, "colcount") {
+                    set_attr("aria_colcount", acc.to_owned());
+                }
+            }
+            Role::TableRow => {
+                if let Some(ari) = aria_property(node, "rowindex") {
+                    set_attr("aria_rowindex", ari.to_owned());
+                }
+            }
+            Role::TableCell => {
+                if let Some(r) = node.grid_row.filter(|&v| v >= 0) {
+                    set_attr("grid_row", (r + 1).to_string());
+                }
+                if let Some(c) = node.grid_column.filter(|&v| v >= 0) {
+                    set_attr("grid_col", (c + 1).to_string());
+                }
+                if let Some(rs) = node.grid_row_span.filter(|&v| v > 1) {
+                    set_attr("row_span", rs.to_string());
+                }
+                if let Some(cs) = node.grid_column_span.filter(|&v| v > 1) {
+                    set_attr("col_span", cs.to_string());
+                }
+                if let Some(ari) = aria_property(node, "rowindex") {
+                    set_attr("aria_rowindex", ari.to_owned());
+                }
+                if let Some(aci) = aria_property(node, "colindex") {
+                    set_attr("aria_colindex", aci.to_owned());
+                }
+                if let Some(ars) = aria_property(node, "rowspan") {
+                    set_attr("aria_rowspan", ars.to_owned());
+                }
+                if let Some(acs) = aria_property(node, "colspan") {
+                    set_attr("aria_colspan", acs.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+
     aom.children = node.children.iter().map(|c| convert(c, next_id)).collect();
     // Chromium gives an editing host (contenteditable) no UIA value; its value is its text.
     if role == Role::Edit && aom.value.is_none() {
@@ -525,5 +577,55 @@ mod tests {
         };
         assert_eq!(role(super::CT_TABLE), None);
         assert_eq!(role(super::CT_DATAGRID).as_deref(), Some("grid"));
+    }
+
+    #[test]
+    fn uia_table_metadata_maps_spans_headers_and_virtualized_indices() {
+        let cell = |name: &str, aria: Option<&str>, col: i32, cspan: i32| super::UiaNode {
+            control_type: super::CT_DATAITEM,
+            name: Some(name.to_owned()),
+            aria_role: aria.map(str::to_owned),
+            grid_row: Some(0),
+            grid_column: Some(col),
+            grid_row_span: Some(1),
+            grid_column_span: Some(cspan),
+            is_enabled: true,
+            ..Default::default()
+        };
+        let row = super::UiaNode {
+            control_type: super::CT_DATAITEM,
+            aria_role: Some("row".to_owned()),
+            aria_properties: Some("rowindex=42".to_owned()),
+            children: vec![
+                cell("Region", Some("columnheader"), 0, 1),
+                cell("Values", Some("columnheader"), 1, 2),
+            ],
+            is_enabled: true,
+            ..Default::default()
+        };
+        let table = super::UiaNode {
+            control_type: super::CT_TABLE,
+            name: Some("Matrix".to_owned()),
+            grid_row_count: Some(250),
+            grid_column_count: Some(3),
+            aria_properties: Some("rowcount=250;colcount=3".to_owned()),
+            children: vec![row],
+            is_enabled: true,
+            ..Default::default()
+        };
+        let aom = super::to_aom(&table);
+        assert_eq!(
+            aom.attributes.get("aria_rowcount").map(String::as_str),
+            Some("250")
+        );
+        let buf = allaloud_core::VirtualBuffer::from_aom(&aom);
+        let mut cur = allaloud_core::VirtualCursor::new(buf);
+        let entry = cur.move_next_table().unwrap_or_default();
+        assert!(entry.contains("3 columns and 250 rows"), "{entry}");
+        let right = cur.move_table_cell_right().unwrap_or_default();
+        assert!(
+            right.contains("Values") && right.contains("Spans 2 columns"),
+            "{right}"
+        );
     }
 }
