@@ -8,7 +8,7 @@
 
 ## Summary of Architecture Disposition
 
-During the `qualify-everyday-screen-reader-beta` milestone, AllAloud built a shared platform-independent `ObjectReviewCursor` (`crates/okur-runtime/src/object_review.rs`), live Safari/Chromium (`AXWebArea`) and Microsoft Edge (UIA) web browsing, ARIA live-region routing, and event-driven runtime loops.
+During the `qualify-everyday-screen-reader-beta` milestone, AllAloud built a shared platform-independent `ObjectReviewCursor` (`crates/allaloud-runtime/src/object_review.rs`), live Safari/Chromium (`AXWebArea`) and Microsoft Edge (UIA) web browsing, ARIA live-region routing, and event-driven runtime loops.
 
 Every new native capability was implemented cleanly through thin, pre-read-private adapters (`MacObjectReviewAdapter`, `WindowsObjectReviewAdapter`, `WindowsWinEventMetadataSubscriptions`) **without** forking `xa11y`, adding unpublished dependencies, or adding a single new `IUIAutomation` call site outside `uia_bridge.rs` (`uia_outside_xa11y == 249`, `uia_relocated_bridge == 24`).
 
@@ -89,7 +89,7 @@ Audit of `xa11y 0.17.2` identified **four concrete, generic accessibility-layer 
   - On macOS, Chromium-based browsers (Google Chrome, Microsoft Edge, Brave, Arc) and Electron apps do **not** expose their `AXWebArea` accessibility tree until an assistive client sets `AXManualAccessibility = true` (and/or `AXEnhancedUserInterface = true`) on the target application's `AXUIElement`.
   - Without this opt-in, `AXWebArea` queries return empty trees on Chrome/Edge even when macOS Accessibility permission is granted.
 - **AllAloud Adapter Today**:
-  - `aa_macos_enable_browser_ax(pid)` in `crates/okur-macos/src/reader_native.m` sets `AXManualAccessibility = kCFBooleanTrue` (with a 100 ms messaging timeout) once per browser `app_epoch`.
+  - `aa_macos_enable_browser_ax(pid)` in `crates/allaloud-macos/src/reader_native.m` sets `AXManualAccessibility = kCFBooleanTrue` (with a 100 ms messaging timeout) once per browser `app_epoch`.
 - **Proposed Generic Upstream API**:
   ```rust
   impl App {
@@ -120,7 +120,7 @@ Audit of `xa11y 0.17.2` identified **four concrete, generic accessibility-layer 
 
 ## Non-Goals (Kept Inside AllAloud)
 
-The following remain strictly inside AllAloud (`okur-core` / `okur-runtime` / platform UI crates) and should **not** be pushed upstream to `xa11y`:
+The following remain strictly inside AllAloud (`allaloud-core` / `allaloud-runtime` / platform UI crates) and should **not** be pushed upstream to `xa11y`:
 - `ObjectReviewCursor` navigation policy, speech phrasing, and Say All cursor management.
 - `TapAuthority` / `target_gate` fail-open keyboard safety and modifier chord maps.
 - Browse mode vs. Forms mode transitions, quick-navigation key bindings, and live-region deduplication/priority queues.

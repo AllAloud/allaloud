@@ -1,0 +1,23 @@
+[package]
+name = "allaloud-corpus"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+allaloud-core = { workspace = true }
+allaloud-windows-model = { workspace = true }
+allaloud-model = { workspace = true }
+# A page captured through AT-SPI on Linux, replayed beside the IA2 and UIA ones (snapshots.rs).
+allaloud-linux-model = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+sha2 = { workspace = true }
+
+
+[dev-dependencies]
+# The records a Linux trace holds, built in linux_replay's tests.
+xa11y-core = { workspace = true }

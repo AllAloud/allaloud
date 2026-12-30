@@ -42,7 +42,7 @@ class Packaging(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
 
     def test_pe_architectures_and_rejections(self):
-        path = self.root / "okur.exe"
+        path = self.root / "AllAloud.exe"
         for machine in q.MACHINES.values():
             path.write_bytes(fake_pe(machine))
             self.assertEqual(q.pe_machine(path), machine)
@@ -85,7 +85,7 @@ class Packaging(unittest.TestCase):
             q.seal(stage)
 
     def test_expected_hash_and_path(self):
-        binary = self.root / "okur.exe"
+        binary = self.root / "AllAloud.exe"
         binary.write_bytes(fake_pe())
         output = self.root / "copy"
         with self.assertRaises(ValueError):
@@ -97,7 +97,7 @@ class Packaging(unittest.TestCase):
     @patch.object(q, "source_sha", return_value="1"*40)
     @patch.object(q, "tracked_file", side_effect=lambda source, target: target.write_text(source))
     def test_windows_archive_exact_content_and_wrong_arch(self, _tracked, _source):
-        binary = self.root / "okur.exe"
+        binary = self.root / "AllAloud.exe"
         binary.write_bytes(fake_pe())
         stage = self.root / "stage"
         archive = self.root / "archive.zip"
@@ -112,14 +112,14 @@ class Packaging(unittest.TestCase):
             self.assertIn("READ-ME-FIRST.txt", bundle.namelist())
             self.assertIn("verify-supervised-preview.ps1", bundle.namelist())
             self.assertNotIn("START-ALLALOUD.cmd", bundle.namelist())
-            self.assertEqual(hashlib.sha256(bundle.read("okur.exe")).hexdigest(), q.digest(binary))
+            self.assertEqual(hashlib.sha256(bundle.read("AllAloud.exe")).hexdigest(), q.digest(binary))
         with self.assertRaises(ValueError):
             q.windows(binary, q.digest(binary), "x64", stage, archive)
 
     @patch.object(q, "source_sha", return_value="2"*40)
     @patch.object(q, "tracked_file", side_effect=lambda source, target: target.write_text(source))
     def test_windows_archive_extract_verify_and_tamper_detection(self, _tracked, _source):
-        binary = self.root / "okur.exe"
+        binary = self.root / "AllAloud.exe"
         binary.write_bytes(fake_pe(0xAA64))
         stage = self.root / "stage-arm64"
         archive = self.root / "archive-arm64.zip"
@@ -145,15 +145,15 @@ class Packaging(unittest.TestCase):
     def test_windows_private_beta_archive_bundles_both_exes_and_detects_tamper(
         self, _tracked, _source
     ):
-        binary = self.root / "okur.exe"
-        ui_binary = self.root / "okur-ui.exe"
+        binary = self.root / "AllAloud.exe"
+        ui_binary = self.root / "AllAloudUI.exe"
         binary.write_bytes(fake_pe(0xAA64))
         ui_binary.write_bytes(fake_pe(0xAA64))
         stage = self.root / "stage-beta-arm64"
         archive = self.root / "beta-arm64.zip"
 
-        # Architecture mismatch on okur-ui.exe must be refused before staging.
-        wrong_ui = self.root / "wrong" / "okur-ui.exe"
+        # Architecture mismatch on AllAloudUI.exe must be refused before staging.
+        wrong_ui = self.root / "wrong" / "AllAloudUI.exe"
         wrong_ui.parent.mkdir()
         wrong_ui.write_bytes(fake_pe(0x8664))
         with self.assertRaises(ValueError):
@@ -170,18 +170,18 @@ class Packaging(unittest.TestCase):
         with zipfile.ZipFile(archive) as bundle:
             bundle.extractall(extracted)
         q.verify(extracted)
-        self.assertTrue((extracted / "okur.exe").is_file())
-        self.assertTrue((extracted / "okur-ui.exe").is_file())
+        self.assertTrue((extracted / "AllAloud.exe").is_file())
+        self.assertTrue((extracted / "AllAloudUI.exe").is_file())
         self.assertTrue((extracted / "Launch-AllAloud-Private-Beta.ps1").is_file())
         self.assertTrue((extracted / "ONBOARDING-GUIDE.txt").is_file())
         self.assertIn('"default_reader_state": "off-until-user-starts"',
                       (extracted / "BUILD.json").read_text())
-        (extracted / "okur-ui.exe").write_bytes(b"corrupted")
+        (extracted / "AllAloudUI.exe").write_bytes(b"corrupted")
         with self.assertRaises(ValueError):
             q.verify(extracted)
 
     def test_elf_architectures_and_rejections(self):
-        path = self.root / "okur"
+        path = self.root / "AllAloud"
         for machine in q.ELF_MACHINES.values():
             path.write_bytes(fake_elf(machine))
             self.assertEqual(q.elf_machine(path), machine)
@@ -201,14 +201,14 @@ class Packaging(unittest.TestCase):
     def test_linux_private_beta_archive_bundles_both_elfs_preserves_exec_and_detects_tamper(
         self, _tracked, _source
     ):
-        binary = self.root / "okur"
-        ui_binary = self.root / "okur-ui"
+        binary = self.root / "AllAloud"
+        ui_binary = self.root / "AllAloudUI"
         binary.write_bytes(fake_elf(0x003E))
         ui_binary.write_bytes(fake_elf(0x003E))
         stage = self.root / "stage-linux-x64"
         archive = self.root / "beta-linux-x64.tar.gz"
 
-        wrong_ui = self.root / "wrong" / "okur-ui"
+        wrong_ui = self.root / "wrong" / "AllAloudUI"
         wrong_ui.parent.mkdir()
         wrong_ui.write_bytes(fake_elf(0x00B7))
         with self.assertRaises(ValueError):
@@ -225,14 +225,14 @@ class Packaging(unittest.TestCase):
         with tarfile.open(archive, "r:gz") as tar:
             tar.extractall(extracted)
         q.verify(extracted)
-        self.assertTrue((extracted / "okur").stat().st_mode & stat.S_IXUSR)
-        self.assertTrue((extracted / "okur-ui").stat().st_mode & stat.S_IXUSR)
+        self.assertTrue((extracted / "AllAloud").stat().st_mode & stat.S_IXUSR)
+        self.assertTrue((extracted / "AllAloudUI").stat().st_mode & stat.S_IXUSR)
         self.assertTrue((extracted / "Launch-AllAloud-Linux-Private-Beta.sh").stat().st_mode & stat.S_IXUSR)
         self.assertIn('"default_reader_state": "off-until-user-starts"',
                       (extracted / "BUILD.json").read_text())
         self.assertIn('"system_install_or_autostart": false',
                       (extracted / "BUILD.json").read_text())
-        (extracted / "okur").write_bytes(b"tampered")
+        (extracted / "AllAloud").write_bytes(b"tampered")
         with self.assertRaises(ValueError):
             q.verify(extracted)
 

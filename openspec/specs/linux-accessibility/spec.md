@@ -10,4 +10,4 @@ The Linux reader SHALL construct its native platform via the Linux driver and AT
 
 #### Scenario: Baseline behavior
 - **WHEN** the Linux native workspace is checked
-- **THEN** okur-linux and its dependencies compile without a Windows native runtime.
+- **THEN** allaloud-linux and its dependencies compile without a Windows native runtime.

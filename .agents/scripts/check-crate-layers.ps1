@@ -5,12 +5,12 @@
 #   known edge the migration has not yet removed; a known edge that is gone must be unlisted;
 # - R2: a neutral crate declares no platform API crate, for any target;
 # - R3: no program depends, directly or through others, on a lab crate; nothing depends on
-#   okur-lab.
+#   allaloud-lab.
 # - R4: a portable crate (neutral, or marked "portable") depends (normal or build) on no
 #   platform, program or lab crate but a portable one, so that the portable CI job can build
 #   and test it on macOS and Linux (the recorded IA2 model has no native provider dependency).
-# - R9: a platform's model (okur-windows-model, okur-linux-model, a macOS one) takes no other
-#   platform's model, driver or accessibility backend: what they share is okur-model's
+# - R9: a platform's model (allaloud-windows-model, allaloud-linux-model, a macOS one) takes no other
+#   platform's model, driver or accessibility backend: what they share is allaloud-model's
 #   (docs/plans/2026-11-08-structure-for-three-platforms.md, step 2c).
 # Prints each failure and exits 1; prints nothing and exits 0 when the layers hold.
 #   -Report    also print the known edges still to remove
@@ -116,20 +116,20 @@ foreach ($crate in $portableCrates) {
 }
 $platforms = @('windows', 'linux', 'macos')
 foreach ($package in $meta.packages) {
-    $own = @($platforms | Where-Object { $package.name -eq "okur-$_-model" })
+    $own = @($platforms | Where-Object { $package.name -eq "allaloud-$_-model" })
     if ($own.Count -eq 0) { continue }
     $others = @($platforms | Where-Object { $_ -ne $own[0] })
     foreach ($dep in @($package.dependencies | Where-Object { $_.path } | ForEach-Object { $_.name } | Sort-Object -Unique)) {
         foreach ($other in $others) {
-            if (@("okur-$other-model", "okur-$other", "xa11y-$other") -contains $dep) {
+            if (@("allaloud-$other-model", "allaloud-$other", "xa11y-$other") -contains $dep) {
                 $failures += "[Crate Layers] R9: $($package.name) depends on $dep, another platform's"
             }
         }
     }
 }
 foreach ($package in $meta.packages) {
-    if ($package.name -ne 'okur-lab' -and ($package.dependencies | Where-Object { $_.path -and $_.name -eq 'okur-lab' })) {
-        $failures += "[Crate Layers] R3: $($package.name) depends on okur-lab, which nothing may"
+    if ($package.name -ne 'allaloud-lab' -and ($package.dependencies | Where-Object { $_.path -and $_.name -eq 'allaloud-lab' })) {
+        $failures += "[Crate Layers] R3: $($package.name) depends on allaloud-lab, which nothing may"
     }
 }
 

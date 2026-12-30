@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $diag = (New-Item -ItemType Directory -Force diagnostics).FullName
-& target/release/okur.exe voices --engine sapi5 | Tee-Object (Join-Path $diag 'sapi-voices.txt')
+& target/release/AllAloud.exe voices --engine sapi5 | Tee-Object (Join-Path $diag 'sapi-voices.txt')
 if ($LASTEXITCODE -ne 0) { throw 'Screen reader SAPI voice query failed' }
 $voice = New-Object -ComObject SAPI.SpVoice
 if ($voice.GetVoices().Count -lt 1) { throw 'No SAPI voices installed' }

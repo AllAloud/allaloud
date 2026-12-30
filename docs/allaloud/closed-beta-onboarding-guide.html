@@ -138,7 +138,7 @@
 codesign --verify --strict --deep AllAloud.app</pre>
         </li>
         <li>Open <code>AllAloud.app</code> (use Finder right-click &rarr; Open, or System Settings &rarr; Privacy &amp; Security &rarr; Open Anyway if Gatekeeper prompts). For isolated saved settings:
-          <pre>AllAloud.app/Contents/MacOS/okur-macos-ui --control-center --isolated-profile-new ~/allaloud-beta-profile</pre>
+          <pre>AllAloud.app/Contents/MacOS/allaloud-macos-ui --control-center --isolated-profile-new ~/allaloud-beta-profile</pre>
         </li>
         <li>Grant <strong>Accessibility</strong> (System Settings &rarr; Privacy &amp; Security &rarr; Accessibility) and optionally <strong>Input Monitoring</strong> (adds instant Control-interrupt, typing echo, and reading chords). Screen Recording is never requested.</li>
         <li>In Control Center: click <em>Re-check</em>, choose your local voice(s), click <em>Test Voice</em> (hears <em>"AllAloud voice ready."</em> while still Off), then click <em>Start AllAloud Session</em>.</li>
@@ -162,7 +162,7 @@ codesign --verify --strict --deep AllAloud.app</pre>
       </ol>
 
       <h3>Clean Removal</h3>
-      <p>Click <em>Stop Session</em>, quit/close AllAloud, verify no <code>okur</code> or <code>okur-macos-ui</code> process remains, and delete the extracted folder (plus any isolated profile folder). No registry entries, login items, or system screen-reader settings are modified.</p>
+      <p>Click <em>Stop Session</em>, quit/close AllAloud, verify no <code>AllAloud.exe</code>, <code>AllAloudUI.exe</code>, or <code>allaloud-macos-ui</code> process remains, and delete the extracted folder (plus any isolated profile folder). No registry entries, login items, or system screen-reader settings are modified.</p>
     </section>
 
     <section id="shortcuts" aria-labelledby="h-shortcuts">

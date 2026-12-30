@@ -1,8 +1,8 @@
 ALLALOUD | Windows Private-Beta Candidate (Portable Archive)
 Private-beta candidate for consenting testers — not a public release or installer.
 
-This portable archive contains the AllAloud native reader (`okur.exe`) and
-native Win32 Control Center helper (`okur-ui.exe`). AllAloud starts strictly
+This portable archive contains the AllAloud native reader (`AllAloud.exe`) and
+native Win32 Control Center helper (`AllAloudUI.exe`). AllAloud starts strictly
 OFF by default: no live reading, audio output, SPI screen-reader flag, or
 keyboard hook activates until you explicitly press "Start AllAloud Session".
 Keep Narrator, NVDA, or JAWS available independently at all times.
@@ -53,8 +53,8 @@ Keep Narrator, NVDA, or JAWS available independently at all times.
      .\verify-supervised-preview.ps1 (PowerShell 7).
 
 4. Rollback & Complete Uninstall
-   Stop any active session, close AllAloud Control Center, confirm no `okur.exe`
-   or `okur-ui.exe` process remains, and delete this extracted folder (plus any
+   Stop any active session, close AllAloud Control Center, confirm no `AllAloud.exe`
+   or `AllAloudUI.exe` process remains, and delete this extracted folder (plus any
    isolated profile folder you created). No registry key, startup entry, SPI
    screen-reader flag, or system file is changed.
 

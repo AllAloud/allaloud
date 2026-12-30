@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Okur's MSIX package for the Microsoft Store: a full-trust desktop application
+  AllAloud's MSIX package for the Microsoft Store: a full-trust desktop application
   (docs/references/microsoft-store-release-research.md §8). build-msix.ps1 fills the @...@ values:
   the identity from Partner Center's Product identity page, the version,
   the minimum Windows build, and the uiAccess capability for the variant that declares it.
@@ -19,7 +19,7 @@
     ProcessorArchitecture="x64" />
 
   <Properties>
-    <DisplayName>Okur</DisplayName>
+    <DisplayName>AllAloud</DisplayName>
     <PublisherDisplayName>@PUBLISHER_DISPLAY_NAME@</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
@@ -34,17 +34,17 @@
 
   <Applications>
     <!-- The screen reader itself; its window is none, so the tile only starts it. -->
-    <Application Id="Okur" Executable="okur-sr.exe" EntryPoint="Windows.FullTrustApplication">
+    <Application Id="AllAloud" Executable="allaloud-sr.exe" EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-        DisplayName="Okur"
-        Description="Okur, a screen reader"
+        DisplayName="AllAloud"
+        Description="AllAloud, a screen reader"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png" />
       <Extensions>
         <!-- Starting after sign-in, which the user turns on or off in Windows' Settings. -->
-        <desktop:Extension Category="windows.startupTask" Executable="okur-sr.exe" EntryPoint="Windows.FullTrustApplication">
-          <desktop:StartupTask TaskId="OkurAtSignIn" Enabled="true" DisplayName="Okur" />
+        <desktop:Extension Category="windows.startupTask" Executable="allaloud-sr.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="AllAloudAtSignIn" Enabled="true" DisplayName="AllAloud" />
         </desktop:Extension>
       </Extensions>
     </Application>

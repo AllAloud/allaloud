@@ -1,8 +1,8 @@
 $ErrorActionPreference = 'Stop'
 $diag = (New-Item -ItemType Directory -Force diagnostics).FullName
 $root = (Get-Location).Path
-$reader = Join-Path $root 'target/release/okur.exe'
-$lab = Join-Path $root 'target/release/okur-lab.exe'
+$reader = Join-Path $root 'target/release/AllAloud.exe'
+$lab = Join-Path $root 'target/release/allaloud-lab.exe'
 $log = Join-Path $diag 'speech.jsonl'
 $debug = Join-Path $diag 'reader-debug.txt'
 $settings = Join-Path $env:RUNNER_TEMP ("allaloud-" + [guid]::NewGuid())

@@ -23,82 +23,82 @@
     "zbus"
   ],
   "crates": {
-    "okur-ui-model": { "kind": "neutral", "allow": [] },
-    "okur-core": { "kind": "neutral", "allow": ["okur-ui-model"] },
-    "okur-language": { "kind": "neutral", "allow": [] },
-    "okur-runtime": { "kind": "neutral", "allow": ["okur-core", "okur-ui-model", "okur-language"] },
-    "okur-model": { "kind": "neutral", "allow": ["okur-core", "xa11y-core"] },
-    "okur-windows-model": {
+    "allaloud-ui-model": { "kind": "neutral", "allow": [] },
+    "allaloud-core": { "kind": "neutral", "allow": ["allaloud-ui-model"] },
+    "allaloud-language": { "kind": "neutral", "allow": [] },
+    "allaloud-runtime": { "kind": "neutral", "allow": ["allaloud-core", "allaloud-ui-model", "allaloud-language"] },
+    "allaloud-model": { "kind": "neutral", "allow": ["allaloud-core", "xa11y-core"] },
+    "allaloud-windows-model": {
       "kind": "neutral",
-      "allow": ["okur-core", "okur-model"]
+      "allow": ["allaloud-core", "allaloud-model"]
     },
-    "okur-windows": {
+    "allaloud-windows": {
       "kind": "platform",
       "allow": [
-        "okur-core",
-        "okur-runtime",
-        "okur-ui-model",
-        "okur-model",
-        "okur-windows-model",
+        "allaloud-core",
+        "allaloud-runtime",
+        "allaloud-ui-model",
+        "allaloud-model",
+        "allaloud-windows-model",
         "xa11y",
         "xa11y-windows"
       ]
     },
-    "okur-linux-model": {
+    "allaloud-linux-model": {
       "kind": "neutral",
-      "allow": ["okur-core", "okur-model", "xa11y-core"]
+      "allow": ["allaloud-core", "allaloud-model", "xa11y-core"]
     },
-    "okur-linux": {
+    "allaloud-linux": {
       "kind": "platform",
       "allow": [
-        "okur-core",
-        "okur-runtime",
-        "okur-ui-model",
-        "okur-model",
-        "okur-linux-model",
+        "allaloud-core",
+        "allaloud-runtime",
+        "allaloud-ui-model",
+        "allaloud-model",
+        "allaloud-linux-model",
         "xa11y",
         "xa11y-core",
         "xa11y-linux"
       ]
     },
-    "okur-macos": {
+    "allaloud-macos": {
       "kind": "platform",
-      "allow": ["okur-core", "okur-runtime", "okur-model", "xa11y-core", "xa11y-macos"]
+      "allow": ["allaloud-core", "allaloud-runtime", "allaloud-model", "xa11y-core", "xa11y-macos"]
     },
-    "okur-macos-ui": {
+    "allaloud-macos-ui": {
       "kind": "program",
-      "allow": ["okur-core", "okur-runtime", "okur-ui-model", "okur-macos"]
+      "allow": ["allaloud-core", "allaloud-runtime", "allaloud-ui-model", "allaloud-macos"]
     },
-    "okur-corpus": {
+    "allaloud-corpus": {
       "kind": "lab",
       "portable": true,
-      "allow": ["okur-core", "okur-model", "okur-windows-model", "okur-linux-model", "xa11y-core"]
+      "allow": ["allaloud-core", "allaloud-model", "allaloud-windows-model", "allaloud-linux-model", "xa11y-core"]
     },
-    "okur": {
+    "allaloud": {
       "kind": "program",
       "allow": [
-        "okur-core",
-        "okur-runtime",
-        "okur-windows",
-        "okur-windows-model",
-        "okur-linux",
-        "okur-ui-model"
+        "allaloud-core",
+        "allaloud-runtime",
+        "allaloud-windows",
+        "allaloud-windows-model",
+        "allaloud-linux",
+        "allaloud-ui-model"
       ]
     },
-    "okur-setup": { "kind": "program", "allow": ["okur-windows"] },
-    "okur-ui": { "kind": "program", "allow": ["okur-ui-model"] },
-    "okur-lab": {
+    "allaloud-setup": { "kind": "program", "allow": ["allaloud-windows"] },
+    "allaloud-ui": { "kind": "program", "allow": ["allaloud-ui-model"] },
+    "allaloud-lab": {
       "kind": "lab",
       "allow": [
-        "okur-core",
-        "okur-runtime",
-        "okur-windows",
-        "okur-windows-model",
-        "okur-corpus",
-        "okur-ui-model"
+        "allaloud-core",
+        "allaloud-runtime",
+        "allaloud-windows",
+        "allaloud-windows-model",
+        "allaloud-corpus",
+        "allaloud-ui-model"
       ]
     },
-    "okur-speech-recorder": { "kind": "lab", "allow": [] }
+    "allaloud-speech-recorder": { "kind": "lab", "allow": [] }
   },
   "known_edges": []
 }

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Draws Okur's mark as a square PNG of the given size: the geometry of okur-logo.svg.
+    Draws AllAloud's mark as a square PNG of the given size: the geometry of allaloud-logo.svg.
 
 .DESCRIPTION
     A white letter O with two amber arcs spreading from its right like sound, on a deep navy

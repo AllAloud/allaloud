@@ -1,0 +1,18 @@
+[package]
+name = "allaloud-macos-ui"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+publish = false
+build = "build.rs"
+
+[dependencies]
+allaloud-ui-model.workspace = true
+allaloud-core.workspace = true
+allaloud-macos.workspace = true
+allaloud-runtime = { workspace = true, features = ["multilingual-routing"] }
+serde_json.workspace = true
+
+[build-dependencies]
+cc = "1"

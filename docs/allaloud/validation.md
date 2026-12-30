@@ -53,7 +53,7 @@ architecture remain pending under establish-windows-validation-lab.
 
 ## Local independent replay attempt
 
-`CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=2 timeout 50s cargo run --locked --bin okur-lab -- parity`
+`CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=2 timeout 50s cargo run --locked --bin allaloud-lab -- parity`
 on 31d9d7a7: exit 124 while compiling crates, before replay executed.
 No independent local parity result; do not count this as a passing run.
 Disk remained 10 GB free and target approximately 1.1 GB. Use same-SHA

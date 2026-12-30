@@ -1,0 +1,20 @@
+[package]
+name = "allaloud-macos"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+publish = false
+build = "build.rs"
+
+[dependencies]
+allaloud-core.workspace = true
+allaloud-runtime = { workspace = true, features = ["multilingual-routing"] }
+allaloud-model.workspace = true
+xa11y-core.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+xa11y-macos.workspace = true
+
+[build-dependencies]
+cc = "1"

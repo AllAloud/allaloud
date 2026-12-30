@@ -1,8 +1,8 @@
 ALLALOUD | Linux Private-Beta Qualification Candidate (Portable Archive)
 Private-beta candidate for consenting testers — not a public release or system package.
 
-This portable archive contains the AllAloud native reader (`okur`) and native
-GTK 4 Control Center helper (`okur-ui`). AllAloud starts strictly OFF by default:
+This portable archive contains the AllAloud native reader (`AllAloud`) and native
+GTK 4 Control Center helper (`AllAloudUI`). AllAloud starts strictly OFF by default:
 no live reading, audio output, or X11 keyboard capture activates until you
 explicitly press "Start AllAloud Session". Keep Orca available independently at
 all times.
@@ -27,15 +27,15 @@ all times.
    Persistent isolated profile (never touches existing profiles):
      ./Launch-AllAloud-Linux-Private-Beta.sh --isolated-profile-new /tmp/allaloud-linux-beta
    Read-only diagnostics (X11/Wayland/AT-SPI2/Speech Dispatcher):
-     ./okur doctor
+     ./AllAloud doctor
    - Select verified offline EN/HE/RU voices, Apply settings, and press
      "Start AllAloud Session" (15s/30s/60s bounded or Continuous) only when ready.
    - Press "Stop Session" or "Emergency Stop (Fail-Open)" at any time to restore
      ordinary keyboard input and retire speech/subscriptions immediately.
 
 4. Rollback & Complete Uninstall
-   Stop any active session, quit AllAloud Control Center, verify no `okur` or
-   `okur-ui` process remains, and delete this extracted folder (plus any
+   Stop any active session, quit AllAloud Control Center, verify no `AllAloud` or
+   `AllAloudUI` process remains, and delete this extracted folder (plus any
    isolated profile directory you created). No systemd service, XDG autostart
    file, root privilege, or system library is modified.
 

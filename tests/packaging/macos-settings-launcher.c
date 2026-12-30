@@ -19,7 +19,7 @@ int main(void) {
     char *separator = strrchr(resolved, '/');
     if (!separator) { free(resolved); return 1; }
     *separator = '\0';
-    static const char suffix[] = "/okur-macos-ui";
+    static const char suffix[] = "/allaloud-macos-ui";
     const size_t length = strlen(resolved) + sizeof suffix;
     char *helper = malloc(length);
     if (!helper) { free(resolved); return 1; }

@@ -18,6 +18,234 @@ dependencies = [
 ]
 
 [[package]]
+name = "allaloud"
+version = "0.1.0"
+dependencies = [
+ "allaloud-core",
+ "allaloud-linux",
+ "allaloud-runtime",
+ "allaloud-ui-model",
+ "allaloud-windows",
+ "allaloud-windows-model",
+ "clap",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "allaloud-core"
+version = "0.1.0"
+dependencies = [
+ "allaloud-ui-model",
+ "fluent-bundle",
+ "fluent-syntax",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tracing",
+ "unic-langid",
+ "unicode_names2",
+]
+
+[[package]]
+name = "allaloud-corpus"
+version = "0.1.0"
+dependencies = [
+ "allaloud-core",
+ "allaloud-linux-model",
+ "allaloud-model",
+ "allaloud-windows-model",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tracing",
+ "xa11y-core",
+]
+
+[[package]]
+name = "allaloud-lab"
+version = "0.1.0"
+dependencies = [
+ "allaloud-core",
+ "allaloud-corpus",
+ "allaloud-runtime",
+ "allaloud-windows",
+ "allaloud-windows-model",
+ "clap",
+ "csv",
+ "regex",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
+name = "allaloud-language"
+version = "0.1.0"
+dependencies = [
+ "unicode-general-category",
+ "unicode-script",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "allaloud-linux"
+version = "0.1.0"
+dependencies = [
+ "allaloud-core",
+ "allaloud-linux-model",
+ "allaloud-model",
+ "allaloud-runtime",
+ "allaloud-ui-model",
+ "libc",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "x11rb",
+ "xa11y",
+ "xa11y-core",
+ "xa11y-linux",
+ "zbus",
+]
+
+[[package]]
+name = "allaloud-linux-model"
+version = "0.1.0"
+dependencies = [
+ "allaloud-core",
+ "allaloud-model",
+ "serde",
+ "serde_json",
+ "xa11y-core",
+]
+
+[[package]]
+name = "allaloud-macos"
+version = "0.1.0"
+dependencies = [
+ "allaloud-core",
+ "allaloud-model",
+ "allaloud-runtime",
+ "cc",
+ "xa11y-core",
+ "xa11y-macos",
+]
+
+[[package]]
+name = "allaloud-macos-ui"
+version = "0.1.0"
+dependencies = [
+ "allaloud-core",
+ "allaloud-macos",
+ "allaloud-runtime",
+ "allaloud-ui-model",
+ "cc",
+ "serde_json",
+]
+
+[[package]]
+name = "allaloud-model"
+version = "0.1.0"
+dependencies = [
+ "allaloud-core",
+ "serde",
+ "xa11y-core",
+]
+
+[[package]]
+name = "allaloud-runtime"
+version = "0.1.0"
+dependencies = [
+ "allaloud-core",
+ "allaloud-language",
+ "allaloud-ui-model",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "toml",
+ "toml_edit",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "allaloud-setup"
+version = "0.1.0"
+dependencies = [
+ "allaloud-windows",
+]
+
+[[package]]
+name = "allaloud-speech-recorder"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
+name = "allaloud-ui"
+version = "0.1.0"
+dependencies = [
+ "allaloud-ui-model",
+ "gtk4",
+ "serde_json",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "allaloud-ui-model"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "allaloud-windows"
+version = "0.1.0"
+dependencies = [
+ "allaloud-core",
+ "allaloud-model",
+ "allaloud-runtime",
+ "allaloud-ui-model",
+ "allaloud-windows-model",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "windows-future 0.3.2",
+ "xa11y",
+ "xa11y-windows",
+]
+
+[[package]]
+name = "allaloud-windows-model"
+version = "0.1.0"
+dependencies = [
+ "allaloud-core",
+ "allaloud-model",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "anstream"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1232,234 +1460,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
  "windows-sys",
-]
-
-[[package]]
-name = "okur"
-version = "0.1.0"
-dependencies = [
- "clap",
- "okur-core",
- "okur-linux",
- "okur-runtime",
- "okur-ui-model",
- "okur-windows",
- "okur-windows-model",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "okur-core"
-version = "0.1.0"
-dependencies = [
- "fluent-bundle",
- "fluent-syntax",
- "okur-ui-model",
- "regex",
- "serde",
- "serde_json",
- "thiserror",
- "tracing",
- "unic-langid",
- "unicode_names2",
-]
-
-[[package]]
-name = "okur-corpus"
-version = "0.1.0"
-dependencies = [
- "okur-core",
- "okur-linux-model",
- "okur-model",
- "okur-windows-model",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
- "tracing",
- "xa11y-core",
-]
-
-[[package]]
-name = "okur-lab"
-version = "0.1.0"
-dependencies = [
- "clap",
- "csv",
- "okur-core",
- "okur-corpus",
- "okur-runtime",
- "okur-windows",
- "okur-windows-model",
- "regex",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "windows 0.62.2",
- "windows-core 0.62.2",
-]
-
-[[package]]
-name = "okur-language"
-version = "0.1.0"
-dependencies = [
- "unicode-general-category",
- "unicode-script",
- "unicode-segmentation",
-]
-
-[[package]]
-name = "okur-linux"
-version = "0.1.0"
-dependencies = [
- "libc",
- "okur-core",
- "okur-linux-model",
- "okur-model",
- "okur-runtime",
- "okur-ui-model",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "x11rb",
- "xa11y",
- "xa11y-core",
- "xa11y-linux",
- "zbus",
-]
-
-[[package]]
-name = "okur-linux-model"
-version = "0.1.0"
-dependencies = [
- "okur-core",
- "okur-model",
- "serde",
- "serde_json",
- "xa11y-core",
-]
-
-[[package]]
-name = "okur-macos"
-version = "0.1.0"
-dependencies = [
- "cc",
- "okur-core",
- "okur-model",
- "okur-runtime",
- "xa11y-core",
- "xa11y-macos",
-]
-
-[[package]]
-name = "okur-macos-ui"
-version = "0.1.0"
-dependencies = [
- "cc",
- "okur-core",
- "okur-macos",
- "okur-runtime",
- "okur-ui-model",
- "serde_json",
-]
-
-[[package]]
-name = "okur-model"
-version = "0.1.0"
-dependencies = [
- "okur-core",
- "serde",
- "xa11y-core",
-]
-
-[[package]]
-name = "okur-runtime"
-version = "0.1.0"
-dependencies = [
- "okur-core",
- "okur-language",
- "okur-ui-model",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "toml",
- "toml_edit",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "okur-setup"
-version = "0.1.0"
-dependencies = [
- "okur-windows",
-]
-
-[[package]]
-name = "okur-speech-recorder"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "windows 0.62.2",
- "windows-core 0.62.2",
-]
-
-[[package]]
-name = "okur-ui"
-version = "0.1.0"
-dependencies = [
- "gtk4",
- "okur-ui-model",
- "serde_json",
- "windows 0.62.2",
-]
-
-[[package]]
-name = "okur-ui-model"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "okur-windows"
-version = "0.1.0"
-dependencies = [
- "okur-core",
- "okur-model",
- "okur-runtime",
- "okur-ui-model",
- "okur-windows-model",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tracing",
- "windows 0.62.2",
- "windows-core 0.62.2",
- "windows-future 0.3.2",
- "xa11y",
- "xa11y-windows",
-]
-
-[[package]]
-name = "okur-windows-model"
-version = "0.1.0"
-dependencies = [
- "okur-core",
- "okur-model",
- "serde",
- "serde_json",
 ]
 
 [[package]]

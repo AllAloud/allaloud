@@ -1,5 +1,5 @@
 // Finder private-beta entry: launches the bundled AllAloud Control Center
-// (`okur-macos-ui --control-center`), which starts strictly OFF by default
+// (`allaloud-macos-ui --control-center`), which starts strictly OFF by default
 // until the user explicitly chooses Start AllAloud Session.
 #include <mach-o/dyld.h>
 #include <stdint.h>
@@ -20,7 +20,7 @@ int main(void) {
     char *separator = strrchr(resolved, '/');
     if (!separator) { free(resolved); return 1; }
     *separator = '\0';
-    static const char suffix[] = "/okur-macos-ui";
+    static const char suffix[] = "/allaloud-macos-ui";
     const size_t length = strlen(resolved) + sizeof suffix;
     char *helper = malloc(length);
     if (!helper) { free(resolved); return 1; }

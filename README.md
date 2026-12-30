@@ -56,12 +56,12 @@ AllAloud separates reading behavior from native operating-system integration:
 
 | Layer | Responsibility |
 | --- | --- |
-| [Core](crates/okur-core) | Reading and navigation semantics, keyboard commands, speech decisions and settings |
-| [Model](crates/okur-model) | Shared accessibility and document representations |
-| [Runtime](crates/okur-runtime) | Runtime boundaries and coordination between the engine and platform services |
-| [Windows](crates/okur-windows), [Linux](crates/okur-linux) | Platform-native accessibility, events and input integration |
+| [Core](crates/allaloud-core) | Reading and navigation semantics, keyboard commands, speech decisions and settings |
+| [Model](crates/allaloud-model) | Shared accessibility and document representations |
+| [Runtime](crates/allaloud-runtime) | Runtime boundaries and coordination between the engine and platform services |
+| [Windows](crates/allaloud-windows), [Linux](crates/allaloud-linux) | Platform-native accessibility, events and input integration |
 | [xa11y](crates/xa11y) | Existing vendored accessibility bindings; planned migration to official registry packages ([ADR 001](openspec/adr/001-xa11y-upstream-first.md)) |
-| [Lab](crates/okur-lab), [corpus](corpus) | Reproducible behavioral comparisons, fixtures and regression evidence |
+| [Lab](crates/allaloud-lab), [corpus](corpus) | Reproducible behavioral comparisons, fixtures and regression evidence |
 
 Our next milestone is a shared upstream-first accessibility foundation, followed by limited Windows and Apple Silicon macOS closed betas with safe recovery, real application workflows and English, Hebrew and Russian speech. Extensions and other advanced features are deferred. Planned capabilities are not promised release features.
 

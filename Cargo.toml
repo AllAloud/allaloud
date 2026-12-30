@@ -1,23 +1,23 @@
 [workspace]
 resolver = "2"
 members= [
-    "crates/okur-core",
-    "crates/okur-runtime",
-    "crates/okur-language",
-    "crates/okur-windows",
-    "crates/okur-windows-model",
-    "crates/okur-model",
-    "crates/okur-linux",
-    "crates/okur-linux-model",
-    "crates/okur-macos",
-    "crates/okur-macos-ui",
-    "crates/okur-corpus",
-    "crates/okur",
-    "crates/okur-lab",
-    "crates/okur-setup",
-    "crates/okur-ui",
-    "crates/okur-ui-model",
-    "crates/okur-speech-recorder",
+    "crates/allaloud-core",
+    "crates/allaloud-runtime",
+    "crates/allaloud-language",
+    "crates/allaloud-windows",
+    "crates/allaloud-windows-model",
+    "crates/allaloud-model",
+    "crates/allaloud-linux",
+    "crates/allaloud-linux-model",
+    "crates/allaloud-macos",
+    "crates/allaloud-macos-ui",
+    "crates/allaloud-corpus",
+    "crates/allaloud",
+    "crates/allaloud-lab",
+    "crates/allaloud-setup",
+    "crates/allaloud-ui",
+    "crates/allaloud-ui-model",
+    "crates/allaloud-speech-recorder",
 ]
 
 [workspace.package]
@@ -27,17 +27,17 @@ authors = ["M. Yusuf Sarıgöz"]
 license = "Apache-2.0"
 
 [workspace.dependencies]
-okur-core = { path = "crates/okur-core" }
-okur-runtime = { path = "crates/okur-runtime" }
-okur-language = { path = "crates/okur-language" }
-okur-windows = { path = "crates/okur-windows" }
-okur-windows-model = { path = "crates/okur-windows-model" }
-okur-model = { path = "crates/okur-model" }
-okur-linux = { path = "crates/okur-linux" }
-okur-linux-model = { path = "crates/okur-linux-model" }
-okur-macos = { path = "crates/okur-macos" }
-okur-corpus = { path = "crates/okur-corpus" }
-okur-ui-model = { path = "crates/okur-ui-model" }
+allaloud-core = { path = "crates/allaloud-core" }
+allaloud-runtime = { path = "crates/allaloud-runtime" }
+allaloud-language = { path = "crates/allaloud-language" }
+allaloud-windows = { path = "crates/allaloud-windows" }
+allaloud-windows-model = { path = "crates/allaloud-windows-model" }
+allaloud-model = { path = "crates/allaloud-model" }
+allaloud-linux = { path = "crates/allaloud-linux" }
+allaloud-linux-model = { path = "crates/allaloud-linux-model" }
+allaloud-macos = { path = "crates/allaloud-macos" }
+allaloud-corpus = { path = "crates/allaloud-corpus" }
+allaloud-ui-model = { path = "crates/allaloud-ui-model" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
@@ -57,10 +57,10 @@ xa11y-linux = { version = "=0.17.2" }
 
 
 
-# Okur runs live from `target/debug` on the dev box (`docs/references/live-daemon-guide.md`).
+# AllAloud runs live from `target/debug` on the dev box (`docs/references/live-daemon-guide.md`).
 # Unoptimized, its page reads, buffer builds and key paths ran 3 to 10 times slower than in
 # release (responsiveness review, 2026-10-19). Debug builds keep their debug information and
-# overflow checks; Okur's crates are optimized lightly, the dependencies fully.
+# overflow checks; AllAloud's crates are optimized lightly, the dependencies fully.
 [profile.dev]
 opt-level = 1
 

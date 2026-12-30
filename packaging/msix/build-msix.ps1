@@ -1,23 +1,23 @@
 <#
 .SYNOPSIS
-    Builds Okur's MSIX package for the Microsoft Store (unsigned; signed only when a certificate
+    Builds AllAloud's MSIX package for the Microsoft Store (unsigned; signed only when a certificate
     is given).
 
 .DESCRIPTION
     docs/references/microsoft-store-release-research.md §8: a full-trust package holding the
-    screen reader (okur-sr.exe) and Okur's windows (okur-ui.exe), starting after sign-in through
+    screen reader (allaloud-sr.exe) and AllAloud's windows (AllAloudUI.exe), starting after sign-in through
     its startup task. Without -UiAccess the reader is the build without UI Access
-    (okur-sr-no-uiaccess.exe, under the name okur-sr.exe); with it, okur-sr.exe and the uiAccess
+    (allaloud-sr-no-uiaccess.exe, under the name allaloud-sr.exe); with it, allaloud-sr.exe and the uiAccess
     restricted capability, which experiment E1 on old-pc must show working before a submission
     declares it.
 
     The identity is Partner Center's, from its Product identity page (the owner, 2026-11-01:
-    Monatis.okur, published by Monatis; the package family name Monatis.okur_rfy6yt361pz56,
+    AllAloud, published by AllAloud; the package family name AllAloud (unsigned local MSIX; no legacy Store identity),
     Store ID 9NV0FM5H54X8). The Store signs what it publishes; -CertificateThumbprint signs a
     local test package with a certificate from the current user's store, whose subject must
     equal the publisher. Trusting that certificate on a machine is a system change, its owner's.
 
-    Logos: Okur's mark (draw-logo.ps1, okur-logo.svg) is drawn into the package's Assets at the
+    Logos: AllAloud's mark (draw-logo.ps1, allaloud-logo.svg) is drawn into the package's Assets at the
     sizes the manifest names, unless -AssetsDir gives others.
 
 .EXAMPLE
@@ -27,7 +27,7 @@ param(
     # Four numbers, each up to 65535: the first not 0 and the last 0, as the Store requires
     # (research R-store-23).
     [Parameter(Mandatory = $true)][string]$Version,
-    [string]$Name = 'Monatis.okur',
+    [string]$Name = 'AllAloud',
     [string]$Publisher = 'CN=4A33A3E2-13C6-458B-B8DF-B58C4CA3CA30',
     [string]$PublisherDisplayName = 'Monatis',
     [switch]$UiAccess,
@@ -35,7 +35,7 @@ param(
     [string]$OutDir,
     [string]$CertificateThumbprint,
     # Signs the programs in the package (Authenticode) with this certificate from the current
-    # user's store before packing. UI Access needs it: Windows checks okur-sr.exe's own
+    # user's store before packing. UI Access needs it: Windows checks allaloud-sr.exe's own
     # signature, and with only the package signed it refuses to start it ("A referral was
     # returned from the server", E1 on old-pc, 2026-11-02).
     [string]$ProgramCertificateThumbprint,
@@ -64,14 +64,14 @@ if (-not $makeAppx) { throw "MakeAppx.exe not found under ${kits}: install the W
 
 if (-not $SkipBuild) {
     # The dev box is shared: cargo's jobs as the environment sets them (CARGO_BUILD_JOBS).
-    & cargo build --release -p okur --bin okur-sr --bin okur-sr-no-uiaccess
-    if ($LASTEXITCODE -ne 0) { throw 'cargo build of okur-sr failed' }
-    & cargo build --release -p okur-ui
-    if ($LASTEXITCODE -ne 0) { throw 'cargo build of okur-ui failed' }
+    & cargo build --release -p allaloud --bin allaloud-sr --bin allaloud-sr-no-uiaccess
+    if ($LASTEXITCODE -ne 0) { throw 'cargo build of allaloud-sr failed' }
+    & cargo build --release -p allaloud-ui --bin AllAloudUI
+    if ($LASTEXITCODE -ne 0) { throw 'cargo build of allaloud-ui failed' }
 }
 $release = Join-Path $repo 'target\release'
-$reader = if ($UiAccess) { 'okur-sr.exe' } else { 'okur-sr-no-uiaccess.exe' }
-foreach ($file in @($reader, 'okur-ui.exe')) {
+$reader = if ($UiAccess) { 'allaloud-sr.exe' } else { 'allaloud-sr-no-uiaccess.exe' }
+foreach ($file in @($reader, 'AllAloudUI.exe')) {
     if (-not (Test-Path (Join-Path $release $file))) { throw "$file is not in $release" }
 }
 
@@ -79,25 +79,25 @@ foreach ($file in @($reader, 'okur-ui.exe')) {
 $stage = Join-Path $OutDir 'stage'
 Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force (Join-Path $stage 'Assets') | Out-Null
-Copy-Item (Join-Path $release $reader) (Join-Path $stage 'okur-sr.exe')
-Copy-Item (Join-Path $release 'okur-ui.exe') $stage
+Copy-Item (Join-Path $release $reader) (Join-Path $stage 'allaloud-sr.exe')
+Copy-Item (Join-Path $release 'AllAloudUI.exe') $stage
 Copy-Item (Join-Path $repo 'LICENSE'), (Join-Path $repo 'NOTICE') $stage
 
 # The programs' own signatures, in the staged copies (the release binaries stay as built).
 if ($ProgramCertificateThumbprint) {
     $signTool = Join-Path $makeAppx.Directory.FullName 'signtool.exe'
     & $signTool sign /fd SHA256 /sha1 $ProgramCertificateThumbprint /s My `
-        (Join-Path $stage 'okur-sr.exe') (Join-Path $stage 'okur-ui.exe') | Out-Host
+        (Join-Path $stage 'allaloud-sr.exe') (Join-Path $stage 'AllAloudUI.exe') | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'SignTool failed on the programs' }
 } elseif ($UiAccess -and $CertificateThumbprint) {
     # For the Store the program stays unsigned: the Store's signature of the package is enough
     # for UI Access (the Store install on old-pc, 2026-11-03). A package signed here is not.
-    Write-Warning ('okur-sr.exe is not signed: from a package signed with a local certificate, ' +
+    Write-Warning ('allaloud-sr.exe is not signed: from a package signed with a local certificate, ' +
         'Windows starts a UI Access program only with a trusted signature of its own (E1 on ' +
         'old-pc, 2026-11-02). Give -ProgramCertificateThumbprint as well.')
 }
 
-# The logos the manifest names, at their sizes: Okur's mark (draw-logo.ps1), run as a script
+# The logos the manifest names, at their sizes: AllAloud's mark (draw-logo.ps1), run as a script
 # block, as this script may be where script files do not run; and the Store listing's logos
 # beside the package.
 $logos = [ordered]@{ 'StoreLogo.png' = 50; 'Square44x44Logo.png' = 44; 'Square150x150Logo.png' = 150 }
@@ -110,7 +110,7 @@ if ($AssetsDir) {
     }
 }
 foreach ($size in 300, 1080) {
-    & $drawLogo -Size $size -Path (Join-Path $OutDir "listing\okur-logo-$size.png")
+    & $drawLogo -Size $size -Path (Join-Path $OutDir "listing\allaloud-logo-$size.png")
 }
 
 # The manifest. UI Access in a package needs Windows 10 build 18990 or later (R-store-10);
@@ -131,7 +131,7 @@ if ($manifest -match '@[A-Z_]+@') { throw "the manifest still holds $($Matches[0
 
 # The package.
 $variant = if ($UiAccess) { '-uiaccess' } else { '' }
-$package = Join-Path $OutDir "okur-$Version-x64$variant.msix"
+$package = Join-Path $OutDir "allaloud-$Version-x64$variant.msix"
 & $makeAppx.FullName pack /o /d $stage /p $package | Out-Host
 if ($LASTEXITCODE -ne 0) { throw 'MakeAppx failed' }
 

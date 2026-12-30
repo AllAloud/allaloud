@@ -1,0 +1,26 @@
+[package]
+name = "allaloud-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+# AllAloud's own words, from the message catalog in `locales/` (see src/messages.rs).
+fluent-bundle = "0.16"
+allaloud-ui-model = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+unic-langid = "0.9"
+unicode_names2 = "1"
+
+[build-dependencies]
+# build.rs reads the catalog's messages and their variables, so every call site is checked.
+fluent-syntax = "0.12"
+
+[dev-dependencies]
+# tests/catalog.rs reads the catalog's texts, to keep JAWS's name out of AllAloud's words.
+fluent-syntax = "0.12"

@@ -18,7 +18,7 @@ if [[ ! -f "$binary" || -L "$binary" || ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
   echo "Expected a regular qualified helper and its exact lowercase SHA-256." >&2
   exit 2
 fi
-[[ "$(basename "$binary")" == okur-macos-ui ]]
+[[ "$(basename "$binary")" == allaloud-macos-ui ]]
 [[ "$(shasum -a 256 "$binary" | cut -d ' ' -f 1)" == "$expected" ]]
 [[ "$(lipo -archs "$binary")" == arm64 ]]
 [[ "$(uname -m)" == arm64 ]]
@@ -36,9 +36,9 @@ app="$stage/AllAloud.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 execdir="$app/Contents/MacOS"
 resources="$app/Contents/Resources"
-cp "$binary" "$execdir/okur-macos-ui"
-chmod 755 "$execdir/okur-macos-ui"
-[[ "$(shasum -a 256 "$execdir/okur-macos-ui" | cut -d ' ' -f 1)" == "$expected" ]]
+cp "$binary" "$execdir/allaloud-macos-ui"
+chmod 755 "$execdir/allaloud-macos-ui"
+[[ "$(shasum -a 256 "$execdir/allaloud-macos-ui" | cut -d ' ' -f 1)" == "$expected" ]]
 xcrun clang -arch arm64 -Wall -Wextra -Werror "$root/tests/packaging/macos-beta-launcher.c" -o "$execdir/AllAloud"
 [[ "$(lipo -archs "$execdir/AllAloud")" == arm64 ]]
 
@@ -80,10 +80,10 @@ cp "$root/tests/packaging/MACOS-BETA-READ-ME-FIRST.txt" "$stage/READ-ME-FIRST.tx
 cp "$root/docs/allaloud/closed-beta-onboarding-guide.txt" "$stage/ONBOARDING-GUIDE.txt"
 cp "$root/docs/allaloud/closed-beta-acceptance-ledger-20261229.md" "$stage/QUALIFICATION.md"
 
-codesign --force --sign - "$execdir/okur-macos-ui"
+codesign --force --sign - "$execdir/allaloud-macos-ui"
 codesign --force --sign - "$app"
 codesign --verify --strict --deep "$app"
-signed="$(shasum -a 256 "$execdir/okur-macos-ui" | cut -d ' ' -f 1)"
+signed="$(shasum -a 256 "$execdir/allaloud-macos-ui" | cut -d ' ' -f 1)"
 
 "$python" - "$stage" "$source" "$expected" "$signed" <<'PY'
 import json, sys
@@ -96,7 +96,7 @@ stage = Path(stage)
     "platform": "macos",
     "architecture": "arm64",
     "source_commit": source,
-    "entry_point": "AllAloud.app/Contents/MacOS/AllAloud -> okur-macos-ui --control-center",
+    "entry_point": "AllAloud.app/Contents/MacOS/AllAloud -> allaloud-macos-ui --control-center",
     "default_reader_state": "off-until-user-starts",
     "input_binary_sha256": expected,
     "signed_helper_sha256": signed,

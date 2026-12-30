@@ -48,7 +48,7 @@ AllAloud is an open-source, offline-first screen reader built in Rust. It launch
    ```
 3. Launch `AllAloud.app` (if Gatekeeper prompts, use Finder right-click → **Open**, or **System Settings → Privacy & Security → Open Anyway**). For isolated saved settings:
    ```sh
-   AllAloud.app/Contents/MacOS/okur-macos-ui --control-center --isolated-profile-new ~/allaloud-beta-profile
+   AllAloud.app/Contents/MacOS/allaloud-macos-ui --control-center --isolated-profile-new ~/allaloud-beta-profile
    ```
 4. Grant **Accessibility** (**System Settings → Privacy & Security → Accessibility**) and optionally **Input Monitoring** (adds instant `Control` interrupt, typing echo, and reading chords). Screen Recording is never requested.
 5. In Control Center: press **Re-check**, select your local voice(s), press **Test Voice** (*"AllAloud voice ready."* while still Off), then press **Start AllAloud Session**.
@@ -75,7 +75,7 @@ AllAloud is an open-source, offline-first screen reader built in Rust. It launch
 
 ### Clean Removal
 
-Click **Stop Session**, quit/close AllAloud, verify no `okur` or `okur-macos-ui` process remains, and delete the extracted folder (and any isolated profile folder). Zero registry entries, login items, or system screen-reader settings are modified.
+Click **Stop Session**, quit/close AllAloud, verify no `AllAloud.exe`, `AllAloudUI.exe`, or `allaloud-macos-ui` process remains, and delete the extracted folder (and any isolated profile folder). Zero registry entries, login items, or system screen-reader settings are modified.
 
 ---
 

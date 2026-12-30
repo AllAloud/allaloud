@@ -9,10 +9,10 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$okur = Join-Path $here 'okur.exe'
-$okurUi = Join-Path $here 'okur-ui.exe'
-if (-not (Test-Path -LiteralPath $okur) -or -not (Test-Path -LiteralPath $okurUi)) {
-    throw 'AllAloud Private Beta requires both okur.exe and okur-ui.exe in the extracted folder.'
+$allaloud = Join-Path $here 'AllAloud.exe'
+$allaloudUi = Join-Path $here 'AllAloudUI.exe'
+if (-not (Test-Path -LiteralPath $allaloud) -or -not (Test-Path -LiteralPath $allaloudUi)) {
+    throw 'AllAloud Private Beta requires both AllAloud.exe and AllAloudUI.exe in the extracted folder.'
 }
 
 $argsList = @('control-center')
@@ -27,5 +27,5 @@ if ($IsolatedProfileDir -ne '') {
     }
 }
 
-& $okur @argsList
+& $allaloud @argsList
 exit $LASTEXITCODE

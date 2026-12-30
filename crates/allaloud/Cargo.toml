@@ -1,0 +1,56 @@
+[package]
+name = "allaloud"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+build = "build.rs"
+
+# The screen reader's runtime, shared by its two programs
+# (docs/references/startup-and-secure-screens-proposal.md, §5.2).
+[lib]
+name = "allaloud"
+path = "src/lib.rs"
+
+# The screen reader's command line: `allaloud run`, `quit`, `doctor`, `voices`. A console program
+# without UI Access, which runs from `target\` and from the lab's folders. The verification
+# harness's commands are `allaloud-lab`'s (crates/allaloud-lab), not this program's.
+[[bin]]
+name = "AllAloud"
+path = "src/main.rs"
+
+# The installed screen reader: no console, UI Access in its manifest. Windows starts a UI
+# Access program only when it is signed and installed under Program Files, so it is never run
+# from `target\`, and has no tests of its own (a test program with its manifest would not
+# start either).
+[[bin]]
+name = "allaloud-sr"
+path = "src/bin/allaloud-sr.rs"
+test = false
+bench = false
+
+# The same screen reader without UI Access: what the installer puts in place of `allaloud-sr.exe`
+# where the UI Access build's signature does not verify (NVDA's `nvda_noUIAccess.exe`).
+[[bin]]
+name = "allaloud-sr-no-uiaccess"
+path = "src/bin/allaloud-sr-no-uiaccess.rs"
+test = false
+bench = false
+
+[dependencies]
+allaloud-core = { workspace = true }
+allaloud-runtime = { workspace = true, features = ["multilingual-routing"] }
+allaloud-ui-model = { workspace = true }
+allaloud-windows-model = { workspace = true }
+clap = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+allaloud-windows = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+allaloud-linux = { workspace = true }

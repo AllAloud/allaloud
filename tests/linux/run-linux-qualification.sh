@@ -106,19 +106,19 @@ speech-dispatcher -d -C "$SPD_CONF" -S "$XDG_RUNTIME_DIR/speech-dispatcher/speec
 export SPEECHD_ADDRESS="unix_socket:$XDG_RUNTIME_DIR/speech-dispatcher/speechd.sock"
 sleep 1.0
 
-OKUR_BIN="$ROOT/target/debug/okur"
-UI_BIN="$ROOT/target/debug/okur-ui"
+ALLALOUD_BIN="$ROOT/target/debug/AllAloud"
+UI_BIN="$ROOT/target/debug/AllAloudUI"
 LAB_BIN="$ROOT/target/debug/linux-lab"
 
 echo "=== [1/7] Wayland & X11 capability assessment ==="
 "$LAB_BIN" --wayland-assess | tee "$OUT_DIR/wayland-x11-assess.json"
 WAYLAND_DISPLAY=wayland-0 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=ubuntu:GNOME \
     "$LAB_BIN" --wayland-assess | tee "$OUT_DIR/wayland-mixed-assess.json"
-"$OKUR_BIN" doctor | tee "$OUT_DIR/okur-doctor.json"
+"$ALLALOUD_BIN" doctor | tee "$OUT_DIR/allaloud-doctor.json"
 
 echo "=== [2/7] Silent multilingual catalog & Speech Dispatcher isolated PCM capture ==="
 "$LAB_BIN" --qualify-multilingual-catalog | tee "$OUT_DIR/multilingual-catalog.json"
-"$OKUR_BIN" qualify-multilingual-catalog | tee "$OUT_DIR/okur-multilingual-catalog.json"
+"$ALLALOUD_BIN" qualify-multilingual-catalog | tee "$OUT_DIR/allaloud-multilingual-catalog.json"
 "$LAB_BIN" --qualify-speech-capture --monitor-source allaloud_isolated_null.monitor \
     | tee "$OUT_DIR/speech-capture.json"
 
@@ -184,14 +184,14 @@ fi
 echo "ZERO-SECRET CANARY CHECK: PASS"
 
 echo "=== [4/7] Native GTK 4 Control Center headless check & live AT-SPI2 a11y audit ==="
-"$OKUR_BIN" control-center --headless-check | tee "$OUT_DIR/control-center-headless.json"
+"$ALLALOUD_BIN" control-center --headless-check | tee "$OUT_DIR/control-center-headless.json"
 
 # Launch real GTK 4 Control Center inside isolated Xvfb and audit live AT-SPI2 tree!
-"$OKUR_BIN" control-center --diagnostic-capture >"$OUT_DIR/control-center-live.log" 2>&1 &
+"$ALLALOUD_BIN" control-center --diagnostic-capture >"$OUT_DIR/control-center-live.log" 2>&1 &
 UI_CTRL_PID=$!
 UI_CHILD_PID=""
 for _ in $(seq 1 40); do
-    UI_CHILD_PID="$(pgrep -P "$UI_CTRL_PID" -f okur-ui 2>/dev/null | head -n 1 || true)"
+    UI_CHILD_PID="$(pgrep -P "$UI_CTRL_PID" -f AllAloudUI 2>/dev/null | head -n 1 || true)"
     if [ -n "$UI_CHILD_PID" ]; then
         sleep 1.2
         break
@@ -199,7 +199,7 @@ for _ in $(seq 1 40); do
     sleep 0.25
 done
 if [ -z "$UI_CHILD_PID" ]; then
-    echo "ERROR: okur-ui child did not start under Xvfb" >&2
+    echo "ERROR: AllAloudUI child did not start under Xvfb" >&2
     cat "$OUT_DIR/control-center-live.log" >&2 || true
     exit 1
 fi

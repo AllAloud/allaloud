@@ -1,0 +1,12 @@
+[package]
+name = "allaloud-language"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+unicode-segmentation = "=1.12.0"
+unicode-script = "=0.5.7"
+unicode-general-category = "=1.1.0"

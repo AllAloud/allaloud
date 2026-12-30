@@ -84,8 +84,8 @@ jobs:
       - name: Rust (the version rust-toolchain.toml pins)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      # okur-windows-model converts Windows' recorded data without calling Windows, so parity
-      # replay (okur-corpus) runs here too. The crates are the portable ones of
+      # allaloud-windows-model converts Windows' recorded data without calling Windows, so parity
+      # replay (allaloud-corpus) runs here too. The crates are the portable ones of
       # .agents/crate-layers.json (the neutral crates, and those marked portable).
       - name: Tests of the engine, the accessibility types and parity replay
         shell: pwsh

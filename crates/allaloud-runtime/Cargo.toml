@@ -1,0 +1,24 @@
+[package]
+name = "allaloud-runtime"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[features]
+# Compile-time admission for native integration; no default playback change.
+multilingual-routing = ["dep:allaloud-language"]
+
+[dependencies]
+allaloud-language = { workspace = true, optional = true }
+allaloud-core = { workspace = true }
+allaloud-ui-model = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+# AllAloud's settings files: read with toml, written with toml_edit so a user's comments stay.
+toml = "1"
+toml_edit = "0.25"

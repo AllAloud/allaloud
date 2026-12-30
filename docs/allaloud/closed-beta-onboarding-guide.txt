@@ -71,7 +71,7 @@ Important Signing Notice:
 3. Launch AllAloud.app (if Gatekeeper blocks double-click, use Finder right-
    click -> Open, or System Settings -> Privacy & Security -> Open Anyway).
    To save settings in an isolated folder (never touches system profiles):
-     AllAloud.app/Contents/MacOS/okur-macos-ui --control-center \
+     AllAloud.app/Contents/MacOS/allaloud-macos-ui --control-center \
        --isolated-profile-new ~/allaloud-beta-profile
 4. Grant Permissions (AllAloud remains OFF after granting):
    - Required: System Settings -> Privacy & Security -> Accessibility ->
@@ -105,7 +105,7 @@ Important Signing Notice:
    - Press "Start AllAloud Session". You will hear "AllAloud started".
 
 Clean Removal (Both Platforms):
-- Press "Stop Session", close/quit AllAloud, verify no okur/okur-macos-ui
+- Press "Stop Session", close/quit AllAloud, verify no AllAloud.exe/AllAloudUI.exe/allaloud-macos-ui
   process is running, and delete the extracted folder (plus any isolated
   profile folder you created). Zero registry keys, launch agents, or system
   screen-reader settings are changed.

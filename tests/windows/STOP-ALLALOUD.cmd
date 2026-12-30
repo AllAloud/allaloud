@@ -4,7 +4,7 @@ pushd "%~dp0" || (
     pause
     exit /b 1
 )
-okur.exe quit
+AllAloud.exe quit
 
 set "ALLALOUD_EXIT=%ERRORLEVEL%"
 popd

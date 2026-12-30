@@ -1,0 +1,56 @@
+//! AllAloud's programs, as a library: the live screen reader ([`run`]) and what starts, stops and
+//! describes it. These programs call it (`docs/references/startup-and-secure-screens-proposal.md`,
+//! §5.2):
+//!
+//! - `AllAloud.exe`, the screen reader's console program ([`cli`]): `allaloud run`, `allaloud doctor`,
+//!   `allaloud quit` and `allaloud voices`;
+//! - `allaloud-sr.exe`, the installed screen reader without a console ([`sr`]), with UI Access in
+//!   its manifest, and `allaloud-sr-no-uiaccess.exe`, the same without it.
+//!
+//! `allaloud` runs on Windows and on Linux, each system's start in its own module ([`windows`],
+//! [`linux`]) around the neutral run; elsewhere the programs say so (`not_on_this_system`) and
+//! end.
+
+#[cfg(any(windows, target_os = "linux"))]
+pub mod cli;
+#[cfg(windows)]
+pub mod control;
+#[cfg(windows)]
+pub mod doctor;
+pub mod folders;
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(target_os = "linux")]
+mod linux_control;
+#[cfg(windows)]
+mod preview;
+#[cfg(any(test, windows))]
+mod preview_policy;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod run;
+#[cfg(windows)]
+mod settings_preview;
+#[cfg(windows)]
+pub mod sr;
+pub mod startup;
+#[cfg(windows)]
+pub mod windows;
+
+/// The system this build runs on, as the neutral run and the console program use it.
+#[cfg(target_os = "linux")]
+use linux as system;
+#[cfg(windows)]
+use windows as system;
+
+/// What a program says where it does not run (`allaloud` without a driver for the system, macOS's
+/// to be `allaloud-macos`; `allaloud-sr`, Windows' installed reader, anywhere but Windows), and the
+/// exit code it ends with.
+#[cfg(not(windows))]
+pub fn not_on_this_system() -> i32 {
+    if cfg!(target_os = "linux") {
+        eprintln!("This program is Windows' installed reader: run `allaloud run` here.");
+    } else {
+        eprintln!("AllAloud runs on Windows and Linux for now.");
+    }
+    1
+}

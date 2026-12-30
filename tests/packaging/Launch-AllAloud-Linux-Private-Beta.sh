@@ -5,11 +5,11 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-OKUR_BIN="$HERE/okur"
-UI_BIN="$HERE/okur-ui"
+ALLALOUD_BIN="$HERE/AllAloud"
+UI_BIN="$HERE/AllAloudUI"
 
-if [ ! -x "$OKUR_BIN" ] || [ ! -x "$UI_BIN" ]; then
-    echo "Refused: okur and okur-ui binaries must sit alongside this launcher." >&2
+if [ ! -x "$ALLALOUD_BIN" ] || [ ! -x "$UI_BIN" ]; then
+    echo "Refused: AllAloud and AllAloudUI binaries must sit alongside this launcher." >&2
     exit 2
 fi
 
@@ -24,4 +24,4 @@ if [ -n "${WAYLAND_DISPLAY:-}" ]; then
     echo "Notice: Wayland session detected ($WAYLAND_DISPLAY). Global keyboard interception fails closed on Wayland while ordinary input stays fail-open; use X11 for the supervised keyboard vertical slice." >&2
 fi
 
-exec "$OKUR_BIN" control-center "$@"
+exec "$ALLALOUD_BIN" control-center "$@"

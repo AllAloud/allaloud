@@ -21,8 +21,11 @@ Keep VoiceOver available independently at all times.
 
 3. First Launch, Permissions & Safe Persistence
    - Open `AllAloud.app` (or from Terminal with persistent isolated settings):
-     "AllAloud.app/Contents/MacOS/okur-macos-ui" --control-center \
+     "AllAloud.app/Contents/MacOS/allaloud-macos-ui" --control-center \
        --isolated-profile-new /tmp/allaloud-beta-profile
+   - Note if upgrading from a pre-rename preview: because the bundled helper
+     was renamed to `allaloud-macos-ui`, macOS may ask for a one-time
+     Accessibility / Input Monitoring re-authorization.
    - Grant macOS Accessibility permission (System Settings -> Privacy & Security
      -> Accessibility) so AllAloud can announce menus, apps, and TextEdit.
      Optionally also grant Input Monitoring (Privacy & Security -> Input
@@ -55,7 +58,7 @@ Keep VoiceOver available independently at all times.
      Command-Q to quit. Passwords and Secure Input remain strictly silent.
 
 4. Rollback & Complete Uninstall
-   Stop any active session, quit AllAloud (Command-Q), confirm no `okur-macos-ui`
+   Stop any active session, quit AllAloud (Command-Q), confirm no `allaloud-macos-ui`
    process remains, and delete this extracted folder (and any isolated profile
    folder you created). No login item, launch agent, production profile, or
    VoiceOver setting is modified.

@@ -17,7 +17,7 @@ if [[ ! -f "$binary" || -L "$binary" || ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
   echo "Expected a regular qualified helper and its exact lowercase SHA-256." >&2
   exit 2
 fi
-[[ "$(basename "$binary")" == okur-macos-ui ]]
+[[ "$(basename "$binary")" == allaloud-macos-ui ]]
 [[ "$(shasum -a 256 "$binary" | cut -d ' ' -f 1)" == "$expected" ]]
 [[ "$(lipo -archs "$binary")" == arm64 ]]
 [[ "$(uname -m)" == arm64 ]]
@@ -34,9 +34,9 @@ app="$stage/AllAloud Settings Preview.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 execdir="$app/Contents/MacOS"
 resources="$app/Contents/Resources"
-cp "$binary" "$execdir/okur-macos-ui"
-chmod 755 "$execdir/okur-macos-ui"
-[[ "$(shasum -a 256 "$execdir/okur-macos-ui" | cut -d ' ' -f 1)" == "$expected" ]]
+cp "$binary" "$execdir/allaloud-macos-ui"
+chmod 755 "$execdir/allaloud-macos-ui"
+[[ "$(shasum -a 256 "$execdir/allaloud-macos-ui" | cut -d ' ' -f 1)" == "$expected" ]]
 xcrun clang -arch arm64 -Wall -Wextra -Werror "$root/tests/packaging/macos-settings-launcher.c" -o "$execdir/AllAloudSettingsPreview"
 [[ "$(lipo -archs "$execdir/AllAloudSettingsPreview")" == arm64 ]]
 cat > "$app/Contents/Info.plist" <<'PLIST'
@@ -73,10 +73,10 @@ test -s "$resources/AllAloud.icns"
 "$python" "$manifest" notices "$resources"
 cp "$root/tests/packaging/MACOS-READ-ME-FIRST.txt" "$stage/READ-ME-FIRST.txt"
 cp "$root/docs/allaloud/macos-native-settings-preview-20261227.md" "$stage/QUALIFICATION.md"
-codesign --force --sign - "$execdir/okur-macos-ui"
+codesign --force --sign - "$execdir/allaloud-macos-ui"
 codesign --force --sign - "$app"
 codesign --verify --strict --deep "$app"
-signed="$(shasum -a 256 "$execdir/okur-macos-ui" | cut -d ' ' -f 1)"
+signed="$(shasum -a 256 "$execdir/allaloud-macos-ui" | cut -d ' ' -f 1)"
 "$python" - "$stage" "$source" "$expected" "$signed" <<'PY'
 import json, sys
 from pathlib import Path

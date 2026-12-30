@@ -20,7 +20,7 @@ NOTICES = {
     "NOTICE": "NOTICE",
     "xa11y-LICENSE": "crates/xa11y/LICENSE",
     "xa11y-IA2-LICENSE.txt": "docs/allaloud/licenses/xa11y-0.17.1-IA2-LICENSE.txt",
-    "upstream-colors-NOTICE.txt": "crates/okur-core/locales/en-US/colors.txt",
+    "upstream-colors-NOTICE.txt": "crates/allaloud-core/locales/en-US/colors.txt",
 }
 MANIFEST = "SHA256SUMS"
 
@@ -198,8 +198,8 @@ def receipt(stage, platform, architecture, sha, source):
 
 def windows(binary, expected, architecture, stage, archive):
     source = source_sha()
-    if binary.name != 'okur.exe':
-        fail('Expected the independently qualified okur.exe input.')
+    if binary.name != 'AllAloud.exe':
+        fail('Expected the independently qualified AllAloud.exe input.')
     if stage.resolve() == archive.resolve() or stage.resolve() in archive.resolve().parents:
         fail('Archive must be outside the stage.')
     if pe_machine(binary) != MACHINES[architecture]:
@@ -207,8 +207,8 @@ def windows(binary, expected, architecture, stage, archive):
     if archive.exists() or archive.is_symlink() or not archive.parent.is_dir():
         fail("Archive must be a new file under an existing directory.")
     fresh_directory(stage)
-    copy_qualified(binary, expected, stage / "okur.exe")
-    if pe_machine(stage / "okur.exe") != MACHINES[architecture]:
+    copy_qualified(binary, expected, stage / "AllAloud.exe")
+    if pe_machine(stage / "AllAloud.exe") != MACHINES[architecture]:
         fail("Staged PE architecture mismatch.")
     tracked_file(".agents/scripts/verify-supervised-preview.ps1",
                  stage / "verify-supervised-preview.ps1")
@@ -237,25 +237,25 @@ def windows(binary, expected, architecture, stage, archive):
 
 def windows_beta(binary, expected, ui_binary, ui_expected, architecture, stage, archive, profile="unspecified"):
     source = source_sha()
-    if binary.name != 'okur.exe':
-        fail('Expected the independently qualified okur.exe input.')
-    if ui_binary.name != 'okur-ui.exe':
-        fail('Expected the independently qualified okur-ui.exe input.')
+    if binary.name != 'AllAloud.exe':
+        fail('Expected the independently qualified AllAloud.exe input.')
+    if ui_binary.name != 'AllAloudUI.exe':
+        fail('Expected the independently qualified AllAloudUI.exe input.')
     if stage.resolve() == archive.resolve() or stage.resolve() in archive.resolve().parents:
         fail('Archive must be outside the stage.')
     if pe_machine(binary) != MACHINES[architecture]:
-        fail("Candidate okur.exe PE architecture mismatch.")
+        fail("Candidate AllAloud.exe PE architecture mismatch.")
     if pe_machine(ui_binary) != MACHINES[architecture]:
-        fail("Candidate okur-ui.exe PE architecture mismatch.")
+        fail("Candidate AllAloudUI.exe PE architecture mismatch.")
     if archive.exists() or archive.is_symlink() or not archive.parent.is_dir():
         fail("Archive must be a new file under an existing directory.")
     fresh_directory(stage)
-    copy_qualified(binary, expected, stage / "okur.exe")
-    copy_qualified(ui_binary, ui_expected, stage / "okur-ui.exe")
-    if pe_machine(stage / "okur.exe") != MACHINES[architecture]:
-        fail("Staged okur.exe PE architecture mismatch.")
-    if pe_machine(stage / "okur-ui.exe") != MACHINES[architecture]:
-        fail("Staged okur-ui.exe PE architecture mismatch.")
+    copy_qualified(binary, expected, stage / "AllAloud.exe")
+    copy_qualified(ui_binary, ui_expected, stage / "AllAloudUI.exe")
+    if pe_machine(stage / "AllAloud.exe") != MACHINES[architecture]:
+        fail("Staged AllAloud.exe PE architecture mismatch.")
+    if pe_machine(stage / "AllAloudUI.exe") != MACHINES[architecture]:
+        fail("Staged AllAloudUI.exe PE architecture mismatch.")
     tracked_file("tests/packaging/Launch-AllAloud-Private-Beta.ps1",
                  stage / "Launch-AllAloud-Private-Beta.ps1")
     tracked_file(".agents/scripts/verify-supervised-preview.ps1",
@@ -273,7 +273,7 @@ def windows_beta(binary, expected, ui_binary, ui_expected, architecture, stage, 
         "architecture": architecture,
         "build_profile": profile,
         "source_commit": source,
-        "entry_point": "Launch-AllAloud-Private-Beta.ps1 -> okur.exe control-center + okur-ui.exe",
+        "entry_point": "Launch-AllAloud-Private-Beta.ps1 -> AllAloud.exe control-center + AllAloudUI.exe",
         "default_reader_state": "off-until-user-starts",
         "input_binary_sha256": expected,
         "input_ui_binary_sha256": ui_expected,
@@ -300,27 +300,27 @@ def windows_beta(binary, expected, ui_binary, ui_expected, architecture, stage, 
 
 def linux_beta(binary, expected, ui_binary, ui_expected, architecture, stage, archive):
     source = source_sha()
-    if binary.name != "okur":
-        fail("Expected the independently qualified okur ELF input.")
-    if ui_binary.name != "okur-ui":
-        fail("Expected the independently qualified okur-ui ELF input.")
+    if binary.name != "AllAloud":
+        fail("Expected the independently qualified AllAloud ELF input.")
+    if ui_binary.name != "AllAloudUI":
+        fail("Expected the independently qualified AllAloudUI ELF input.")
     if stage.resolve() == archive.resolve() or stage.resolve() in archive.resolve().parents:
         fail("Archive must be outside the stage.")
     if elf_machine(binary) != ELF_MACHINES[architecture]:
-        fail("Candidate okur ELF architecture mismatch.")
+        fail("Candidate AllAloud ELF architecture mismatch.")
     if elf_machine(ui_binary) != ELF_MACHINES[architecture]:
-        fail("Candidate okur-ui ELF architecture mismatch.")
+        fail("Candidate AllAloudUI ELF architecture mismatch.")
     if archive.exists() or archive.is_symlink() or not archive.parent.is_dir():
         fail("Archive must be a new file under an existing directory.")
     fresh_directory(stage)
-    copy_qualified(binary, expected, stage / "okur")
-    copy_qualified(ui_binary, ui_expected, stage / "okur-ui")
-    (stage / "okur").chmod(0o755)
-    (stage / "okur-ui").chmod(0o755)
-    if elf_machine(stage / "okur") != ELF_MACHINES[architecture]:
-        fail("Staged okur ELF architecture mismatch.")
-    if elf_machine(stage / "okur-ui") != ELF_MACHINES[architecture]:
-        fail("Staged okur-ui ELF architecture mismatch.")
+    copy_qualified(binary, expected, stage / "AllAloud")
+    copy_qualified(ui_binary, ui_expected, stage / "AllAloudUI")
+    (stage / "AllAloud").chmod(0o755)
+    (stage / "AllAloudUI").chmod(0o755)
+    if elf_machine(stage / "AllAloud") != ELF_MACHINES[architecture]:
+        fail("Staged AllAloud ELF architecture mismatch.")
+    if elf_machine(stage / "AllAloudUI") != ELF_MACHINES[architecture]:
+        fail("Staged AllAloudUI ELF architecture mismatch.")
     launcher = stage / "Launch-AllAloud-Linux-Private-Beta.sh"
     tracked_file("tests/packaging/Launch-AllAloud-Linux-Private-Beta.sh", launcher)
     launcher.chmod(0o755)
@@ -333,7 +333,7 @@ def linux_beta(binary, expected, ui_binary, ui_expected, architecture, stage, ar
         "platform": "linux",
         "architecture": architecture,
         "source_commit": source,
-        "entry_point": "Launch-AllAloud-Linux-Private-Beta.sh -> okur control-center + okur-ui (GTK 4)",
+        "entry_point": "Launch-AllAloud-Linux-Private-Beta.sh -> AllAloud control-center + AllAloudUI (GTK 4)",
         "default_reader_state": "off-until-user-starts",
         "supported_display_slice": "x11-with-atspi2-and-speech-dispatcher",
         "wayland_status": "hold-fail-closed-keyboard-fail-open-ordinary-input",

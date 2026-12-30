@@ -1,14 +1,14 @@
 # The workspace's structure, counted in its sources and held to .agents/structure-baseline.json
 # (docs/references/crate-structure-proposal.md, section 10, rules R4 to R6):
 # - neutral_platform_cfg (R4): `cfg` on the platform in a neutral crate's sources;
-# - platform_literals_in_core (R5): `okur-core` outside its application modules comparing a
+# - platform_literals_in_core (R5): `allaloud-core` outside its application modules comparing a
 #   class or automation id with a literal, or keeping a window class as a constant;
 # - engine_app_references (R6): the engine naming application modules outside `apps/`, by
 #   their path (`apps::windows::excel`) or by the module's name once imported (`excel::`);
 # - uia_outside_xa11y (R6): lines naming `IUIAutomation` outside crates/xa11y;
 # - engine_fields (R6): the fields of `ScreenReaderEngine`;
 # - platform_cfg_sites (R6): `cfg` on the platform in the Windows driver crate;
-# - large_files (R6): files of the okur crates over the limit in production lines (the lines
+# - large_files (R6): files of the allaloud crates over the limit in production lines (the lines
 #   before a file's first inline `#[cfg(test)] mod`), which may not grow.
 # A count in "block" mode may not rise above its baseline, and once it falls the baseline is
 # lowered with it; a count in "report" mode is printed when it differs, with -Report always.
@@ -57,13 +57,13 @@ $counts['neutral_platform_cfg'] = @($neutral | ForEach-Object { Get-CodeLines (G
     Where-Object { $_.Text -match $platformCfg }).Count
 
 # R5 and the engine's references to application modules
-$core = Get-CodeLines (Join-Path $crates 'okur-core\src')
+$core = Get-CodeLines (Join-Path $crates 'allaloud-core\src')
 # Outside the application modules, whose place it is: a class (a window's, an element's, a
 # container's) or an automation id compared with a literal, by ==, !=, a match's alternatives or
 # a string test (starts_with, ends_with, contains, eq_ignore_ascii_case), and a window class kept
 # as a constant (widened 2026-11-08, the structure plan's step 4).
 $literal = '(platform\.\w+|\w*_class\b|class_name|automation_id)\b[^;]*([=!]=\s*Some\("|[=!]=\s*"|(starts_with|ends_with|contains|eq_ignore_ascii_case)\("|Some\("[^"]*"\s*\|)|^\s*(pub(\([a-z]+\))?\s+)?const\s+\w+_CLASS\w*\s*:\s*&str\s*='
-$appsDir = Join-Path $crates 'okur-core\src\apps'
+$appsDir = Join-Path $crates 'allaloud-core\src\apps'
 $counts['platform_literals_in_core'] = @($core | Where-Object {
         -not $_.Path.StartsWith($appsDir) -and $_.Text -match $literal }).Count
 # A module's path, and a call through the module's name once it is imported (`excel::in_sheet`
@@ -81,15 +81,15 @@ foreach ($line in $core) {
 $counts['engine_app_references'] = $references
 
 # R6
-$okurCrates = Get-ChildItem -Path $crates -Directory | Where-Object { $_.Name -ne 'xa11y' }
+$allaloudCrates = Get-ChildItem -Path $crates -Directory | Where-Object { $_.Name -ne 'xa11y' }
 # The former vendor handle bridge has moved into the Windows application boundary.
 # Count exactly this one file separately, not a wildcard exemption. Both ratchets
 # must decrease as safe upstream operations replace local native handles.
-$uiaLines = @($okurCrates | ForEach-Object { Get-CodeLines $_.FullName } | Where-Object { $_.Text -match 'IUIAutomation' })
-$bridge = 'crates/okur-windows/src/uia_bridge.rs'
+$uiaLines = @($allaloudCrates | ForEach-Object { Get-CodeLines $_.FullName } | Where-Object { $_.Text -match 'IUIAutomation' })
+$bridge = 'crates/allaloud-windows/src/uia_bridge.rs'
 $counts['uia_relocated_bridge'] = @($uiaLines | Where-Object { (Relative $_.Path) -eq $bridge }).Count
 $counts['uia_outside_xa11y'] = @($uiaLines | Where-Object { (Relative $_.Path) -ne $bridge }).Count
-$engine = [System.IO.File]::ReadAllLines((Join-Path $crates 'okur-core\src\engine.rs'))
+$engine = [System.IO.File]::ReadAllLines((Join-Path $crates 'allaloud-core\src\engine.rs'))
 $inside = $false
 $fields = 0
 foreach ($line in $engine) {
@@ -123,7 +123,7 @@ foreach ($key in $counts.Keys) {
 # Large files
 $limit = [int]$baseline.large_files.limit
 $large = [ordered]@{}
-foreach ($dir in $okurCrates) {
+foreach ($dir in $allaloudCrates) {
     Get-ChildItem -Path $dir.FullName -Recurse -Filter *.rs | Where-Object {
         $_.Name -ne 'tests.rs' -and $_.Name -notlike '*_tests.rs' -and $_.FullName -notmatch '[\\/]tests[\\/]'
     } | ForEach-Object {
