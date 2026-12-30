@@ -111,15 +111,33 @@ Second note line.</textarea>
       <h2>Dynamic Updates and Dialogs</h2>
       <button id="btn-polite" type="button">Send Polite Update</button>
       <button id="btn-polite-dup" type="button">Repeat Identical Polite Update</button>
+      <button id="btn-equal-causal" type="button">Emit Equal Causal Status</button>
       <button id="btn-assertive" type="button">Trigger Assertive Alert</button>
       <button id="btn-open-dialog" type="button">Open Settings Dialog</button>
       <button id="btn-remove-item" type="button">Remove Dynamic Item</button>
       <button id="btn-route-change" type="button">Switch Section Title</button>
+      <button id="btn-grow-tree" type="button">Populate Large Dynamic List</button>
+      <button id="btn-mutate-feed" type="button">Insert Top Feed Banner</button>
 
       <div id="polite-status" role="status" aria-live="polite">Status idle</div>
       <div id="assertive-alert" role="alert" aria-live="assertive"></div>
       <div id="dynamic-container">
         <button id="ephemeral-target" type="button">Ephemeral Target Button</button>
+      </div>
+      <div id="dynamic-feed-region" role="region" aria-label="Dynamic Feed">
+        <div id="feed-banner"></div>
+        <ul id="dynamic-feed" aria-label="Dynamic Items"></ul>
+        <button id="feed-anchor-btn" type="button">Anchored Feed Footer Button</button>
+      </div>
+    </section>
+
+    <section id="frame-and-popup-section" aria-label="Embedded Frame and Popup Conflict">
+      <h2>Frame and Floating Panel</h2>
+      <iframe id="embedded-status-frame" title="Embedded Status Frame" width="260" height="80"
+        srcdoc="<!doctype html><html lang='en'><body><p>Embedded iframe note</p><button id='frame-btn' type='button'>Frame Action</button></body></html>">
+      </iframe>
+      <div id="popup-conflict" role="complementary" aria-label="Floating Helper Popup" class="card">
+        <span>Helper notification preview</span>
       </div>
     </section>
 
@@ -128,8 +146,15 @@ Second note line.</textarea>
       <p>Confirm the synthetic action or press Escape to return focus.</p>
       <label for="dialog-input">Confirmation Code</label>
       <input id="dialog-input" type="text" value="OK">
+      <button id="dialog-open-nested" type="button">Open Nested Confirm Dialog</button>
       <button id="dialog-confirm" type="button">Confirm Action</button>
       <button id="dialog-close" type="button">Close Dialog</button>
+    </dialog>
+
+    <dialog id="nested-confirm-dialog" aria-modal="true" aria-labelledby="nested-dialog-heading">
+      <h2 id="nested-dialog-heading">Nested Final Verification</h2>
+      <p>Closing this nested dialog must return focus to Synthetic Confirmation Dialog.</p>
+      <button id="nested-dialog-close" type="button">Close Nested Dialog</button>
     </dialog>
   </main>
 
@@ -143,6 +168,7 @@ Second note line.</textarea>
   <script>
     let counter = 0;
     let politeSeq = 0;
+    let bannerSeq = 0;
     document.getElementById('action-count').addEventListener('click', () => {
       counter += 1;
       document.getElementById('counter-out').textContent = 'Count: ' + counter;
@@ -161,11 +187,19 @@ Second note line.</textarea>
       const el = document.getElementById('polite-status');
       el.textContent = el.textContent;
     });
+    document.getElementById('btn-equal-causal').addEventListener('click', () => {
+      const el = document.getElementById('polite-status');
+      el.textContent = '';
+      void el.offsetHeight;
+      el.textContent = 'Status: Saved';
+    });
     document.getElementById('btn-assertive').addEventListener('click', () => {
       document.getElementById('assertive-alert').textContent = 'Urgent synthetic alert triggered';
     });
     const dlg = document.getElementById('fixture-dialog');
+    const nestedDlg = document.getElementById('nested-confirm-dialog');
     const openBtn = document.getElementById('btn-open-dialog');
+    const openNestedBtn = document.getElementById('dialog-open-nested');
     openBtn.addEventListener('click', () => {
       if (typeof dlg.showModal === 'function') {
         dlg.showModal();
@@ -173,6 +207,27 @@ Second note line.</textarea>
         dlg.setAttribute('open', 'open');
       }
       document.getElementById('dialog-confirm').focus();
+    });
+    openNestedBtn.addEventListener('click', () => {
+      if (typeof nestedDlg.showModal === 'function') {
+        nestedDlg.showModal();
+      } else {
+        nestedDlg.setAttribute('open', 'open');
+      }
+      document.getElementById('nested-dialog-close').focus();
+    });
+    const closeNestedDlg = () => {
+      if (typeof nestedDlg.close === 'function' && nestedDlg.open) {
+        nestedDlg.close();
+      } else {
+        nestedDlg.removeAttribute('open');
+      }
+      openNestedBtn.focus();
+    };
+    document.getElementById('nested-dialog-close').addEventListener('click', closeNestedDlg);
+    nestedDlg.addEventListener('cancel', (e) => {
+      e.preventDefault();
+      closeNestedDlg();
     });
     const closeDlg = (msg) => {
       if (typeof dlg.close === 'function' && dlg.open) {
@@ -202,6 +257,24 @@ Second note line.</textarea>
       document.title = 'AllAloud Fixture — Settings View';
       window.location.hash = '#interactive-form';
       document.getElementById('polite-status').textContent = 'Navigated to Settings View';
+    });
+    document.getElementById('btn-grow-tree').addEventListener('click', () => {
+      const list = document.getElementById('dynamic-feed');
+      if (list.children.length === 0) {
+        const frag = document.createDocumentFragment();
+        for (let i = 1; i <= 180; i += 1) {
+          const li = document.createElement('li');
+          li.id = 'feed-item-' + i;
+          li.textContent = 'Dynamic feed entry ' + i;
+          frag.appendChild(li);
+        }
+        list.appendChild(frag);
+      }
+      document.getElementById('polite-status').textContent = 'Loaded 180 dynamic items';
+    });
+    document.getElementById('btn-mutate-feed').addEventListener('click', () => {
+      bannerSeq += 1;
+      document.getElementById('feed-banner').textContent = 'Live banner revision ' + bannerSeq;
     });
   </script>
 </body>

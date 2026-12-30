@@ -1672,3 +1672,268 @@ fn lab_9_long_running_ordinary_interactive_session_with_audio_lifecycle() -> Res
     );
     Ok(())
 }
+
+/// 10. Hardening qualification suite covering large dynamic trees (1,200 nodes),
+///     bounded incremental subtree patching & safe full-rebuild fallback, rapid
+///     20-tab switching, nested modal focus restoration, equal-text causal live
+///     regions vs unchanged polls, secure-input refusal, stale action rejection,
+///     permission loss/recovery, speech recovery, keyboard fail-open, and
+///     Emergency Stop.
+#[test]
+fn lab_10_hardening_large_dynamic_tree_rapid_tab_switch_nested_modals_causal_live_and_recovery(
+) -> Result<(), String> {
+    use okur_core::event::{LiveRegionEvent, Politeness};
+    use okur_runtime::document_sync::{
+        DocumentIdentity, FallbackReason, LiveRegionCausality, ModalDialogDescriptor,
+    };
+
+    let browser = AppIdentity {
+        pid: 88_100,
+        launch_epoch_ms: 888_001,
+        app_id: "synth-hardened-browser".into(),
+    };
+    let mut rt = make_lab_runtime(browser.clone())?;
+    let att = rt.active_attachment().cloned().ok_or("missing att")?;
+
+    // 1. Large dynamic tree (1,200 nodes) + anchor preservation across incremental patch.
+    let mut root = AomNode::new(1, Role::Document).with_name("Large Dynamic App");
+    root.attributes
+        .insert("url".into(), "https://beta.local/feed".into());
+    let mut banner = AomNode::new(2, Role::Generic).with_name("Banner Slot");
+    banner
+        .attributes
+        .insert("dom_id".into(), "banner-slot".into());
+    banner
+        .children
+        .push(AomNode::new(3, Role::Text).with_name("Banner v0"));
+    root.children.push(banner);
+    let mut list = AomNode::new(4, Role::List).with_name("Feed Items");
+    for i in 0..1_180usize {
+        let mut item = AomNode::new(10 + i, Role::ListItem);
+        item.attributes
+            .insert("dom_id".into(), format!("feed-item-{i}"));
+        let mut txt = AomNode::new(50_000 + i, Role::Text);
+        txt.text = Some(format!("Feed entry {i}"));
+        item.children.push(txt);
+        list.children.push(item);
+    }
+    root.children.push(list);
+    let mut anchor_btn = AomNode::new(9_000, Role::Button).with_name("Load More Results");
+    anchor_btn
+        .attributes
+        .insert("dom_id".into(), "btn-load-more".into());
+    root.children.push(anchor_btn);
+
+    let doc_id = DocumentIdentity::from_root(&browser, "win-main", None, &root);
+    assert_eq!(
+        rt.handle_document_tree_sync(
+            &browser,
+            att.app_epoch,
+            doc_id.clone(),
+            5001,
+            100,
+            &root,
+            true,
+            false,
+        ),
+        EventDisposition::ProcessedSpoken
+    );
+    drain_fake_pipeline(rt.speech_mut());
+
+    // Position virtual cursor near bottom ("Load More Results").
+    let target_line = rt
+        .engine()
+        .cursor
+        .buffer
+        .lines
+        .iter()
+        .position(|l| l.text.contains("Load More Results"))
+        .ok_or("missing anchor line")?;
+    assert!(target_line > 500);
+    rt.engine_mut().cursor.move_to_line(target_line);
+
+    // Bounded incremental patch mutates banner at top -> cursor MUST stay on "Load More Results"!
+    let mut banner_v1 = AomNode::new(2, Role::Generic).with_name("Banner Slot");
+    banner_v1
+        .attributes
+        .insert("dom_id".into(), "banner-slot".into());
+    banner_v1
+        .children
+        .push(AomNode::new(3, Role::Text).with_name("Banner v1 updated"));
+    let patch_out = rt.handle_document_subtree_patch(
+        &browser,
+        att.app_epoch,
+        &doc_id,
+        "dom_id",
+        "banner-slot",
+        banner_v1,
+        5002,
+        150,
+    );
+    assert_eq!(patch_out, Ok(EventDisposition::ProcessedMetadataOnly));
+    assert!(rt
+        .engine()
+        .cursor
+        .current_line()
+        .contains("Load More Results"));
+
+    // Oversized subtree patch (>1500 nodes) refuses cleanly with PatchTooLarge fallback.
+    let mut huge = AomNode::new(2, Role::Generic).with_name("Huge Patch");
+    for i in 0..1_600usize {
+        huge.children
+            .push(AomNode::new(20_000 + i, Role::Text).with_name("x"));
+    }
+    assert_eq!(
+        rt.handle_document_subtree_patch(
+            &browser,
+            att.app_epoch,
+            &doc_id,
+            "dom_id",
+            "banner-slot",
+            huge,
+            5003,
+            160,
+        ),
+        Err(FallbackReason::PatchTooLarge)
+    );
+
+    // 2. Nested modal dialogs unwind cleanly to "Load More Results".
+    let d1 = ModalDialogDescriptor::new("dlg-settings", "Settings");
+    let d2 = ModalDialogDescriptor::new("dlg-confirm", "Confirm Reset");
+    let _ = rt.handle_web_dialog_stack(att.app_epoch, std::slice::from_ref(&d1));
+    drain_fake_pipeline(rt.speech_mut());
+    rt.engine_mut().cursor.move_to_line(0);
+    let _ = rt.handle_web_dialog_stack(att.app_epoch, &[d1.clone(), d2]);
+    drain_fake_pipeline(rt.speech_mut());
+    assert_eq!(rt.modal_dialog_stack().depth(), 2);
+    let _ = rt.handle_web_dialog_stack(att.app_epoch, std::slice::from_ref(&d1));
+    drain_fake_pipeline(rt.speech_mut());
+    assert_eq!(rt.modal_dialog_stack().depth(), 1);
+    let _ = rt.handle_web_dialog_stack(att.app_epoch, &[]);
+    drain_fake_pipeline(rt.speech_mut());
+    assert_eq!(rt.modal_dialog_stack().depth(), 0);
+    assert!(rt
+        .engine()
+        .cursor
+        .current_line()
+        .contains("Load More Results"));
+
+    // 3. Causal live regions: equal text across distinct user actions both speak,
+    //    while unchanged snapshot polls deduplicate and protected admission refuses.
+    let mut status = LiveRegionEvent::new("Saved", Politeness::Polite);
+    status.region_id = Some("save-region".into());
+    let a1 = rt.note_user_action();
+    assert_eq!(
+        rt.handle_native_live_region_causal(
+            &browser,
+            att.app_epoch,
+            att.subscription_id,
+            1000,
+            Admission::Ordinary,
+            LiveRegionCausality::CausalEvent {
+                event_seq: 1,
+                user_action_epoch: a1,
+            },
+            status.clone(),
+        ),
+        EventDisposition::ProcessedSpoken
+    );
+    assert_eq!(
+        rt.handle_native_live_region_causal(
+            &browser,
+            att.app_epoch,
+            att.subscription_id,
+            1050,
+            Admission::Ordinary,
+            LiveRegionCausality::SnapshotPoll {
+                doc_revision: rt.document_sync().doc_revision(),
+            },
+            status.clone(),
+        ),
+        EventDisposition::Deduplicated
+    );
+    let a2 = rt.note_user_action();
+    assert_eq!(
+        rt.handle_native_live_region_causal(
+            &browser,
+            att.app_epoch,
+            att.subscription_id,
+            1060,
+            Admission::Ordinary,
+            LiveRegionCausality::CausalEvent {
+                event_seq: 2,
+                user_action_epoch: a2,
+            },
+            status,
+        ),
+        EventDisposition::ProcessedSpoken
+    );
+    assert_eq!(rt.document_sync().metrics().causal_live_regions_spoken, 2);
+
+    // 4. Rapid 20-tab switching resets stale document & modal state cleanly.
+    for tab in 0..20u64 {
+        let mut tdoc = AomNode::new(1, Role::Document).with_name(format!("Tab {tab}"));
+        tdoc.attributes
+            .insert("url".into(), format!("https://beta.local/tab/{tab}"));
+        tdoc.children
+            .push(AomNode::new(2, Role::Heading { level: 1 }).with_name(format!("Heading {tab}")));
+        let tid = DocumentIdentity::from_root(&browser, "win-main", None, &tdoc);
+        assert_eq!(
+            rt.handle_document_tree_sync(
+                &browser,
+                att.app_epoch,
+                tid,
+                8000 + tab,
+                2000 + tab * 10,
+                &tdoc,
+                true,
+                false,
+            ),
+            EventDisposition::ProcessedSpoken
+        );
+        drain_fake_pipeline(rt.speech_mut());
+        assert_eq!(rt.engine().cursor.current_line_index(), 0);
+        assert_eq!(rt.modal_dialog_stack().depth(), 0);
+    }
+
+    // 5. Stale epoch action rejected, secure-input fails open, permission loss suspends & recovers,
+    //    and Emergency Stop retires cleanly with zero leaked subscriptions.
+    let stale_key = KeyEvent::new(Key::Alpha('H'), Modifiers::none(), true);
+    assert_eq!(
+        rt.handle_key_command(att.app_epoch + 99, att.target_generation, 1, 1, &stale_key),
+        EventDisposition::DroppedStaleEpoch
+    );
+    let mut pw = FocusEvent::new(Role::Edit);
+    pw.password = true;
+    assert_eq!(
+        rt.handle_native_focus(
+            &browser,
+            att.app_epoch,
+            att.subscription_id,
+            0xDEAD,
+            99,
+            3000,
+            Admission::Protected,
+            pw,
+        ),
+        EventDisposition::DroppedProtected
+    );
+    assert!(rt.lifecycle().input_safety().is_fail_open());
+
+    rt.lifecycle_mut().discovery_mut().permissions = false;
+    rt.poll_environment();
+    assert_eq!(
+        rt.state(),
+        &LifecycleState::Suspended {
+            reason: SuspendReason::PermissionRevoked
+        }
+    );
+    rt.lifecycle_mut().discovery_mut().permissions = true;
+    rt.poll_environment();
+    assert!(rt.active_attachment().is_some());
+
+    rt.emergency_retire(EmergencyReason::OwnerRequested);
+    assert!(rt.lifecycle().input_safety().is_fail_open());
+    assert!(rt.lifecycle_mut().subscriptions_mut().active.is_empty());
+    Ok(())
+}

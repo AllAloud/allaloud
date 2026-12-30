@@ -1361,9 +1361,7 @@ fn run() -> i32 {
                 MacAvSpeechMode, MacAvSpeechSink, MacForegroundDiscovery, MacInputSafety,
                 MacPerAppSubscriptions,
             };
-            use okur_macos::web_tree::{
-                build_web_aom, count_aom_nodes, extract_web_live_regions, find_active_web_dialog,
-            };
+            use okur_macos::web_tree::{build_web_aom, count_aom_nodes, extract_web_live_regions};
             use okur_runtime::lifecycle::{
                 AppIdentity, DailyLifecyclePolicy, SessionOwnerRegistry,
             };
@@ -1558,7 +1556,27 @@ fn run() -> i32 {
             let mut polite_pressed = false;
             let mut assertive_pressed = false;
             let mut dialog_opened_detected = false;
+            let mut nested_dialog_depth = 0usize;
             let mut live_regions_found = 0usize;
+            let mut large_tree_nodes = 0usize;
+            let mut cursor_preserved_after_mutation = false;
+
+            let doc_id = okur_runtime::document_sync::DocumentIdentity::from_root(
+                &att.app,
+                "macos-browser-main",
+                None,
+                &aom,
+            );
+            let _ = rt.handle_document_tree_sync(
+                &att.app,
+                att.app_epoch,
+                doc_id.clone(),
+                tree.doc_hash.wrapping_add(1),
+                650,
+                &aom,
+                false,
+                false,
+            );
 
             if let Some(h) = find_btn_hash(&tree.nodes, "Send Polite Update") {
                 polite_pressed = scoped_press(pid, epoch, h);
@@ -1582,17 +1600,182 @@ fn run() -> i32 {
                     );
                 }
             }
-            if let Some(h) = find_btn_hash(&tree.nodes, "Open Settings Dialog") {
-                if scoped_press(pid, epoch, h) {
-                    std::thread::sleep(Duration::from_millis(220));
-                    if let Ok(after_dlg) = scoped_web_tree(pid, epoch, req_fg) {
-                        dialog_opened_detected = find_active_web_dialog(&after_dlg.nodes).is_some();
-                        if let Some(close_h) = find_btn_hash(&after_dlg.nodes, "Close Dialog") {
-                            let _ = scoped_press(pid, epoch, close_h);
+
+            // Exercise large dynamic DOM list + top-banner mutation while proving
+            // virtual browse cursor stays anchored on "Anchored Feed Footer Button"!
+            if let Some(grow_h) = find_btn_hash(&tree.nodes, "Populate Large Dynamic List") {
+                if scoped_press(pid, epoch, grow_h) {
+                    std::thread::sleep(Duration::from_millis(240));
+                    if let Ok(grown) = scoped_web_tree(pid, epoch, req_fg) {
+                        let grown_aom =
+                            build_web_aom(&grown.nodes, Some("AllAloud Interactive Beta Fixture"));
+                        large_tree_nodes = count_aom_nodes(&grown_aom);
+                        let _ = rt.handle_document_tree_sync(
+                            &att.app,
+                            att.app_epoch,
+                            doc_id.clone(),
+                            grown.doc_hash,
+                            720,
+                            &grown_aom,
+                            false,
+                            false,
+                        );
+                        if let Some(anchor_line) = rt
+                            .engine()
+                            .cursor
+                            .buffer
+                            .lines
+                            .iter()
+                            .position(|l| l.text.contains("Anchored Feed Footer Button"))
+                        {
+                            rt.engine_mut().cursor.move_to_line(anchor_line);
+                            if let Some(mut_h) =
+                                find_btn_hash(&grown.nodes, "Insert Top Feed Banner")
+                            {
+                                let _ = scoped_press(pid, epoch, mut_h);
+                                std::thread::sleep(Duration::from_millis(200));
+                                if let Ok(mutated) = scoped_web_tree(pid, epoch, req_fg) {
+                                    let mut_aom = build_web_aom(
+                                        &mutated.nodes,
+                                        Some("AllAloud Interactive Beta Fixture"),
+                                    );
+                                    let _ = rt.handle_document_tree_sync(
+                                        &att.app,
+                                        att.app_epoch,
+                                        doc_id.clone(),
+                                        mutated.doc_hash,
+                                        740,
+                                        &mut_aom,
+                                        false,
+                                        false,
+                                    );
+                                    cursor_preserved_after_mutation = rt
+                                        .engine()
+                                        .cursor
+                                        .current_line()
+                                        .contains("Anchored Feed Footer Button");
+                                }
+                            }
                         }
                     }
                 }
             }
+
+            // Exercise causal equal-text live-region updates across 2 distinct user actions.
+            let mut eq_live = okur_core::event::LiveRegionEvent::new(
+                "Status: Saved",
+                okur_core::event::Politeness::Polite,
+            );
+            eq_live.region_id = Some("equal-causal-status".into());
+            let act1 = rt.note_user_action();
+            let _ = rt.handle_native_live_region_causal(
+                &att.app,
+                att.app_epoch,
+                att.subscription_id,
+                760,
+                Admission::Ordinary,
+                okur_runtime::document_sync::LiveRegionCausality::CausalEvent {
+                    event_seq: 101,
+                    user_action_epoch: act1,
+                },
+                eq_live.clone(),
+            );
+            let act2 = rt.note_user_action();
+            let _ = rt.handle_native_live_region_causal(
+                &att.app,
+                att.app_epoch,
+                att.subscription_id,
+                775,
+                Admission::Ordinary,
+                okur_runtime::document_sync::LiveRegionCausality::CausalEvent {
+                    event_seq: 102,
+                    user_action_epoch: act2,
+                },
+                eq_live,
+            );
+            let causal_equal_live_spoken = rt.document_sync().metrics().causal_live_regions_spoken;
+
+            // Exercise nested modal dialog stack (Settings -> Nested Final Verification -> unwind).
+            if let Some(h) = find_btn_hash(&tree.nodes, "Open Settings Dialog") {
+                if scoped_press(pid, epoch, h) {
+                    std::thread::sleep(Duration::from_millis(220));
+                    if let Ok(after_dlg) = scoped_web_tree(pid, epoch, req_fg) {
+                        let d1_list: Vec<okur_runtime::document_sync::ModalDialogDescriptor> =
+                            okur_macos::web_tree::find_active_web_dialogs(&after_dlg.nodes)
+                                .into_iter()
+                                .map(|(id, title)| {
+                                    okur_runtime::document_sync::ModalDialogDescriptor::new(
+                                        id, title,
+                                    )
+                                })
+                                .collect();
+                        dialog_opened_detected = !d1_list.is_empty();
+                        let _ = rt.handle_web_dialog_stack(att.app_epoch, &d1_list);
+                        if let Some(nh) =
+                            find_btn_hash(&after_dlg.nodes, "Open Nested Confirm Dialog")
+                        {
+                            if scoped_press(pid, epoch, nh) {
+                                std::thread::sleep(Duration::from_millis(220));
+                                if let Ok(after_nested) = scoped_web_tree(pid, epoch, req_fg) {
+                                    let d2_list: Vec<
+                                        okur_runtime::document_sync::ModalDialogDescriptor,
+                                    > = okur_macos::web_tree::find_active_web_dialogs(
+                                        &after_nested.nodes,
+                                    )
+                                    .into_iter()
+                                    .map(|(id, title)| {
+                                        okur_runtime::document_sync::ModalDialogDescriptor::new(
+                                            id, title,
+                                        )
+                                    })
+                                    .collect();
+                                    nested_dialog_depth = d2_list.len();
+                                    let _ = rt.handle_web_dialog_stack(att.app_epoch, &d2_list);
+                                    if let Some(cn) =
+                                        find_btn_hash(&after_nested.nodes, "Close Nested Dialog")
+                                    {
+                                        let _ = scoped_press(pid, epoch, cn);
+                                        std::thread::sleep(Duration::from_millis(160));
+                                    }
+                                }
+                            }
+                        }
+                        let _ = rt.handle_web_dialog_stack(att.app_epoch, &d1_list);
+                        if let Some(close_h) = find_btn_hash(&after_dlg.nodes, "Close Dialog") {
+                            let _ = scoped_press(pid, epoch, close_h);
+                        }
+                        let _ = rt.handle_web_dialog_stack(att.app_epoch, &[]);
+                    }
+                }
+            }
+
+            // Exercise rapid tab-switch invalidation (different URL resets cursor to 0).
+            let mut tab2 = okur_core::AomNode::new(1, okur_core::aom::Role::Document)
+                .with_name("Second Rapid Tab");
+            tab2.attributes
+                .insert("url".into(), "https://beta.local/rapid-tab-2".into());
+            tab2.children.push(
+                okur_core::AomNode::new(2, okur_core::aom::Role::Heading { level: 1 })
+                    .with_name("Tab 2 Heading"),
+            );
+            let tab2_id = okur_runtime::document_sync::DocumentIdentity::from_root(
+                &att.app,
+                "macos-browser-main",
+                None,
+                &tab2,
+            );
+            let _ = rt.handle_document_tree_sync(
+                &att.app,
+                att.app_epoch,
+                tab2_id,
+                999_001,
+                820,
+                &tab2,
+                true,
+                false,
+            );
+            let rapid_tab_switch_ok = rt.engine().cursor.current_line_index() == 0
+                && rt.modal_dialog_stack().depth() == 0;
 
             let speech_canary_leaked = rt
                 .speech()
@@ -1610,9 +1793,11 @@ fn run() -> i32 {
                 && exited_forms
                 && !aom_canary_leaked
                 && !speech_canary_leaked
+                && rapid_tab_switch_ok
+                && causal_equal_live_spoken >= 2
                 && stopped_cleanly;
             println!(
-                "{{\"event\":\"macos_web_qualification\",\"passed\":{passed},\"pid\":{pid},\"enabled_ax\":{enabled_ax},\"raw_nodes\":{},\"aom_nodes\":{aom_nodes},\"protected_nodes\":{protected_nodes},\"walk_us\":{walk_us},\"browse_active\":{browse_active},\"nav_ok\":{nav_ok},\"table_spoken\":{},\"list_spoken\":{},\"entered_forms\":{entered_forms},\"exited_forms\":{exited_forms},\"polite_pressed\":{polite_pressed},\"assertive_pressed\":{assertive_pressed},\"live_regions_found\":{live_regions_found},\"dialog_opened_detected\":{dialog_opened_detected},\"aom_canary_leaked\":{aom_canary_leaked},\"speech_canary_leaked\":{speech_canary_leaked},\"utterances\":{},\"stopped_cleanly\":{stopped_cleanly}}}",
+                "{{\"event\":\"macos_web_qualification\",\"passed\":{passed},\"pid\":{pid},\"enabled_ax\":{enabled_ax},\"raw_nodes\":{},\"aom_nodes\":{aom_nodes},\"protected_nodes\":{protected_nodes},\"walk_us\":{walk_us},\"browse_active\":{browse_active},\"nav_ok\":{nav_ok},\"table_spoken\":{},\"list_spoken\":{},\"entered_forms\":{entered_forms},\"exited_forms\":{exited_forms},\"polite_pressed\":{polite_pressed},\"assertive_pressed\":{assertive_pressed},\"live_regions_found\":{live_regions_found},\"dialog_opened_detected\":{dialog_opened_detected},\"nested_dialog_depth\":{nested_dialog_depth},\"large_tree_nodes\":{large_tree_nodes},\"cursor_preserved_after_mutation\":{cursor_preserved_after_mutation},\"causal_equal_live_spoken\":{causal_equal_live_spoken},\"rapid_tab_switch_ok\":{rapid_tab_switch_ok},\"aom_canary_leaked\":{aom_canary_leaked},\"speech_canary_leaked\":{speech_canary_leaked},\"utterances\":{},\"stopped_cleanly\":{stopped_cleanly}}}",
                 tree.nodes.len(),
                 !t_out.is_empty(),
                 !l_out.is_empty(),

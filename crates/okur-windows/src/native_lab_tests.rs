@@ -828,7 +828,14 @@ $form.Add_Shown({
     let mut edge_protected = 0usize;
     let mut edge_live_regions = 0usize;
     let mut edge_dialog_detected = false;
+    let mut edge_nested_dialog_depth = 0usize;
+    let mut edge_large_tree_nodes = 0usize;
+    let mut edge_cursor_preserved = false;
+    let mut edge_causal_equal_live = 0u64;
     let mut edge_canary_leaked = false;
+    let review_cache_hits = adapter.cache_hits();
+    let review_cache_misses = adapter.cache_misses();
+    let review_stale_invalidations = adapter.stale_invalidations();
 
     if let Some(edge_path) = edge_exe {
         let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1087,6 +1094,111 @@ $form.Add_Shown({
                                 drain(&mut rt2);
                             }
                         }
+                        if let Some(rid) =
+                            find_button_rid(&snap.root, "Populate Large Dynamic List")
+                        {
+                            if crate::scoped_reader::activate_scoped_web_node(edge_inc, false, &rid)
+                            {
+                                std::thread::sleep(Duration::from_millis(280));
+                                if let Ok(grown) = crate::scoped_reader::observe_scoped_web_document(
+                                    edge_inc, false,
+                                ) {
+                                    edge_large_tree_nodes = grown.node_count;
+                                    let win_id = format!("edge:{}", grown.hwnd_raw);
+                                    let doc_id =
+                                        okur_runtime::document_sync::DocumentIdentity::from_root(
+                                            &eatt.app,
+                                            win_id,
+                                            None,
+                                            &grown.root,
+                                        );
+                                    let _ = rt2.handle_document_tree_sync(
+                                        &eatt.app,
+                                        eatt.app_epoch,
+                                        doc_id.clone(),
+                                        grown.doc_hash,
+                                        910,
+                                        &grown.root,
+                                        false,
+                                        false,
+                                    );
+                                    if let Some(anchor_line) =
+                                        rt2.engine().cursor.buffer.lines.iter().position(|l| {
+                                            l.text.contains("Anchored Feed Footer Button")
+                                        })
+                                    {
+                                        rt2.engine_mut().cursor.move_to_line(anchor_line);
+                                        if let Some(mut_rid) =
+                                            find_button_rid(&grown.root, "Insert Top Feed Banner")
+                                        {
+                                            let _ = crate::scoped_reader::activate_scoped_web_node(
+                                                edge_inc, false, &mut_rid,
+                                            );
+                                            std::thread::sleep(Duration::from_millis(220));
+                                            if let Ok(mutated) =
+                                                crate::scoped_reader::observe_scoped_web_document(
+                                                    edge_inc, false,
+                                                )
+                                            {
+                                                let _ = rt2.handle_document_tree_sync(
+                                                    &eatt.app,
+                                                    eatt.app_epoch,
+                                                    doc_id,
+                                                    mutated.doc_hash,
+                                                    930,
+                                                    &mutated.root,
+                                                    false,
+                                                    false,
+                                                );
+                                                edge_cursor_preserved = rt2
+                                                    .engine()
+                                                    .cursor
+                                                    .current_line()
+                                                    .contains("Anchored Feed Footer Button");
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Causal equal-text live-region verification across distinct user actions.
+                        let mut eq_lv = okur_core::event::LiveRegionEvent::new(
+                            "Status: Saved",
+                            okur_core::event::Politeness::Polite,
+                        );
+                        eq_lv.region_id = Some("edge-equal-causal".into());
+                        let ua1 = rt2.note_user_action();
+                        let _ = rt2.handle_native_live_region_causal(
+                            &eatt.app,
+                            eatt.app_epoch,
+                            eatt.subscription_id,
+                            950,
+                            Admission::Ordinary,
+                            okur_runtime::document_sync::LiveRegionCausality::CausalEvent {
+                                event_seq: 1,
+                                user_action_epoch: ua1,
+                            },
+                            eq_lv.clone(),
+                        );
+                        drain(&mut rt2);
+                        let ua2 = rt2.note_user_action();
+                        let _ = rt2.handle_native_live_region_causal(
+                            &eatt.app,
+                            eatt.app_epoch,
+                            eatt.subscription_id,
+                            965,
+                            Admission::Ordinary,
+                            okur_runtime::document_sync::LiveRegionCausality::CausalEvent {
+                                event_seq: 2,
+                                user_action_epoch: ua2,
+                            },
+                            eq_lv,
+                        );
+                        drain(&mut rt2);
+                        edge_causal_equal_live =
+                            rt2.document_sync().metrics().causal_live_regions_spoken;
+
                         if let Some(rid) = find_button_rid(&snap.root, "Open Settings Dialog") {
                             if crate::scoped_reader::activate_scoped_web_node(edge_inc, false, &rid)
                             {
@@ -1096,7 +1208,52 @@ $form.Add_Shown({
                                         edge_inc, false,
                                     )
                                 {
-                                    edge_dialog_detected = after_dlg.active_dialog.is_some();
+                                    edge_dialog_detected = !after_dlg.active_dialogs.is_empty();
+                                    let d1: Vec<
+                                        okur_runtime::document_sync::ModalDialogDescriptor,
+                                    > = after_dlg
+                                        .active_dialogs
+                                        .iter()
+                                        .map(|(id, t)| {
+                                            okur_runtime::document_sync::ModalDialogDescriptor::new(
+                                                id.clone(),
+                                                t.clone(),
+                                            )
+                                        })
+                                        .collect();
+                                    let _ = rt2.handle_web_dialog_stack(eatt.app_epoch, &d1);
+                                    if let Some(nrid) = find_button_rid(
+                                        &after_dlg.root,
+                                        "Open Nested Confirm Dialog",
+                                    ) {
+                                        if crate::scoped_reader::activate_scoped_web_node(
+                                            edge_inc, false, &nrid,
+                                        ) {
+                                            std::thread::sleep(Duration::from_millis(250));
+                                            if let Ok(after_nested) =
+                                                crate::scoped_reader::observe_scoped_web_document(
+                                                    edge_inc, false,
+                                                )
+                                            {
+                                                edge_nested_dialog_depth =
+                                                    after_nested.active_dialogs.len();
+                                                let d2: Vec<
+                                                    okur_runtime::document_sync::ModalDialogDescriptor,
+                                                > = after_nested
+                                                    .active_dialogs
+                                                    .iter()
+                                                    .map(|(id, t)| {
+                                                        okur_runtime::document_sync::ModalDialogDescriptor::new(
+                                                            id.clone(),
+                                                            t.clone(),
+                                                        )
+                                                    })
+                                                    .collect();
+                                                let _ = rt2
+                                                    .handle_web_dialog_stack(eatt.app_epoch, &d2);
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1107,7 +1264,11 @@ $form.Add_Shown({
                             .iter()
                             .any(|r| r.text.contains(canary));
                         edge_canary_leaked = aom_leaked || speech_leaked;
-                        edge_passed = nav_ok && forms_on && browse_back && !edge_canary_leaked;
+                        edge_passed = nav_ok
+                            && forms_on
+                            && browse_back
+                            && !edge_canary_leaked
+                            && edge_causal_equal_live >= 2;
                     }
                     let _ = rt2.stop_normal();
                 }
@@ -1130,9 +1291,10 @@ $form.Add_Shown({
         && action_marker_written
         && protected_refused_in_review
         && stale_rejected
-        && !win_secret_leaked;
+        && !win_secret_leaked
+        && review_cache_hits > 0;
     println!(
-        "{{\"event\":\"windows_everyday_beta_lab\",\"winforms_passed\":{winforms_passed},\"saw_editor_text\":{saw_editor_text},\"parent_ok\":{parent_ok},\"saw_checkbox\":{saw_checkbox},\"saw_button\":{saw_button},\"action_marker_written\":{action_marker_written},\"protected_refused_in_review\":{protected_refused_in_review},\"stale_rejected\":{stale_rejected},\"win_secret_leaked\":{win_secret_leaked},\"review_uia_calls\":{review_calls},\"focus_read_p50_us\":{},\"focus_read_p95_us\":{},\"raw_uia_review_step_p50_us\":{},\"raw_uia_review_step_p95_us\":{},\"edge_ran\":{edge_ran},\"edge_passed\":{edge_passed},\"edge_nodes\":{edge_nodes},\"edge_walk_ms\":{edge_walk_ms},\"edge_protected_redacted\":{edge_protected},\"edge_live_regions\":{edge_live_regions},\"edge_dialog_detected\":{edge_dialog_detected},\"edge_canary_leaked\":{edge_canary_leaked}}}",
+        "{{\"event\":\"windows_everyday_beta_lab\",\"winforms_passed\":{winforms_passed},\"saw_editor_text\":{saw_editor_text},\"parent_ok\":{parent_ok},\"saw_checkbox\":{saw_checkbox},\"saw_button\":{saw_button},\"action_marker_written\":{action_marker_written},\"protected_refused_in_review\":{protected_refused_in_review},\"stale_rejected\":{stale_rejected},\"win_secret_leaked\":{win_secret_leaked},\"review_uia_calls\":{review_calls},\"review_cache_hits\":{review_cache_hits},\"review_cache_misses\":{review_cache_misses},\"review_stale_invalidations\":{review_stale_invalidations},\"focus_read_p50_us\":{},\"focus_read_p95_us\":{},\"raw_uia_review_step_p50_us\":{},\"raw_uia_review_step_p95_us\":{},\"edge_ran\":{edge_ran},\"edge_passed\":{edge_passed},\"edge_nodes\":{edge_nodes},\"edge_walk_ms\":{edge_walk_ms},\"edge_protected_redacted\":{edge_protected},\"edge_live_regions\":{edge_live_regions},\"edge_dialog_detected\":{edge_dialog_detected},\"edge_nested_dialog_depth\":{edge_nested_dialog_depth},\"edge_large_tree_nodes\":{edge_large_tree_nodes},\"edge_cursor_preserved\":{edge_cursor_preserved},\"edge_causal_equal_live\":{edge_causal_equal_live},\"edge_canary_leaked\":{edge_canary_leaked}}}",
         pct(&focus_us, 50),
         pct(&focus_us, 95),
         pct(&raw_step_us, 50),
