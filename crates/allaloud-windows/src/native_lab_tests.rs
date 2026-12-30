@@ -836,6 +836,9 @@ $form.Add_Shown({
     let mut edge_large_tree_nodes = 0usize;
     let mut edge_cursor_preserved = false;
     let mut edge_causal_equal_live = 0u64;
+    let mut edge_table_cell_nav_ok = false;
+    let mut edge_elements_list_ok = false;
+    let mut edge_virtual_find_ok = false;
     let mut edge_canary_leaked = false;
     let review_cache_hits = adapter.cache_hits();
     let review_cache_misses = adapter.cache_misses();
@@ -1073,6 +1076,125 @@ $form.Add_Shown({
                         drain(&mut rt2);
                         let browse_back = rt2.is_web_browse_mode();
 
+                        // Real Edge UIA table cell navigation, Elements List, and Unicode/RTL Find!
+                        rt2.engine_mut().cursor.move_to_start();
+                        let _ = rt2.handle_key_command_with_decision(
+                            eatt.app_epoch,
+                            eatt.target_generation,
+                            1,
+                            710,
+                            &KeyEvent::new(Key::Alpha('T'), Modifiers::none(), true),
+                        );
+                        drain(&mut rt2);
+                        let ctrl_alt = Modifiers {
+                            ctrl: true,
+                            alt: true,
+                            ..Modifiers::none()
+                        };
+                        let before_tbl = rt2.speech().sink().recorded.len();
+                        let _ = rt2.handle_key_command_with_decision(
+                            eatt.app_epoch,
+                            eatt.target_generation,
+                            1,
+                            720,
+                            &KeyEvent::new(Key::RightArrow, ctrl_alt, true),
+                        );
+                        let _ = rt2.handle_key_command_with_decision(
+                            eatt.app_epoch,
+                            eatt.target_generation,
+                            1,
+                            730,
+                            &KeyEvent::new(Key::DownArrow, ctrl_alt, true),
+                        );
+                        drain(&mut rt2);
+                        edge_table_cell_nav_ok =
+                            rt2.speech().sink().recorded.len() >= before_tbl + 2;
+
+                        let mut edge_elem_canary_leaked = false;
+                        let (_ed, emsgs) = rt2.open_elements_list(
+                            eatt.app_epoch,
+                            allaloud_runtime::web_dialogs::ElementCategory::Links,
+                        );
+                        drain(&mut rt2);
+                        if let Ok(json) = serde_json::to_string(&emsgs) {
+                            if json.contains(canary) {
+                                edge_elem_canary_leaked = true;
+                            }
+                        }
+                        if let Some(edlg) = rt2.web_tools().active_dialog_id() {
+                            let mut saw_links = false;
+                            for cat in allaloud_runtime::web_dialogs::ElementCategory::ALL {
+                                if let Some((_, msgs, _)) = rt2.handle_web_tool_ui_event(
+                                    &allaloud_ui_model::FromUi::DialogChanged {
+                                        id: edlg,
+                                        control: allaloud_runtime::web_dialogs::CTRL_ELEM_CATEGORY
+                                            .into(),
+                                        value: allaloud_ui_model::Value::Selected(cat.index()),
+                                    },
+                                ) {
+                                    drain(&mut rt2);
+                                    if let Ok(json) = serde_json::to_string(&msgs) {
+                                        if json.contains(canary) {
+                                            edge_elem_canary_leaked = true;
+                                        }
+                                        if cat
+                                            == allaloud_runtime::web_dialogs::ElementCategory::Links
+                                            && json.contains("Learn More")
+                                        {
+                                            saw_links = true;
+                                        }
+                                    }
+                                }
+                            }
+                            let _ = rt2.handle_web_tool_ui_event(
+                                &allaloud_ui_model::FromUi::DialogChanged {
+                                    id: edlg,
+                                    control: allaloud_runtime::web_dialogs::CTRL_ELEM_CATEGORY
+                                        .into(),
+                                    value: allaloud_ui_model::Value::Selected(
+                                        allaloud_runtime::web_dialogs::ElementCategory::Headings
+                                            .index(),
+                                    ),
+                                },
+                            );
+                            let jumped = rt2.handle_web_tool_ui_event(
+                                &allaloud_ui_model::FromUi::DialogPressed {
+                                    id: edlg,
+                                    control: "ok".into(),
+                                },
+                            );
+                            drain(&mut rt2);
+                            edge_elements_list_ok =
+                                saw_links
+                                    && jumped.is_some_and(|(_, _, act)| {
+                                        matches!(
+                                        act,
+                                        allaloud_runtime::web_dialogs::WebToolAction::FocusNative {
+                                            ..
+                                        }
+                                    )
+                                    })
+                                    && !edge_elem_canary_leaked;
+                        }
+
+                        rt2.engine_mut().cursor.move_to_start();
+                        let before_find = rt2.speech().sink().recorded.len();
+                        let _ = rt2.find_in_page(eatt.app_epoch, Some("שלום"), Some(false), true);
+                        let _ = rt2.find_in_page(eatt.app_epoch, Some("привет"), Some(false), true);
+                        let _ = rt2.find_in_page(eatt.app_epoch, Some(canary), Some(false), true);
+                        drain(&mut rt2);
+                        let fspeeches: Vec<&str> = rt2
+                            .speech()
+                            .sink()
+                            .recorded
+                            .get(before_find..)
+                            .unwrap_or(&[])
+                            .iter()
+                            .map(|r| r.text.as_str())
+                            .collect();
+                        edge_virtual_find_ok = fspeeches.iter().any(|s| s.contains("Match 1 of"))
+                            && fspeeches.iter().any(|s| s.contains("No matches"));
+
                         if let Some(rid) = find_button_rid(&snap.root, "Send Polite Update") {
                             let _ = crate::scoped_reader::activate_scoped_web_node(
                                 edge_inc, false, &rid,
@@ -1269,9 +1391,13 @@ $form.Add_Shown({
                             .sink()
                             .recorded
                             .iter()
-                            .any(|r| r.text.contains(canary));
+                            .any(|r| r.text.contains(canary))
+                            || edge_elem_canary_leaked;
                         edge_canary_leaked = aom_leaked || speech_leaked;
                         edge_passed = nav_ok
+                            && edge_table_cell_nav_ok
+                            && edge_elements_list_ok
+                            && edge_virtual_find_ok
                             && forms_on
                             && browse_back
                             && !edge_canary_leaked
@@ -1301,7 +1427,7 @@ $form.Add_Shown({
         && !win_secret_leaked
         && review_cache_hits > 0;
     println!(
-        "{{\"event\":\"windows_everyday_beta_lab\",\"winforms_passed\":{winforms_passed},\"saw_editor_text\":{saw_editor_text},\"parent_ok\":{parent_ok},\"saw_checkbox\":{saw_checkbox},\"saw_button\":{saw_button},\"action_marker_written\":{action_marker_written},\"protected_refused_in_review\":{protected_refused_in_review},\"stale_rejected\":{stale_rejected},\"win_secret_leaked\":{win_secret_leaked},\"review_uia_calls\":{review_calls},\"review_cache_hits\":{review_cache_hits},\"review_cache_misses\":{review_cache_misses},\"review_stale_invalidations\":{review_stale_invalidations},\"focus_read_p50_us\":{},\"focus_read_p95_us\":{},\"raw_uia_review_step_p50_us\":{},\"raw_uia_review_step_p95_us\":{},\"edge_ran\":{edge_ran},\"edge_passed\":{edge_passed},\"edge_nodes\":{edge_nodes},\"edge_walk_ms\":{edge_walk_ms},\"edge_protected_redacted\":{edge_protected},\"edge_live_regions\":{edge_live_regions},\"edge_dialog_detected\":{edge_dialog_detected},\"edge_nested_dialog_depth\":{edge_nested_dialog_depth},\"edge_large_tree_nodes\":{edge_large_tree_nodes},\"edge_cursor_preserved\":{edge_cursor_preserved},\"edge_causal_equal_live\":{edge_causal_equal_live},\"edge_canary_leaked\":{edge_canary_leaked}}}",
+        "{{\"event\":\"windows_everyday_beta_lab\",\"winforms_passed\":{winforms_passed},\"saw_editor_text\":{saw_editor_text},\"parent_ok\":{parent_ok},\"saw_checkbox\":{saw_checkbox},\"saw_button\":{saw_button},\"action_marker_written\":{action_marker_written},\"protected_refused_in_review\":{protected_refused_in_review},\"stale_rejected\":{stale_rejected},\"win_secret_leaked\":{win_secret_leaked},\"review_uia_calls\":{review_calls},\"review_cache_hits\":{review_cache_hits},\"review_cache_misses\":{review_cache_misses},\"review_stale_invalidations\":{review_stale_invalidations},\"focus_read_p50_us\":{},\"focus_read_p95_us\":{},\"raw_uia_review_step_p50_us\":{},\"raw_uia_review_step_p95_us\":{},\"edge_ran\":{edge_ran},\"edge_passed\":{edge_passed},\"edge_nodes\":{edge_nodes},\"edge_walk_ms\":{edge_walk_ms},\"edge_protected_redacted\":{edge_protected},\"edge_table_cell_nav_ok\":{edge_table_cell_nav_ok},\"edge_elements_list_ok\":{edge_elements_list_ok},\"edge_virtual_find_ok\":{edge_virtual_find_ok},\"edge_live_regions\":{edge_live_regions},\"edge_dialog_detected\":{edge_dialog_detected},\"edge_nested_dialog_depth\":{edge_nested_dialog_depth},\"edge_large_tree_nodes\":{edge_large_tree_nodes},\"edge_cursor_preserved\":{edge_cursor_preserved},\"edge_causal_equal_live\":{edge_causal_equal_live},\"edge_canary_leaked\":{edge_canary_leaked}}}",
         pct(&focus_us, 50),
         pct(&focus_us, 95),
         pct(&raw_step_us, 50),

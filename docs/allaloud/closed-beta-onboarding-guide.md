@@ -88,8 +88,12 @@ Press **Command Reference** inside AllAloud Control Center anytime to review sho
 | Stop speech & Say All immediately | `Control` | `Control` |
 | Read window title / focus / window | `Ctrl+Shift+Cmd + T / Tab / B` | `SR + T / Tab / B` |
 | Read line / selection / Say All | `Ctrl+Shift+Cmd + I / S / A` | `SR + Up / Shift+Down / Down` |
-| Faster / Slower speech rate (live) | `Ctrl+Shift+Cmd + ] / [` | `Ctrl+Alt + PageUp / PageDown` |
+| Faster / Slower speech rate (live + synced) | `Ctrl+Shift+Cmd + ] / [` | `Ctrl+Alt + PageUp / PageDown` |
 | Local time (2x for date) / Web page summary | `Ctrl+Shift+Cmd + D / G` | `SR + F12 / SR + Ctrl+I` |
+| Web Elements List (6 categories + filter) | `Ctrl+Shift+Cmd + E` | `SR + F7` (`F6` Headings, `F5` Forms) |
+| AllAloud Virtual Find in page (EN/HE/RU) | `Ctrl+Shift+Cmd + F` | `SR + Ctrl + F` |
+| Virtual Find Next / Previous match | `Ctrl+Shift+Cmd + J / U` | `SR + F3 / SR + Shift+F3` |
+| Semantic Table cell / edge / first+last / current | `Ctrl+Opt + Arrows / Shift+Arrows / Home+End / C` | `Ctrl+Alt + Arrows / Shift+Arrows / Home+End / Numpad5` |
 | Object Review: Parent / First Child | `Ctrl+Shift+Cmd + Up / Down` | `SR + Alt + Up / Down` |
 | Object Review: Prev / Next Sibling | `Ctrl+Shift+Cmd + Left / Right` | `SR + Alt + Left / Right` |
 | Object Review: Next / Prev / Current | `Ctrl+Shift+Cmd + N / V / O` | `SR + Alt + N / P / Space` |
@@ -98,7 +102,7 @@ Press **Command Reference** inside AllAloud Control Center anytime to review sho
 | Spoken command help | `Ctrl+Shift+Cmd + H` | `SR + F1` (or `SR + H`) |
 | Emergency Stop (fail-open) | `Ctrl+Shift+Cmd + Escape` | `Ctrl+Alt+Shift+Esc` (or `SR+Shift+Esc`) |
 
-**Web Browse Mode (Chrome/WebKit & Edge/Chromium):** `Up`/`Down` lines; `H`/`Shift+H`/`1–6` headings; `U`/`V` unvisited/visited links; `R`/`Q` landmarks/main; `B` button; `F` form field; `E` edit; `X` checkbox; `C` combo box; `A` radio; `T` table; `L`/`I` list/item; `Enter`/`Space` activate or enter Forms mode; `Escape` return to Browse mode.
+**Web Browse Mode (Chrome/WebKit & Edge/Chromium):** `Up`/`Down` lines; `H`/`Shift+H`/`1–6` headings; `U`/`V` unvisited/visited links; `R`/`Q` landmarks/main; `B` button; `F` form field; `E` edit; `X` checkbox; `C` combo box; `A` radio; `T` table; `L`/`I` list/item; `Enter`/`Space` activate or enter Forms mode; `Escape` return to Browse mode. Native browser `Cmd+F` (macOS) and `Ctrl+F` (Windows) always pass through untouched.
 
 ---
 
@@ -117,7 +121,7 @@ Press **Command Reference** inside AllAloud Control Center anytime to review sho
 2. **Start & OS Menus (2 min):** Click **Start AllAloud Session** (*"AllAloud started"*). Navigate macOS menu bar (`Ctrl+F2`) or Windows Start Menu / app menus (`Alt`). Confirm prompt speech and instant `Control` stop.
 3. **TextEdit / Notepad & EN/HE/RU (3 min):** Type two lines (optionally English, Hebrew `שלום עולם`, and Russian `Привет мир`). Verify character/word/line/selection/delete reading and interruptible Say All.
 4. **Object Review (3 min):** Step Parent, Child, Sibling, and Next/Previous Object in an ordinary app window without moving keyboard focus; activate a safe button semantically.
-5. **Web Browsing (4 min):** In Chrome (macOS) or Edge (Windows), test headings (`H`), links (`U`), buttons (`B`), tables (`T`), lists (`L`), Forms mode (`Enter` → type → `Escape`), dialogs/live updates, and verify a password box stays silent.
+5. **Web Browsing, Elements List, Find & Tables (4 min):** In Chrome (macOS) or Edge (Windows), test headings (`H`), links (`U`), buttons (`B`), **Elements List** (`Ctrl+Shift+Cmd+E` / `SR+F7` — filter, Enter to jump without accidental activation, Escape to restore), **Virtual Find** (`Ctrl+Shift+Cmd+F` / `SR+Ctrl+F` — try EN/HE/RU text and Next/Prev wrap, confirm `Cmd+F`/`Ctrl+F` passes through to the browser), **Tables** (`T` + `Ctrl+Option+Arrows` / `Ctrl+Alt+Arrows` cell & header reading), Forms mode (`Enter` → type → `Escape`), dialogs/live updates, and verify a password box stays silent.
 6. **Emergency Stop & Clean Exit (1 min):** Trigger Emergency Stop mid-speech; confirm instant silence, normal keyboard pass-through, and clean exit with zero leftover processes.
 
 **Optional Everyday Tasks:** Switch rapidly between two browser tabs, adjust speech rate or voice via **Apply** mid-session, and (on macOS) try real Safari and report any issues.

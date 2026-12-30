@@ -2,7 +2,7 @@
 //! exception-contained AppKit bridge only renders state and reports events.
 use allaloud_core::settings::multilingual::{Language as ConfigLanguage, Provider};
 use allaloud_macos::runtime_adapter::MacAvSpeechMode;
-use allaloud_macos_ui::live_runtime::MacLiveRuntimeControl;
+use allaloud_macos_ui::live_runtime::{MacLiveRuntimeControl, MacRuntimeUiEvent};
 use allaloud_macos_ui::preview::{IsolatedProfile, Preview};
 use allaloud_macos_ui::wire::{read_frame, WireError, WireState, MAX_FRAME_BYTES};
 use allaloud_runtime::lifecycle::SessionOwnerRegistry;
@@ -13,12 +13,14 @@ use allaloud_runtime::settings_controller::{
 use allaloud_runtime::speech::multilingual::{
     classify_macos_avspeech_availability, OwnedCatalogVoice,
 };
+use allaloud_runtime::web_dialogs::TOOL_DIALOG_ID_BASE;
 use allaloud_ui_model::{decode, encode, FromUi, ToUi};
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr};
 use std::io::{self, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
+use std::sync::{mpsc, Arc};
 
 type VoiceListCb =
     extern "C" fn(*const c_char, *const c_char, *const c_char, bool, bool, *mut c_void);
@@ -40,9 +42,15 @@ extern "C" {
     fn aa_ui_apply(bytes: *const u8, len: usize) -> bool;
     fn aa_ui_stop();
     fn aa_ui_eof();
+    fn aa_ui_notify_runtime_ui();
     fn aa_ui_list_voices(cb: VoiceListCb, ctx: *mut c_void);
     fn aa_ui_ax_is_trusted() -> bool;
     fn aa_ui_audit_dialog_a11y(bytes: *const u8, len: usize, out: *mut RawA11yAuditResult) -> bool;
+    fn aa_ui_audit_tool_dialog_a11y(
+        bytes: *const u8,
+        len: usize,
+        out: *mut RawA11yAuditResult,
+    ) -> bool;
 }
 
 fn build_macos_readiness(
@@ -138,6 +146,7 @@ enum Mode {
 struct State {
     wire: WireState,
     mode: Mode,
+    runtime_ui_rx: Option<mpsc::Receiver<MacRuntimeUiEvent>>,
 }
 
 thread_local! {
@@ -204,6 +213,19 @@ impl State {
                     // Independent preview window only, never a reader stop.
                     // SAFETY: callback is on the native main thread.
                     unsafe { aa_ui_stop() };
+                    return true;
+                }
+                let is_tool_dialog = matches!(
+                    event,
+                    FromUi::DialogChanged { id, .. }
+                        | FromUi::DialogPressed { id, .. }
+                        | FromUi::DialogClosed { id }
+                        | FromUi::DialogShown { id }
+                        | FromUi::DialogKey { id, .. }
+                        if *id >= TOOL_DIALOG_ID_BASE
+                );
+                if is_tool_dialog {
+                    let _ = preview.route_tool_ui_event(event);
                     return true;
                 }
                 let responses = preview.event(event);
@@ -286,6 +308,35 @@ unsafe extern "C" fn aa_ui_event(bytes: *const u8, len: usize) -> bool {
     with_state(|state| state.native_event(&event))
 }
 
+#[no_mangle]
+extern "C" fn aa_ui_drain_runtime_ui() {
+    let _ = with_state(|state| {
+        let mut pending = Vec::new();
+        if let Some(ref rx) = state.runtime_ui_rx {
+            while let Ok(ev) = rx.try_recv() {
+                pending.push(ev);
+            }
+        }
+        for ev in pending {
+            match ev {
+                MacRuntimeUiEvent::ToUi(msg) => {
+                    let _ = state.apply(msg);
+                }
+                MacRuntimeUiEvent::LiveVoiceRate(voice) => {
+                    let updates = match &mut state.mode {
+                        Mode::Preview(preview) => preview.sync_live_voice_rate(&voice),
+                        Mode::Host => Vec::new(),
+                    };
+                    for msg in updates {
+                        let _ = state.apply(msg);
+                    }
+                }
+            }
+        }
+        true
+    });
+}
+
 fn input_worker() {
     let mut input = io::stdin().lock();
     loop {
@@ -312,7 +363,7 @@ pub fn run() -> i32 {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
     let mode = match first.as_deref().and_then(|value| value.to_str()) {
-        None if first.is_none() => Mode::Host,
+        None if first.is_none() => (Mode::Host, None),
         None => return 2,
         Some("--settings-preview") | Some("--control-center") | Some("--private-beta") => {
             let live_beta = first
@@ -351,7 +402,8 @@ pub fn run() -> i32 {
             };
             let catalog = enumerate_macos_local_catalog();
             let reg = SessionOwnerRegistry::new();
-            if live_beta {
+            let (mode, runtime_ui_rx) = if live_beta {
+                let (ui_tx, ui_rx) = mpsc::sync_channel::<MacRuntimeUiEvent>(64);
                 let mut rt_ctrl = MacLiveRuntimeControl::new(
                     "macOS AllAloud Private Beta",
                     profile.is_some(),
@@ -359,23 +411,37 @@ pub fn run() -> i32 {
                     None,
                     reg,
                 );
+                rt_ctrl.set_ui_bridge(
+                    ui_tx,
+                    Arc::new(|| {
+                        // SAFETY: dispatches main-queue drain callback cleanly.
+                        unsafe { aa_ui_notify_runtime_ui() };
+                    }),
+                );
                 let readiness = rt_ctrl.recheck_readiness();
-                Mode::Preview(Box::new(Preview::with_catalog_readiness_and_control(
-                    profile,
-                    catalog,
-                    readiness,
-                    Some(Box::new(rt_ctrl)),
-                )))
+                (
+                    Mode::Preview(Box::new(Preview::with_catalog_readiness_and_control(
+                        profile,
+                        catalog,
+                        readiness,
+                        Some(Box::new(rt_ctrl)),
+                    ))),
+                    Some(ui_rx),
+                )
             } else {
                 let (_ax, readiness) = build_macos_readiness(&catalog, profile.is_some());
                 let rt_ctrl = SingleOwnerTestSessionControl::new("macOS isolated preview", reg);
-                Mode::Preview(Box::new(Preview::with_catalog_readiness_and_control(
-                    profile,
-                    catalog,
-                    Some(readiness),
-                    Some(Box::new(rt_ctrl)),
-                )))
-            }
+                (
+                    Mode::Preview(Box::new(Preview::with_catalog_readiness_and_control(
+                        profile,
+                        catalog,
+                        Some(readiness),
+                        Some(Box::new(rt_ctrl)),
+                    ))),
+                    None,
+                )
+            };
+            (mode, runtime_ui_rx)
         }
         Some("--headless-check") if args.next().is_none() => {
             return run_headless_check();
@@ -386,11 +452,13 @@ pub fn run() -> i32 {
         }
         Some(_) => return 2,
     };
+    let (mode, runtime_ui_rx) = mode;
     let preview = matches!(mode, Mode::Preview(_));
     STATE.with(|state| {
         *state.borrow_mut() = Some(State {
             wire: WireState::default(),
             mode,
+            runtime_ui_rx,
         })
     });
     if !preview
@@ -433,6 +501,9 @@ fn run_headless_check() -> i32 {
     let mut wire_ok = false;
     let mut readiness_ok = false;
     let mut a11y_audit = RawA11yAuditResult::default();
+    let mut elements_a11y_audit = RawA11yAuditResult::default();
+    let mut find_a11y_audit = RawA11yAuditResult::default();
+    let mut tool_dialogs_wire_ok = false;
     let mut runtime_control_ok = false;
     let mut live_runtime_ok = false;
     let mut persist_ok = false;
@@ -485,6 +556,73 @@ fn run_headless_check() -> i32 {
                         .any(|c| c.id == "runtime.emergency_stop");
             }
             wire_ok = wire.incoming(show).is_ok();
+            // Offscreen AppKit accessibility & wire audit for floating Elements List and Virtual Find.
+            {
+                use allaloud_core::aom::{AomNode, Role};
+                use allaloud_core::{VirtualBuffer, VirtualCursor};
+                use allaloud_runtime::l10n::UiLocale;
+                use allaloud_runtime::lifecycle::AppIdentity;
+                use allaloud_runtime::web_dialogs::{ElementCategory, WebToolDialogHost};
+
+                let mut page = AomNode::new(1, Role::Document).with_name("Headless Fixture");
+                page.children
+                    .push(AomNode::new(2, Role::Heading { level: 1 }).with_name("Overview"));
+                page.children
+                    .push(AomNode::new(3, Role::Button).with_name("Continue"));
+                let cursor = VirtualCursor::new(VirtualBuffer::from_aom(&page));
+                let app = AppIdentity {
+                    pid: std::process::id(),
+                    launch_epoch_ms: 1,
+                    app_id: "HeadlessBrowser".into(),
+                };
+                let mut tools = WebToolDialogHost::default();
+                let elem_out = tools.open_elements_list(
+                    app.clone(),
+                    1,
+                    None,
+                    1,
+                    &cursor,
+                    ElementCategory::Headings,
+                    UiLocale::En,
+                );
+                let mut elem_wire = false;
+                for msg in elem_out.ui_messages {
+                    if let ToUi::DialogShow { .. } = &msg {
+                        if let Ok(json) = encode(&msg) {
+                            // SAFETY: offscreen AppKit NSTableView/SearchBox accessibility audit.
+                            let _ = unsafe {
+                                aa_ui_audit_tool_dialog_a11y(
+                                    json.as_ptr(),
+                                    json.len(),
+                                    &mut elements_a11y_audit,
+                                )
+                            };
+                        }
+                    }
+                    elem_wire = wire.incoming(msg).is_ok();
+                }
+                let find_out = tools.open_virtual_find(app, 1, None, 1, &cursor, UiLocale::En);
+                let mut find_wire = false;
+                for msg in find_out.ui_messages {
+                    if let ToUi::DialogShow { .. } = &msg {
+                        if let Ok(json) = encode(&msg) {
+                            // SAFETY: offscreen AppKit Virtual Find accessibility audit.
+                            let _ = unsafe {
+                                aa_ui_audit_tool_dialog_a11y(
+                                    json.as_ptr(),
+                                    json.len(),
+                                    &mut find_a11y_audit,
+                                )
+                            };
+                        }
+                    }
+                    find_wire = wire.incoming(msg).is_ok();
+                }
+                for msg in tools.close_active() {
+                    let _ = wire.incoming(msg);
+                }
+                tool_dialogs_wire_ok = elem_wire && find_wire;
+            }
             // Exercise opt-in off by default -> re-check (stays off!) -> live start ->
             // Apply live reload -> stop -> restart -> emergency stop.
             let starts_off =
@@ -598,16 +736,21 @@ fn run_headless_check() -> i32 {
     let _ = std::fs::remove_dir_all(&dir);
     let passed = local_count > 0
         && wire_ok
+        && tool_dialogs_wire_ok
         && readiness_ok
         && a11y_audit.passed
+        && elements_a11y_audit.passed
+        && find_a11y_audit.passed
         && runtime_control_ok
         && live_runtime_ok
         && persist_ok
         && simultaneous_refused
         && corrupt_preserved;
     println!(
-        "{{\"event\":\"macos_ui_headless_check\",\"passed\":{passed},\"ax_trusted\":{ax_trusted},\"local_voices\":{local_count},\"wire_ok\":{wire_ok},\"readiness_ok\":{readiness_ok},\"a11y_audit_passed\":{},\"a11y_total_controls\":{},\"a11y_focusable_controls\":{},\"a11y_unlabeled_focusable\":{},\"runtime_control_ok\":{runtime_control_ok},\"live_runtime_ok\":{live_runtime_ok},\"persist_ok\":{persist_ok},\"simultaneous_refused\":{simultaneous_refused},\"corrupt_preserved\":{corrupt_preserved}}}",
+        "{{\"event\":\"macos_ui_headless_check\",\"passed\":{passed},\"ax_trusted\":{ax_trusted},\"local_voices\":{local_count},\"wire_ok\":{wire_ok},\"tool_dialogs_wire_ok\":{tool_dialogs_wire_ok},\"readiness_ok\":{readiness_ok},\"a11y_audit_passed\":{},\"elements_a11y_passed\":{},\"find_a11y_passed\":{},\"a11y_total_controls\":{},\"a11y_focusable_controls\":{},\"a11y_unlabeled_focusable\":{},\"runtime_control_ok\":{runtime_control_ok},\"live_runtime_ok\":{live_runtime_ok},\"persist_ok\":{persist_ok},\"simultaneous_refused\":{simultaneous_refused},\"corrupt_preserved\":{corrupt_preserved}}}",
         a11y_audit.passed,
+        elements_a11y_audit.passed,
+        find_a11y_audit.passed,
         a11y_audit.total_controls,
         a11y_audit.focusable_controls,
         a11y_audit.unlabeled_focusable,

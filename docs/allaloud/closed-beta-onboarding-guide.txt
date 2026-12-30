@@ -128,9 +128,12 @@ You can also open "Command Reference" inside AllAloud Control Center anytime.
 - Ctrl+Shift+Cmd + I           Read current line
 - Ctrl+Shift+Cmd + S           Read current selection
 - Ctrl+Shift+Cmd + A           Say All (continuous reading from cursor)
-- Ctrl+Shift+Cmd + ] / [       Faster / Slower speech rate (live)
+- Ctrl+Shift+Cmd + ] / [       Faster / Slower speech rate (live + synced)
 - Ctrl+Shift+Cmd + D           Local time (press twice quickly for date)
 - Ctrl+Shift+Cmd + G           Web page summary (headings/links/tables)
+- Ctrl+Shift+Cmd + E           Web Elements List (Headings/Links/Landmarks/Forms/Buttons/Tables)
+- Ctrl+Shift+Cmd + F           AllAloud Virtual Find in page (EN/HE/RU; browser Cmd+F passes through)
+- Ctrl+Shift+Cmd + J / U       Virtual Find Next / Previous match
 - Ctrl+Shift+Cmd + Up / Down   Object Review: Parent / First child
 - Ctrl+Shift+Cmd + Left/Right  Object Review: Previous / Next sibling
 - Ctrl+Shift+Cmd + N / V / O   Object Review: Next / Previous / Current object
@@ -147,9 +150,12 @@ You can also open "Command Reference" inside AllAloud Control Center anytime.
 - SR + Up                      Read current line
 - SR + Shift + Down            Read current selection
 - SR + Down                    Say All (continuous reading from cursor)
-- Ctrl+Alt + PageUp / PageDown Faster / Slower speech rate (live)
+- Ctrl+Alt + PageUp / PageDown Faster / Slower speech rate (live + synced)
 - SR + F12                     Local time (press twice quickly for date)
 - SR + Ctrl + I                Web page summary (headings/links/tables)
+- SR + F7 (F6 Headings, F5 Forms) Web Elements List (6 categories + filter)
+- SR + Ctrl + F                AllAloud Virtual Find in page (EN/HE/RU; browser Ctrl+F passes through)
+- SR + F3 / SR + Shift + F3    Virtual Find Next / Previous match
 - SR + Alt + Up / Down         Object Review: Parent / First child
 - SR + Alt + Left / Right      Object Review: Previous / Next sibling
 - SR + Alt + N / P / Space     Object Review: Next / Previous / Current object
@@ -166,7 +172,9 @@ You can also open "Command Reference" inside AllAloud Control Center anytime.
 - R / Q                        Next landmark / main landmark
 - B / F / E / X / C / A        Button / Form field / Edit / Checkbox / Combo / Radio
 - T / L / I                    Table / List / List item
-- Ctrl+Alt + Arrows            Move between table cells (Windows)
+- Ctrl+Option + Arrows (macOS) / Ctrl+Alt + Arrows (Windows):
+                               Move table cells (add Shift for row/col edges;
+                               Home/End for first/last cell; C or Numpad5 for current cell)
 - Enter / Space                Activate link/button, or enter Forms mode on input
 - Escape                       Exit Forms mode back to Browse mode
 
@@ -219,14 +227,20 @@ Step 4 (3 min) — Object Review Cursor:
 - Expected: Announces name, role, and state without moving keyboard focus.
   Test activating a safe button via Object Review Activate.
 
-Step 5 (4 min) — Web Browsing (Chrome on macOS; Edge on Windows):
-- Open a normal news/article/form webpage (or the included local HTML fixture).
+Step 5 (4 min) — Web Browsing, Elements List, Virtual Find, and Tables:
+- Open a normal news/article/form webpage (or the included local HTML fixture)
+  in Chrome (macOS) or Edge (Windows).
 - Press H (headings), U (links), B (buttons), T (tables), L (lists).
-- Press Enter on a search/text box to enter Forms mode, type text, press Escape
-  to return to Browse mode. Open and close a web dialog or trigger a status
-  update if present.
-- Test a password box on any login form (without entering a real password):
-  Expected: Completely silent; typing passes through untouched.
+- Open Elements List (Ctrl+Shift+Cmd+E on macOS; SR+F7 on Windows): switch
+  categories, type to filter, press Enter to jump (does not click accidentally),
+  or Escape to restore prior focus.
+- Open AllAloud Virtual Find (Ctrl+Shift+Cmd+F on macOS; SR+Ctrl+F on Windows):
+  search text (EN/HE/RU), step Next/Previous with wrap notice, and verify that
+  browser Cmd+F / Ctrl+F still opens the browser's own Find bar untouched.
+- Inside a table, move cells with Ctrl+Option+Arrows (macOS) or Ctrl+Alt+Arrows
+  (Windows) and confirm headers/dimensions announce accurately.
+- Enter Forms mode on a text field (Enter), type, press Escape back to Browse
+  mode, and confirm a password field remains strictly silent.
 
 Step 6 (1 min) — Emergency Stop and Clean Exit:
 - Trigger Emergency Stop while speech is active.

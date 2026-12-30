@@ -16,7 +16,7 @@
 use allaloud_core::aom::Role;
 use allaloud_core::event::{MenuEvent, TextContext};
 use allaloud_core::settings::multilingual::Language as ConfigLanguage;
-use allaloud_core::settings::Settings;
+use allaloud_core::settings::{Settings, VoiceSettings};
 use allaloud_macos::catalog::enumerate_native_catalog;
 use allaloud_macos::commands::{passive_edit, passive_typed_key, BrowseCommand, Command};
 use allaloud_macos::reader_native::{
@@ -40,11 +40,21 @@ use allaloud_runtime::settings_controller::{
 use allaloud_runtime::speech::multilingual::{
     Admission, MultilingualSpeechPipeline, OwnedCatalogVoice, SpeechKind,
 };
+use allaloud_runtime::web_dialogs::{ElementCategory, WebToolAction};
 use allaloud_runtime::SessionGate;
+use allaloud_ui_model::{FromUi, ToUi};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+/// Outbound updates emitted by the live macOS runtime worker for the AppKit
+/// main thread (floating web tool dialogs + live speech-rate persistence sync).
+#[derive(Debug, Clone)]
+pub enum MacRuntimeUiEvent {
+    ToUi(ToUi),
+    LiveVoiceRate(VoiceSettings),
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FocusSignature {
@@ -108,6 +118,7 @@ fn is_editable_ax_role(role: &str) -> bool {
 
 enum WorkerCommand {
     ReloadSettings(Box<Settings>),
+    ToolUiEvent(FromUi),
     StopNormal,
 }
 
@@ -135,6 +146,8 @@ pub struct MacLiveRuntimeControl {
     active: Option<ActiveWorker>,
     test_voice_cancel: Option<Arc<AtomicBool>>,
     next_session_id: u64,
+    ui_out_tx: Option<mpsc::SyncSender<MacRuntimeUiEvent>>,
+    ui_notify: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Test/fault-injection hook: when set, delays worker teardown to verify
     /// independent emergency stop still recovers fail-open immediately.
     wedge_teardown_ms: u64,
@@ -158,10 +171,23 @@ impl MacLiveRuntimeControl {
             active: None,
             test_voice_cancel: None,
             next_session_id: 1,
+            ui_out_tx: None,
+            ui_notify: None,
             wedge_teardown_ms: 0,
         };
         let _ = ctrl.recheck_readiness();
         ctrl
+    }
+
+    /// Connect the AppKit main-thread bridge so live web tool panels (Elements
+    /// List, Virtual Find) and live speech-rate adjustments synchronize cleanly.
+    pub fn set_ui_bridge(
+        &mut self,
+        tx: mpsc::SyncSender<MacRuntimeUiEvent>,
+        notify: Arc<dyn Fn() + Send + Sync>,
+    ) {
+        self.ui_out_tx = Some(tx);
+        self.ui_notify = Some(notify);
     }
 
     fn cancel_pending_test_voice(&mut self) {
@@ -254,7 +280,7 @@ impl MacLiveRuntimeControl {
                 }
             ),
             shortcuts_and_recovery:
-                "Shortcuts: Control stops speech. Ctrl+Shift+Cmd + T Title, Tab Focus, I Line, A Say All, Arrows/N/V Review objects, Return Activate, Z Browse/Forms mode, H Help, Esc Emergency Stop."
+                "Shortcuts: Control stops speech. Ctrl+Shift+Cmd + T Title, Tab Focus, I Line, A Say All, E Elements List, F Virtual Find, J/U Find Next/Prev, ]/[ Rate, D Time/Date, G Page Summary, Arrows/N/V Review objects, Return Activate, Z Browse/Forms mode, H Help, Esc Emergency Stop."
                     .into(),
             unsupported_notice:
                 "Off by default: fail-open keyboard safety, silent on passwords/Secure Input, no Screen Recording, no login auto-start, and no online-only voices."
@@ -500,10 +526,21 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
         let scope_pid = self.scope_pid;
         let initial_settings = settings.clone();
         let wedge_ms = self.wedge_teardown_ms;
+        let ui_out_tx = self.ui_out_tx.clone();
+        let ui_notify = self.ui_notify.clone();
 
         let handle = match thread::Builder::new()
             .name("allaloud-macos-runtime".into())
             .spawn(move || {
+                let emit_ui = |ev: MacRuntimeUiEvent| {
+                    if let Some(ref tx) = ui_out_tx {
+                        if tx.try_send(ev).is_ok() {
+                            if let Some(ref n) = ui_notify {
+                                n();
+                            }
+                        }
+                    }
+                };
                 let sink = match MacAvSpeechSink::new(speech_mode) {
                     Ok(s) => {
                         s.set_wake(wake_clone.clone());
@@ -642,6 +679,47 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                             WorkerCommand::ReloadSettings(new_settings) => {
                                 let _ = rt.reload_full_settings(&new_settings);
                             }
+                            WorkerCommand::ToolUiEvent(ui_ev) => {
+                                if let Some((_disp, ui_msgs, action)) =
+                                    rt.handle_web_tool_ui_event(&ui_ev)
+                                {
+                                    for msg in ui_msgs {
+                                        emit_ui(MacRuntimeUiEvent::ToUi(msg));
+                                    }
+                                    if let Some(att) = rt.active_attachment().cloned() {
+                                        if let Ok(pid_i32) = i32::try_from(att.app.pid) {
+                                            match action {
+                                                WebToolAction::FocusNative {
+                                                    macos_element_hash: Some(hash),
+                                                    ..
+                                                } => {
+                                                    ax_reads_clone.fetch_add(1, Ordering::Relaxed);
+                                                    let _ = scoped_focus_element(
+                                                        pid_i32,
+                                                        att.app.launch_epoch_ms,
+                                                        hash,
+                                                    );
+                                                }
+                                                WebToolAction::ActivateNative {
+                                                    macos_element_hash: Some(hash),
+                                                    ..
+                                                } => {
+                                                    ax_reads_clone.fetch_add(1, Ordering::Relaxed);
+                                                    if scoped_press(
+                                                        pid_i32,
+                                                        att.app.launch_epoch_ms,
+                                                        hash,
+                                                    ) {
+                                                        web_refresh_requested = true;
+                                                    }
+                                                }
+                                                _ => {}
+                                            }
+                                        }
+                                    }
+                                    ev_clone.fetch_add(1, Ordering::AcqRel);
+                                }
+                            }
                         }
                     }
 
@@ -664,16 +742,22 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                             }
                             TapSignalKind::Command(Command::CommandHelp) => {
                                 let _ = rt.announce_session_status(
-                                    "AllAloud commands: Control stops speech. Control Shift Command with T title, Tab focus, I line, S selection, A say all, right or left bracket faster or slower rate, D time or date, G page summary, arrows or N and V review objects, Return activate, Z browse mode, Escape emergency stop.",
+                                    "AllAloud commands: Control stops speech. Control Shift Command with T title, Tab focus, I line, S selection, A say all, E elements list, F virtual find, J and U find next or previous, right or left bracket faster or slower rate, D time or date, G page summary, arrows or N and V review objects, Return activate, Z browse mode, Escape emergency stop.",
                                 );
                                 ev_clone.fetch_add(1, Ordering::AcqRel);
                             }
                             TapSignalKind::Command(Command::RateFaster) => {
-                                let _ = rt.adjust_speech_rate(2);
+                                let (_disp, updated) = rt.adjust_speech_rate_with_settings(2);
+                                if let Some(voice) = updated {
+                                    emit_ui(MacRuntimeUiEvent::LiveVoiceRate(voice));
+                                }
                                 ev_clone.fetch_add(1, Ordering::AcqRel);
                             }
                             TapSignalKind::Command(Command::RateSlower) => {
-                                let _ = rt.adjust_speech_rate(-2);
+                                let (_disp, updated) = rt.adjust_speech_rate_with_settings(-2);
+                                if let Some(voice) = updated {
+                                    emit_ui(MacRuntimeUiEvent::LiveVoiceRate(voice));
+                                }
                                 ev_clone.fetch_add(1, Ordering::AcqRel);
                             }
                             TapSignalKind::Command(Command::TimeOrDate) => {
@@ -683,6 +767,37 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                             TapSignalKind::Command(Command::PageSummary) => {
                                 let _ = rt.announce_page_summary();
                                 ev_clone.fetch_add(1, Ordering::AcqRel);
+                            }
+                            TapSignalKind::Command(Command::ElementsList) => {
+                                if let Some(att) = rt.active_attachment().cloned() {
+                                    let (_disp, ui_msgs) = rt
+                                        .open_elements_list(att.app_epoch, ElementCategory::Headings);
+                                    for msg in ui_msgs {
+                                        emit_ui(MacRuntimeUiEvent::ToUi(msg));
+                                    }
+                                    ev_clone.fetch_add(1, Ordering::AcqRel);
+                                }
+                            }
+                            TapSignalKind::Command(Command::VirtualFind) => {
+                                if let Some(att) = rt.active_attachment().cloned() {
+                                    let (_disp, ui_msgs) = rt.open_virtual_find(att.app_epoch);
+                                    for msg in ui_msgs {
+                                        emit_ui(MacRuntimeUiEvent::ToUi(msg));
+                                    }
+                                    ev_clone.fetch_add(1, Ordering::AcqRel);
+                                }
+                            }
+                            TapSignalKind::Command(Command::FindNext) => {
+                                if let Some(att) = rt.active_attachment().cloned() {
+                                    let _ = rt.find_in_page(att.app_epoch, None, None, true);
+                                    ev_clone.fetch_add(1, Ordering::AcqRel);
+                                }
+                            }
+                            TapSignalKind::Command(Command::FindPrev) => {
+                                if let Some(att) = rt.active_attachment().cloned() {
+                                    let _ = rt.find_in_page(att.app_epoch, None, None, false);
+                                    ev_clone.fetch_add(1, Ordering::AcqRel);
+                                }
                             }
                             TapSignalKind::Command(Command::ToggleBrowseMode) => {
                                 let _ = rt.toggle_web_browse_mode();
@@ -708,13 +823,31 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                                         continue;
                                     }
                                     if cmd.needs_text() {
+                                        let mut protected_abort = false;
                                         if let Ok(pid_i32) = i32::try_from(att.app.pid) {
                                             let req_fg = scope_pid.is_none();
                                             ax_reads_clone.fetch_add(1, Ordering::Relaxed);
-                                            if let Ok(snap) =
-                                                scoped_read(pid_i32, att.app.launch_epoch_ms, req_fg)
-                                            {
-                                                if !snap.is_protected {
+                                            match scoped_read(
+                                                pid_i32,
+                                                att.app.launch_epoch_ms,
+                                                req_fg,
+                                            ) {
+                                                Ok(snap) if snap.is_protected => {
+                                                    let _ = auth_clone.revoke();
+                                                    auth_clone.set_web_mode(false, false);
+                                                    rt.on_protected_observation();
+                                                    last_focus_sig = None;
+                                                    last_text_sig = None;
+                                                    protected_abort = true;
+                                                }
+                                                Ok(snap) => {
+                                                    let shifted = last_focus_sig.as_ref().is_some_and(
+                                                        |s| s.element_hash != snap.element_hash,
+                                                    );
+                                                    if shifted || snap.text.is_none() {
+                                                        rt.clear_stale_native_text();
+                                                        last_text_sig = None;
+                                                    }
                                                     if let Some(tc) = snap.text {
                                                         seq = seq.saturating_add(1);
                                                         last_text_sig = Some(text_signature(
@@ -735,7 +868,24 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                                                         );
                                                     }
                                                 }
+                                                Err(ReaderError::Protected) => {
+                                                    let _ = auth_clone.revoke();
+                                                    auth_clone.set_web_mode(false, false);
+                                                    rt.on_protected_observation();
+                                                    last_focus_sig = None;
+                                                    last_text_sig = None;
+                                                    protected_abort = true;
+                                                }
+                                                Err(_) => {
+                                                    // Fresh read failed: clear stale cached text so
+                                                    // prior control selection/line never leaks.
+                                                    rt.clear_stale_native_text();
+                                                    last_text_sig = None;
+                                                }
                                             }
+                                        }
+                                        if protected_abort {
+                                            continue;
                                         }
                                     }
                                     if let Some(mut key) = cmd.engine_key() {
@@ -1211,6 +1361,9 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                     while let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
                         let _ = rt.on_speech_callback(cb);
                     }
+                    for msg in rt.drain_tool_ui_messages() {
+                        emit_ui(MacRuntimeUiEvent::ToUi(msg));
+                    }
 
                     let wait_ms = if pending_key_read_deadline.is_some() {
                         12
@@ -1243,6 +1396,9 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                     rt.emergency_retire(allaloud_runtime::lifecycle::EmergencyReason::OwnerRequested);
                 } else {
                     let _ = rt.stop_normal();
+                }
+                for msg in rt.drain_tool_ui_messages() {
+                    emit_ui(MacRuntimeUiEvent::ToUi(msg));
                 }
                 let _ = auth_clone.revoke();
                 st_clone.store(true, Ordering::Release);
@@ -1377,6 +1533,20 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
         self.state = RuntimeSessionControlState::EmergencyStopped;
         "Emergency stop completed: fail-open input restored and all speech/subscriptions retired."
             .into()
+    }
+
+    fn route_tool_ui_event(&mut self, event: &FromUi) -> bool {
+        if let Some(ref worker) = self.active {
+            if worker
+                .tx
+                .try_send(WorkerCommand::ToolUiEvent(event.clone()))
+                .is_ok()
+            {
+                worker.wake.notify();
+                return true;
+            }
+        }
+        false
     }
 }
 

@@ -15,7 +15,7 @@ use allaloud_core::aom::Role;
 use allaloud_core::event::{MenuEvent, PopupKind, TextContext};
 use allaloud_core::input::{Key, KeyAction, KeyEvent};
 use allaloud_core::settings::multilingual::{Language as ConfigLanguage, Provider};
-use allaloud_core::settings::Settings;
+use allaloud_core::settings::{Settings, VoiceSettings};
 use allaloud_runtime::document_sync::{
     DocumentIdentity, LiveRegionCausality, ModalDialogDescriptor,
 };
@@ -32,6 +32,7 @@ use allaloud_runtime::speech::multilingual::{
     Admission, Availability, CallbackOutcome, MultilingualSpeechPipeline, OwnedCatalogVoice,
     SpeechKind,
 };
+use allaloud_runtime::web_dialogs::{ElementCategory, WebToolAction, TOOL_DIALOG_ID_BASE};
 use allaloud_runtime::{KeyboardHook, SessionGate};
 use allaloud_ui_model::{decode, encode, ControlKind, FromUi, ToUi, Value};
 use allaloud_windows::hook::target_gate::{self, TargetAuthority};
@@ -99,7 +100,13 @@ fn is_sr_reading_chord(ev: &KeyEvent) -> bool {
         return false;
     }
     if ev.modifiers.ctrl {
-        return ev.key == Key::Alpha('I') && !ev.modifiers.shift;
+        // Only exact unmodified SR+Ctrl+I (Page Summary) and SR+Ctrl+F (Virtual Find).
+        // Browser native Ctrl+F (without SR) ALWAYS passes through untouched.
+        return !ev.modifiers.shift && matches!(ev.key, Key::Alpha('I') | Key::Alpha('F'));
+    }
+    if ev.modifiers.shift {
+        // Only exact SR+Shift+Down (Say Selection) and SR+Shift+F3 (Find Previous).
+        return matches!(ev.key, Key::DownArrow | Key::F(3));
     }
     matches!(
         ev.key,
@@ -108,6 +115,10 @@ fn is_sr_reading_chord(ev: &KeyEvent) -> bool {
             | Key::Alpha('H')
             | Key::Alpha('Z')
             | Key::F(1)
+            | Key::F(3)
+            | Key::F(5)
+            | Key::F(6)
+            | Key::F(7)
             | Key::F(12)
             | Key::Tab
             | Key::UpArrow
@@ -124,22 +135,31 @@ fn is_windows_rate_chord(ev: &KeyEvent) -> bool {
         && ev.modifiers.alt
         && !ev.modifiers.shift
         && !ev.modifiers.win
+        && ev.text.is_none()
         && matches!(ev.key, Key::PageUp | Key::PageDown)
 }
 
 fn sr_chord_needs_text(ev: &KeyEvent) -> bool {
     let sr = ev.modifiers.insert || ev.modifiers.caps_lock || ev.modifiers.scroll_lock;
-    ev.is_down
-        && sr
-        && !ev.modifiers.ctrl
-        && !ev.modifiers.alt
-        && !ev.modifiers.win
-        && matches!(ev.key, Key::UpArrow | Key::DownArrow | Key::Numpad5)
+    if !ev.is_down || !sr || ev.modifiers.ctrl || ev.modifiers.alt || ev.modifiers.win {
+        return false;
+    }
+    match ev.key {
+        Key::DownArrow => true, // SayAll (unmodified) or SaySelectedText (Shift)
+        Key::UpArrow | Key::Numpad5 => !ev.modifiers.shift,
+        _ => false,
+    }
 }
 
 fn windows_review_move(ev: &KeyEvent) -> Option<ReviewMove> {
     let sr = ev.modifiers.insert || ev.modifiers.caps_lock || ev.modifiers.scroll_lock;
-    if !ev.is_down || !sr || !ev.modifiers.alt || ev.modifiers.ctrl || ev.modifiers.win {
+    if !ev.is_down
+        || !sr
+        || !ev.modifiers.alt
+        || ev.modifiers.ctrl
+        || ev.modifiers.shift
+        || ev.modifiers.win
+    {
         return None;
     }
     match ev.key {
@@ -170,10 +190,24 @@ fn is_windows_browse_key(ev: &KeyEvent, browse: bool, forms: bool) -> bool {
     if !browse {
         return false;
     }
-    if ev.modifiers.ctrl && ev.modifiers.alt && !ev.modifiers.shift {
+    // Table navigation (Ctrl+Alt + non-printable arrows/Home/End/Numpad5):
+    // strictly requires `ev.text.is_none()` so international AltGr printable keys pass through!
+    if ev.modifiers.ctrl && ev.modifiers.alt && ev.text.is_none() {
+        if ev.modifiers.shift {
+            return matches!(
+                ev.key,
+                Key::LeftArrow | Key::RightArrow | Key::UpArrow | Key::DownArrow
+            );
+        }
         return matches!(
             ev.key,
-            Key::LeftArrow | Key::RightArrow | Key::UpArrow | Key::DownArrow
+            Key::LeftArrow
+                | Key::RightArrow
+                | Key::UpArrow
+                | Key::DownArrow
+                | Key::Home
+                | Key::End
+                | Key::Numpad5
         );
     }
     if ev.modifiers.ctrl || ev.modifiers.alt {
@@ -286,7 +320,7 @@ fn build_windows_readiness(
             provider.key()
         ),
         shortcuts_and_recovery:
-            "Shortcuts: Control stops speech. Insert/CapsLock + T Title, Tab Focus, Up Line, Down Say All, Alt+Arrows/N/P Review objects, Alt+Enter Activate, Z Browse/Forms mode, F1 Help, Ctrl+Alt+Shift+Esc Emergency Stop."
+            "Shortcuts: Control stops speech. Insert/CapsLock + T Title, Tab Focus, Up Line, Down Say All, F7 Elements List (F6 Headings, F5 Forms), Ctrl+F Virtual Find, F3/Shift+F3 Find Next/Prev, F12 Time/Date, Ctrl+I Page Summary, Ctrl+Alt+PageUp/PageDown Rate, Alt+Arrows/N/P Review objects, Alt+Enter Activate, Z Browse/Forms mode, F1 Help, Ctrl+Alt+Shift+Esc Emergency Stop."
                 .into(),
         unsupported_notice:
             "Off by default: zero-value WinEvent privacy boundary, no SPI screen-reader flag, no auto-start, no UIAccess elevation, and online Edge/Natural voices blocked."
@@ -296,7 +330,15 @@ fn build_windows_readiness(
 
 enum WorkerCommand {
     ReloadSettings(Box<Settings>),
+    ToolUiEvent(FromUi),
     StopNormal,
+}
+
+enum UiLoopEvent {
+    FromUi(FromUi),
+    UiClosed,
+    WorkerToUi(ToUi),
+    LiveVoiceRate(VoiceSettings),
 }
 
 struct ActiveWorker {
@@ -322,6 +364,7 @@ pub(crate) struct WindowsLiveRuntimeControl {
     active: Option<ActiveWorker>,
     test_voice_cancel: Option<Arc<AtomicBool>>,
     next_session_id: u64,
+    ui_tx: Option<mpsc::SyncSender<UiLoopEvent>>,
     wedge_teardown_ms: u64,
 }
 
@@ -345,10 +388,15 @@ impl WindowsLiveRuntimeControl {
             active: None,
             test_voice_cancel: None,
             next_session_id: 1,
+            ui_tx: None,
             wedge_teardown_ms: 0,
         };
         let _ = ctrl.recheck_readiness();
         ctrl
+    }
+
+    fn set_ui_bridge(&mut self, tx: mpsc::SyncSender<UiLoopEvent>) {
+        self.ui_tx = Some(tx);
     }
 
     fn cancel_pending_test_voice(&mut self) {
@@ -625,10 +673,16 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
         let scope_pid = self.scope_pid;
         let initial_settings = settings.clone();
         let wedge_ms = self.wedge_teardown_ms;
+        let ui_tx = self.ui_tx.clone();
 
         let handle = match thread::Builder::new()
             .name("allaloud-windows-runtime".into())
             .spawn(move || {
+                let emit_ui = |ev: UiLoopEvent| {
+                    if let Some(ref tx) = ui_tx {
+                        let _ = tx.try_send(ev);
+                    }
+                };
                 let sink = match WindowsNativeSpeechSink::new(provider, speech_mode) {
                     Ok(s) => s,
                     Err(_) => {
@@ -828,6 +882,45 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                             WorkerCommand::ReloadSettings(new_settings) => {
                                 let _ = rt.reload_full_settings(&new_settings);
                             }
+                            WorkerCommand::ToolUiEvent(ui_ev) => {
+                                if let Some((_disp, ui_msgs, action)) =
+                                    rt.handle_web_tool_ui_event(&ui_ev)
+                                {
+                                    for msg in ui_msgs {
+                                        emit_ui(UiLoopEvent::WorkerToUi(msg));
+                                    }
+                                    if let Some(att) = rt.active_attachment().cloned() {
+                                        let inc = ProcessIncarnation {
+                                            pid: att.app.pid,
+                                            creation_time_100ns: att.app.launch_epoch_ms,
+                                        };
+                                        let req_fg = scope_pid.is_none();
+                                        match action {
+                                            WebToolAction::FocusNative {
+                                                runtime_id: Some(ref raw_rid),
+                                                ..
+                                            } => {
+                                                if let Some(rid) = parse_runtime_id(raw_rid) {
+                                                    uia_reads_clone.fetch_add(1, Ordering::Relaxed);
+                                                    let _ = focus_scoped_web_node(inc, req_fg, &rid);
+                                                }
+                                            }
+                                            WebToolAction::ActivateNative {
+                                                runtime_id: Some(ref raw_rid),
+                                                ..
+                                            } => {
+                                                if let Some(rid) = parse_runtime_id(raw_rid) {
+                                                    uia_reads_clone.fetch_add(1, Ordering::Relaxed);
+                                                    if activate_scoped_web_node(inc, req_fg, &rid) {
+                                                        web_refresh_requested = true;
+                                                    }
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -849,12 +942,48 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                         }
                         if is_windows_rate_chord(&ev) {
                             let delta = if ev.key == Key::PageUp { 2 } else { -2 };
-                            let _ = rt.adjust_speech_rate(delta);
+                            let (_disp, updated) = rt.adjust_speech_rate_with_settings(delta);
+                            if let Some(voice) = updated {
+                                emit_ui(UiLoopEvent::LiveVoiceRate(voice));
+                            }
                             continue;
                         }
                         if sr && !ev.modifiers.alt && !ev.modifiers.win {
                             if ev.modifiers.ctrl && ev.key == Key::Alpha('I') && !ev.modifiers.shift {
                                 let _ = rt.announce_page_summary();
+                                continue;
+                            }
+                            if ev.modifiers.ctrl && ev.key == Key::Alpha('F') && !ev.modifiers.shift {
+                                if let Some(att) = rt.active_attachment().cloned() {
+                                    let (_disp, ui_msgs) = rt.open_virtual_find(att.app_epoch);
+                                    for msg in ui_msgs {
+                                        emit_ui(UiLoopEvent::WorkerToUi(msg));
+                                    }
+                                }
+                                continue;
+                            }
+                            if !ev.modifiers.ctrl && ev.key == Key::F(3) {
+                                if let Some(att) = rt.active_attachment().cloned() {
+                                    let forward = !ev.modifiers.shift;
+                                    let _ = rt.find_in_page(att.app_epoch, None, None, forward);
+                                }
+                                continue;
+                            }
+                            if !ev.modifiers.ctrl
+                                && !ev.modifiers.shift
+                                && matches!(ev.key, Key::F(5) | Key::F(6) | Key::F(7))
+                            {
+                                let cat = match ev.key {
+                                    Key::F(5) => ElementCategory::FormControls,
+                                    Key::F(6) => ElementCategory::Headings,
+                                    _ => ElementCategory::Links,
+                                };
+                                if let Some(att) = rt.active_attachment().cloned() {
+                                    let (_disp, ui_msgs) = rt.open_elements_list(att.app_epoch, cat);
+                                    for msg in ui_msgs {
+                                        emit_ui(UiLoopEvent::WorkerToUi(msg));
+                                    }
+                                }
                                 continue;
                             }
                             if !ev.modifiers.ctrl && ev.key == Key::F(12) && !ev.modifiers.shift {
@@ -863,13 +992,16 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                                 let _ = rt.announce_time_or_date(now_ms);
                                 continue;
                             }
-                            if ev.key == Key::F(1) || ev.key == Key::Alpha('H') {
+                            if !ev.modifiers.ctrl
+                                && !ev.modifiers.shift
+                                && (ev.key == Key::F(1) || ev.key == Key::Alpha('H'))
+                            {
                                 let _ = rt.announce_session_status(
-                                    "AllAloud commands: Control stops speech. Insert or CapsLock with T title, Tab focus, Up line, Shift Down selection, Down say all, F12 time or date, Control I page summary, Control Alt PageUp or PageDown faster or slower rate, Alt plus arrows or N and P review objects, Alt Enter activate, Z browse mode, Control Alt Shift Escape emergency stop.",
+                                    "AllAloud commands: Control stops speech. Insert or CapsLock with T title, Tab focus, Up line, Shift Down selection, Down say all, F7 elements list, F6 headings, F5 forms, Control F virtual find, F3 or Shift F3 find next or previous, F12 time or date, Control I page summary, Control Alt PageUp or PageDown faster or slower rate, Alt plus arrows or N and P review objects, Alt Enter activate, Z browse mode, Control Alt Shift Escape emergency stop.",
                                 );
                                 continue;
                             }
-                            if ev.key == Key::Alpha('Z') {
+                            if !ev.modifiers.ctrl && !ev.modifiers.shift && ev.key == Key::Alpha('Z') {
                                 let _ = rt.toggle_web_browse_mode();
                                 target_gate::set_web_mode(
                                     rt.is_web_browse_mode(),
@@ -958,11 +1090,26 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                                 let now_ms =
                                     u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
                                 uia_reads_clone.fetch_add(1, Ordering::Relaxed);
-                                if let Ok(obs) = observe_live_interactive_focus(inc, req_fg) {
-                                    if !obs.is_protected {
+                                match observe_live_interactive_focus(inc, req_fg) {
+                                    Ok(obs) if obs.is_protected => {
+                                        protected_flag.store(true, Ordering::Release);
+                                        let _ =
+                                            target_gate::revoke(TargetAuthority::ProtectedFailOpen);
+                                        rt.on_protected_observation();
+                                        last_focus_sig = None;
+                                        last_text_sig = None;
+                                        continue;
+                                    }
+                                    Ok(obs) => {
+                                        let shifted = last_focus_fp != 0
+                                            && obs.focus_fingerprint != last_focus_fp;
+                                        if shifted || obs.text.is_none() {
+                                            rt.clear_stale_native_text();
+                                            last_text_sig = None;
+                                        }
+                                        last_focus_fp = obs.focus_fingerprint;
                                         if let Some(tc) = obs.text {
                                             seq = seq.saturating_add(1);
-                                            last_focus_fp = obs.focus_fingerprint;
                                             last_text_sig = Some(text_signature(
                                                 att.app_epoch,
                                                 obs.focus_fingerprint,
@@ -980,6 +1127,21 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                                                 false,
                                             );
                                         }
+                                    }
+                                    Err(ScopedError::Protected) => {
+                                        protected_flag.store(true, Ordering::Release);
+                                        let _ =
+                                            target_gate::revoke(TargetAuthority::ProtectedFailOpen);
+                                        rt.on_protected_observation();
+                                        last_focus_sig = None;
+                                        last_text_sig = None;
+                                        continue;
+                                    }
+                                    Err(_) => {
+                                        // Fresh read failed: clear stale cached text so prior
+                                        // control selection/line never leaks into reading chords.
+                                        rt.clear_stale_native_text();
+                                        last_text_sig = None;
                                     }
                                 }
                             }
@@ -1371,6 +1533,9 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                     while let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
                         let _ = rt.on_speech_callback(cb);
                     }
+                    for msg in rt.drain_tool_ui_messages() {
+                        emit_ui(UiLoopEvent::WorkerToUi(msg));
+                    }
 
                     let wait_ms = if pending_key_read_deadline.is_some() {
                         12
@@ -1401,6 +1566,9 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                     rt.emergency_retire(EmergencyReason::OwnerRequested);
                 } else {
                     let _ = rt.stop_normal();
+                }
+                for msg in rt.drain_tool_ui_messages() {
+                    emit_ui(UiLoopEvent::WorkerToUi(msg));
                 }
                 let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
                 st_clone.store(true, Ordering::Release);
@@ -1534,6 +1702,20 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
         "Emergency stop completed: fail-open input restored and all speech/subscriptions retired."
             .into()
     }
+
+    fn route_tool_ui_event(&mut self, event: &FromUi) -> bool {
+        if let Some(ref worker) = self.active {
+            if worker
+                .tx
+                .try_send(WorkerCommand::ToolUiEvent(event.clone()))
+                .is_ok()
+            {
+                worker.wake.notify();
+                return true;
+            }
+        }
+        false
+    }
 }
 
 fn find_allaloud_ui_exe() -> Option<PathBuf> {
@@ -1585,6 +1767,7 @@ pub(crate) fn run_interactive(
         .filter(|v| v.availability == Availability::RemoteOnly)
         .count();
     let owner_reg = SessionOwnerRegistry::new();
+    let (ui_loop_tx, ui_loop_rx) = mpsc::sync_channel::<UiLoopEvent>(128);
     let (readiness, rt_ctrl): (RuntimeReadinessSummary, Box<dyn RuntimeSessionControlPort>) =
         if live_beta {
             let mut live = WindowsLiveRuntimeControl::new(
@@ -1595,6 +1778,7 @@ pub(crate) fn run_interactive(
                 provider,
                 owner_reg,
             );
+            live.set_ui_bridge(ui_loop_tx.clone());
             let r = live.recheck_readiness().unwrap_or_else(|| {
                 build_windows_readiness(
                     provider,
@@ -1668,31 +1852,72 @@ pub(crate) fn run_interactive(
         return 1;
     }
 
-    let reader = BufReader::new(stdout);
-    for line in reader.lines() {
-        let Ok(line) = line else {
-            break;
-        };
-        let Ok(ev) = decode::<FromUi>(&line) else {
-            continue;
-        };
-        if matches!(&ev, FromUi::DialogClosed { .. }) {
-            let _ = ctrl.event(&ev);
-            break;
-        }
-        let responses = ctrl.event(&ev);
-        let mut closed = false;
-        for resp in responses {
-            if matches!(resp, ToUi::DialogClose { .. }) {
-                closed = true;
+    let stdout_tx = ui_loop_tx;
+    let _stdout_reader = thread::Builder::new()
+        .name("allaloud-ui-stdout".into())
+        .spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines() {
+                let Ok(line) = line else {
+                    break;
+                };
+                if let Ok(ev) = decode::<FromUi>(&line) {
+                    if stdout_tx.send(UiLoopEvent::FromUi(ev)).is_err() {
+                        break;
+                    }
+                }
             }
-            if !send_msg(&mut stdin, &resp) {
-                closed = true;
-                break;
+            let _ = stdout_tx.send(UiLoopEvent::UiClosed);
+        });
+
+    for msg in ui_loop_rx {
+        match msg {
+            UiLoopEvent::UiClosed => break,
+            UiLoopEvent::WorkerToUi(to_ui) => {
+                if !send_msg(&mut stdin, &to_ui) {
+                    break;
+                }
             }
-        }
-        if closed {
-            break;
+            UiLoopEvent::LiveVoiceRate(voice) => {
+                for update in ctrl.sync_live_voice_rate(&voice) {
+                    if !send_msg(&mut stdin, &update) {
+                        break;
+                    }
+                }
+            }
+            UiLoopEvent::FromUi(ev) => {
+                let is_tool_dialog = matches!(
+                    &ev,
+                    FromUi::DialogChanged { id, .. }
+                        | FromUi::DialogPressed { id, .. }
+                        | FromUi::DialogClosed { id }
+                        | FromUi::DialogShown { id }
+                        | FromUi::DialogKey { id, .. }
+                        if *id >= TOOL_DIALOG_ID_BASE
+                );
+                if is_tool_dialog {
+                    let _ = ctrl.route_tool_ui_event(&ev);
+                    continue;
+                }
+                if matches!(&ev, FromUi::DialogClosed { id } if *id < TOOL_DIALOG_ID_BASE) {
+                    let _ = ctrl.event(&ev);
+                    break;
+                }
+                let responses = ctrl.event(&ev);
+                let mut closed = false;
+                for resp in responses {
+                    if matches!(resp, ToUi::DialogClose { id } if id < TOOL_DIALOG_ID_BASE) {
+                        closed = true;
+                    }
+                    if !send_msg(&mut stdin, &resp) {
+                        closed = true;
+                        break;
+                    }
+                }
+                if closed {
+                    break;
+                }
+            }
         }
     }
 
@@ -2012,5 +2237,128 @@ pub(crate) fn run_headless_check() -> i32 {
         0
     } else {
         1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use allaloud_core::input::Modifiers;
+
+    #[test]
+    fn windows_keyboard_audit_enforces_exact_chords_and_preserves_browser_and_altgr_keys() {
+        let mk = |key: Key, modifiers: Modifiers| KeyEvent::new(key, modifiers, true);
+
+        // Browser native Ctrl+F MUST pass through (NOT consumed as Virtual Find!).
+        let ctrl_f = mk(
+            Key::Alpha('F'),
+            Modifiers {
+                ctrl: true,
+                ..Modifiers::none()
+            },
+        );
+        assert!(!is_sr_reading_chord(&ctrl_f));
+        assert!(!is_windows_browse_key(&ctrl_f, true, false));
+
+        // SR+Ctrl+F opens AllAloud Virtual Find; SR+F7/F6/F5 open Elements List; SR+F3 / SR+Shift+F3 Find Next/Prev.
+        let sr_ctrl_f = mk(
+            Key::Alpha('F'),
+            Modifiers {
+                insert: true,
+                ctrl: true,
+                ..Modifiers::none()
+            },
+        );
+        assert!(is_sr_reading_chord(&sr_ctrl_f));
+        for k in [Key::F(5), Key::F(6), Key::F(7), Key::F(3)] {
+            assert!(is_sr_reading_chord(&mk(
+                k,
+                Modifiers {
+                    caps_lock: true,
+                    ..Modifiers::none()
+                }
+            )));
+        }
+        assert!(is_sr_reading_chord(&mk(
+            Key::F(3),
+            Modifiers {
+                insert: true,
+                shift: true,
+                ..Modifiers::none()
+            }
+        )));
+
+        // Unrelated shifted chords like Insert+Shift+T or Insert+Shift+Up MUST NOT be consumed!
+        assert!(!is_sr_reading_chord(&mk(
+            Key::Alpha('T'),
+            Modifiers {
+                insert: true,
+                shift: true,
+                ..Modifiers::none()
+            }
+        )));
+        assert!(!is_sr_reading_chord(&mk(
+            Key::UpArrow,
+            Modifiers {
+                insert: true,
+                shift: true,
+                ..Modifiers::none()
+            }
+        )));
+
+        // Insert+Shift+Down IS SaySelectedText and needs fresh text.
+        let sr_shift_down = mk(
+            Key::DownArrow,
+            Modifiers {
+                insert: true,
+                shift: true,
+                ..Modifiers::none()
+            },
+        );
+        assert!(is_sr_reading_chord(&sr_shift_down));
+        assert!(sr_chord_needs_text(&sr_shift_down));
+
+        // AltGr printable characters (Ctrl+Alt with ev.text = Some('€')) MUST NEVER be swallowed!
+        let mut altgr_euro = mk(
+            Key::Alpha('E'),
+            Modifiers {
+                ctrl: true,
+                alt: true,
+                ..Modifiers::none()
+            },
+        );
+        altgr_euro.text = Some('€');
+        assert!(!is_windows_browse_key(&altgr_euro, true, false));
+        assert!(!is_windows_rate_chord(&altgr_euro));
+
+        // Table browse chords (Ctrl+Alt+Arrows, Ctrl+Alt+Shift+Arrows, Ctrl+Alt+Home/End/Numpad5) match in browse mode.
+        let ctrl_alt = Modifiers {
+            ctrl: true,
+            alt: true,
+            ..Modifiers::none()
+        };
+        let ctrl_alt_shift = Modifiers {
+            ctrl: true,
+            alt: true,
+            shift: true,
+            ..Modifiers::none()
+        };
+        for k in [
+            Key::LeftArrow,
+            Key::RightArrow,
+            Key::UpArrow,
+            Key::DownArrow,
+            Key::Home,
+            Key::End,
+            Key::Numpad5,
+        ] {
+            assert!(is_windows_browse_key(&mk(k, ctrl_alt), true, false));
+            assert!(!is_windows_browse_key(&mk(k, ctrl_alt), false, true));
+        }
+        assert!(is_windows_browse_key(
+            &mk(Key::RightArrow, ctrl_alt_shift),
+            true,
+            false
+        ));
     }
 }

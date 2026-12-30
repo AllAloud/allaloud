@@ -2,12 +2,15 @@
 //! No new application IPC schema. Unsupported Windows-oriented surfaces
 //! are rejected, never silently misrepresented as working native controls.
 use allaloud_ui_model::{Control, ControlKind, DialogSpec, FromUi, ToUi, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{self, BufRead};
 
 pub const MAX_FRAME_BYTES: usize = 256 * 1024;
 const MAX_CONTROLS: usize = 128;
 const MAX_OPTIONS: usize = 512;
+const MAX_LIST_ITEMS: usize = 2048;
+const MAX_SHORTCUTS: usize = 8;
+const MAX_OPEN_DIALOGS: usize = 4;
 const MAX_TEXT_BYTES: usize = 4096;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -50,15 +53,23 @@ fn options_valid(options: &[String], selected: usize) -> bool {
         && options.iter().all(|option| bounded(option))
 }
 
+fn list_items_valid(items: &[String], selected: usize) -> bool {
+    items.len() <= MAX_LIST_ITEMS
+        && (items.is_empty() && selected == 0 || selected < items.len())
+        && items.iter().all(|item| bounded(item))
+}
+
 fn kind_valid(kind: &ControlKind) -> bool {
     match kind {
         ControlKind::Group | ControlKind::CheckBox { .. } | ControlKind::Button { .. } => true,
         ControlKind::Choice { options, selected } => options_valid(options, *selected),
+        ControlKind::ListBox { items, selected } => list_items_valid(items, *selected),
         ControlKind::Slider { min, max, value } => min <= value && value <= max,
         ControlKind::Text { text }
         | ControlKind::Message { text }
         | ControlKind::Note { text }
-        | ControlKind::Edit { text } => bounded(text),
+        | ControlKind::Edit { text }
+        | ControlKind::SearchBox { text } => bounded(text),
         // No fake or placeholder representation of a tree, table, wizard
         // or specialized Windows dialog control in this increment.
         _ => false,
@@ -71,7 +82,7 @@ fn normalize_dialog(mut dialog: DialogSpec) -> Result<DialogSpec, WireError> {
         || !bounded(&dialog.title)
         || dialog.controls.is_empty()
         || dialog.controls.len() > MAX_CONTROLS
-        || !dialog.keys.is_empty()
+        || dialog.keys.len() > MAX_SHORTCUTS
     {
         return Err(refusal);
     }
@@ -92,6 +103,18 @@ fn normalize_dialog(mut dialog: DialogSpec) -> Result<DialogSpec, WireError> {
         }
         control.label = native_label(&control.label);
     }
+    for shortcut in &dialog.keys {
+        if shortcut.key.is_empty()
+            || !bounded(&shortcut.key)
+            || !ids.contains(&shortcut.control)
+            || shortcut
+                .from
+                .as_deref()
+                .is_some_and(|from| !ids.contains(from))
+        {
+            return Err(refusal);
+        }
+    }
     if defaults > 1 {
         return Err(refusal);
     }
@@ -104,6 +127,9 @@ fn change_value(control: &mut Control, value: &Value) -> bool {
         (ControlKind::Choice { options, selected }, Value::Selected(v)) if *v < options.len() => {
             *selected = *v;
         }
+        (ControlKind::ListBox { items, selected }, Value::Selected(v)) if *v < items.len() => {
+            *selected = *v;
+        }
         (ControlKind::Slider { min, max, value }, Value::Number(v)) if *v >= *min && *v <= *max => {
             *value = *v;
         }
@@ -111,7 +137,8 @@ fn change_value(control: &mut Control, value: &Value) -> bool {
             ControlKind::Text { text }
             | ControlKind::Message { text }
             | ControlKind::Note { text }
-            | ControlKind::Edit { text },
+            | ControlKind::Edit { text }
+            | ControlKind::SearchBox { text },
             Value::Text(v),
         ) if bounded(v) => *text = v.clone(),
         _ => return false,
@@ -125,28 +152,33 @@ fn interactive(control: &Control) -> bool {
             control.kind,
             ControlKind::CheckBox { .. }
                 | ControlKind::Choice { .. }
+                | ControlKind::ListBox { .. }
                 | ControlKind::Slider { .. }
                 | ControlKind::Button { .. }
                 | ControlKind::Edit { .. }
+                | ControlKind::SearchBox { .. }
         )
 }
 
-/// Actual supported state: one flat dialog at a time. A new unsupported or
-/// competing dialog receives a typed close acknowledgement in host mode.
+/// Actual supported state: Control Center (`id == 1`) plus at most one
+/// concurrent floating web tool panel (`id >= 100`), bounded to `MAX_OPEN_DIALOGS`.
 #[derive(Default)]
 pub struct WireState {
-    dialog: Option<DialogSpec>,
+    dialogs: BTreeMap<u32, DialogSpec>,
 }
 
 impl WireState {
     pub fn active(&self) -> Option<u32> {
-        self.dialog.as_ref().map(|dialog| dialog.id)
+        self.dialogs.keys().next().copied()
+    }
+
+    pub fn is_open(&self, id: u32) -> bool {
+        self.dialogs.contains_key(&id)
     }
 
     fn control_mut(&mut self, id: u32, control: &str) -> Result<&mut Control, WireError> {
-        self.dialog
-            .as_mut()
-            .filter(|dialog| dialog.id == id)
+        self.dialogs
+            .get_mut(&id)
             .and_then(|dialog| dialog.controls.iter_mut().find(|c| c.id == control))
             .ok_or(WireError::Stale)
     }
@@ -154,16 +186,20 @@ impl WireState {
     pub fn incoming(&mut self, message: ToUi) -> Result<ToUi, WireError> {
         match message {
             ToUi::DialogShow { dialog } => {
-                if let Some(active) = &self.dialog {
-                    if active.id != dialog.id {
-                        return Err(WireError::Busy(dialog.id));
-                    }
+                if let Some(existing) = self.dialogs.get(&dialog.id) {
                     return Ok(ToUi::DialogShow {
-                        dialog: active.clone(),
+                        dialog: existing.clone(),
                     });
                 }
+                // Preserve strict single-dialog busy check for low IDs (1..99),
+                // while allowing floating tool dialogs (`id >= 100`) alongside
+                // the Control Center up to `MAX_OPEN_DIALOGS`.
+                let competing_low = dialog.id < 100 && self.dialogs.keys().any(|&k| k < 100);
+                if competing_low || self.dialogs.len() >= MAX_OPEN_DIALOGS {
+                    return Err(WireError::Busy(dialog.id));
+                }
                 let dialog = normalize_dialog(dialog)?;
-                self.dialog = Some(dialog.clone());
+                self.dialogs.insert(dialog.id, dialog.clone());
                 Ok(ToUi::DialogShow { dialog })
             }
             ToUi::DialogSet { id, control, value } => {
@@ -178,17 +214,28 @@ impl WireState {
                 items,
                 selected,
             } => {
-                if !options_valid(&items, selected) {
-                    return Err(WireError::InvalidUpdate);
-                }
                 let target = self.control_mut(id, &control)?;
-                if !matches!(target.kind, ControlKind::Choice { .. }) {
-                    return Err(WireError::InvalidUpdate);
+                match target.kind {
+                    ControlKind::Choice { .. } => {
+                        if !options_valid(&items, selected) {
+                            return Err(WireError::InvalidUpdate);
+                        }
+                        target.kind = ControlKind::Choice {
+                            options: items.clone(),
+                            selected,
+                        };
+                    }
+                    ControlKind::ListBox { .. } => {
+                        if !list_items_valid(&items, selected) {
+                            return Err(WireError::InvalidUpdate);
+                        }
+                        target.kind = ControlKind::ListBox {
+                            items: items.clone(),
+                            selected,
+                        };
+                    }
+                    _ => return Err(WireError::InvalidUpdate),
                 }
-                target.kind = ControlKind::Choice {
-                    options: items.clone(),
-                    selected,
-                };
                 Ok(ToUi::DialogItems {
                     id,
                     control,
@@ -227,7 +274,7 @@ impl WireState {
                 if !matches!(target.kind, ControlKind::Button { .. }) {
                     return Err(WireError::InvalidUpdate);
                 }
-                if let Some(dialog) = &mut self.dialog {
+                if let Some(dialog) = self.dialogs.get_mut(&id) {
                     for entry in &mut dialog.controls {
                         if let ControlKind::Button { default } = &mut entry.kind {
                             *default = entry.id == control;
@@ -236,8 +283,7 @@ impl WireState {
                 }
                 Ok(ToUi::DialogDefault { id, control })
             }
-            ToUi::DialogClose { id } if self.active() == Some(id) => {
-                self.dialog = None;
+            ToUi::DialogClose { id } if self.dialogs.remove(&id).is_some() => {
                 Ok(ToUi::DialogClose { id })
             }
             ToUi::MainWindowShow { window }
@@ -258,11 +304,8 @@ impl WireState {
     /// matching their type and range. Old closed-window callbacks fail closed.
     pub fn outgoing(&mut self, event: &FromUi) -> bool {
         match event {
-            FromUi::DialogShown { id } => self.active() == Some(*id),
-            FromUi::DialogClosed { id } if self.active() == Some(*id) => {
-                self.dialog = None;
-                true
-            }
+            FromUi::DialogShown { id } => self.dialogs.contains_key(id),
+            FromUi::DialogClosed { id } => self.dialogs.remove(id).is_some(),
             FromUi::DialogChanged { id, control, value } => {
                 self.control_mut(*id, control).is_ok_and(|target| {
                     interactive(target)
@@ -416,5 +459,77 @@ mod tests {
         assert!(read_frame(&mut Cursor::new(b"{}")).is_err());
         assert!(read_frame(&mut Cursor::new(vec![b'a'; MAX_FRAME_BYTES + 1])).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn floating_tool_dialog_with_search_box_and_list_box_coexists_with_control_center() {
+        let mut wire = WireState::default();
+        assert!(wire.incoming(ToUi::DialogShow { dialog: spec() }).is_ok());
+
+        let tool = DialogSpec {
+            id: 100,
+            title: "AllAloud Elements List".into(),
+            controls: vec![
+                Control {
+                    id: "elements.filter".into(),
+                    label: "Filter".into(),
+                    kind: ControlKind::SearchBox {
+                        text: String::new(),
+                    },
+                    enabled: true,
+                    hidden: false,
+                },
+                Control {
+                    id: "elements.list".into(),
+                    label: "Elements".into(),
+                    kind: ControlKind::ListBox {
+                        items: vec!["H1: Welcome".into(), "H2: Table".into()],
+                        selected: 0,
+                    },
+                    enabled: true,
+                    hidden: false,
+                },
+                Control {
+                    id: "ok".into(),
+                    label: "Jump".into(),
+                    kind: ControlKind::Button { default: true },
+                    enabled: true,
+                    hidden: false,
+                },
+            ],
+            keys: vec![allaloud_ui_model::DialogShortcut {
+                key: "Down".into(),
+                control: "elements.list".into(),
+                from: Some("elements.filter".into()),
+            }],
+        };
+        assert!(wire.incoming(ToUi::DialogShow { dialog: tool }).is_ok());
+        assert!(wire.is_open(1));
+        assert!(wire.is_open(100));
+
+        assert!(wire.outgoing(&FromUi::DialogChanged {
+            id: 100,
+            control: "elements.filter".into(),
+            value: Value::Text("table".into()),
+        }));
+        assert!(wire
+            .incoming(ToUi::DialogItems {
+                id: 100,
+                control: "elements.list".into(),
+                items: vec!["H2: Table".into()],
+                selected: 0,
+            })
+            .is_ok());
+        assert!(wire
+            .incoming(ToUi::DialogItems {
+                id: 100,
+                control: "elements.list".into(),
+                items: Vec::new(),
+                selected: 0,
+            })
+            .is_ok());
+        assert!(wire.incoming(ToUi::DialogClose { id: 100 }).is_ok());
+        assert!(!wire.is_open(100));
+        assert!(wire.is_open(1));
     }
 }

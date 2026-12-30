@@ -2240,6 +2240,12 @@ typedef struct {
     bool pressed;
     bool is_modal;
     uint8_t live_politeness; // 0 off, 1 polite, 2 assertive
+    uint32_t row_index;      // 1-based row index (or 0 if unavailable)
+    uint32_t col_index;      // 1-based col index (or 0 if unavailable)
+    uint16_t row_span;       // >= 1 when present, 0 if unavailable
+    uint16_t col_span;       // >= 1 when present, 0 if unavailable
+    uint32_t row_count;      // declared/actual table row count (or 0)
+    uint32_t col_count;      // declared/actual table col count (or 0)
     uint16_t role[128];
     size_t role_len;
     uint16_t subrole[128];
@@ -2253,6 +2259,36 @@ typedef struct {
     uint16_t value[AAR_MAX_META];
     size_t value_len;
 } AAWebNode;
+
+static uint32_t aar_ax_u32(AXUIElementRef el, CFStringRef attr) {
+    CFTypeRef v = aar_attr(el, attr);
+    if (!v) return 0;
+    uint32_t out = 0;
+    if (CFGetTypeID(v) == CFNumberGetTypeID()) {
+        int64_t n = 0;
+        if (CFNumberGetValue((CFNumberRef)v, kCFNumberSInt64Type, &n) && n > 0 && n <= UINT32_MAX) {
+            out = (uint32_t)n;
+        }
+    }
+    CFRelease(v);
+    return out;
+}
+
+static bool aar_ax_cfrange(AXUIElementRef el, CFStringRef attr, uint32_t *out_loc_1based, uint16_t *out_len) {
+    CFTypeRef v = aar_attr(el, attr);
+    if (!v) return false;
+    bool ok = false;
+    if (CFGetTypeID(v) == AXValueGetTypeID() && AXValueGetType((AXValueRef)v) == kAXValueTypeCFRange) {
+        CFRange r = CFRangeMake(0, 0);
+        if (AXValueGetValue((AXValueRef)v, kAXValueTypeCFRange, &r) && r.location >= 0 && r.length > 0) {
+            if (out_loc_1based) *out_loc_1based = (uint32_t)(r.location + 1);
+            if (out_len) *out_len = (uint16_t)(r.length > 64 ? 64 : r.length);
+            ok = true;
+        }
+    }
+    CFRelease(v);
+    return ok;
+}
 
 static uint64_t aar_hash_cfstr(uint64_t seed, CFTypeRef val) {
     if (!val || CFGetTypeID(val) != CFStringGetTypeID()) return seed;
@@ -2527,6 +2563,33 @@ static void aar_walk_web_node(
                 }
             }
             if (lvl) CFRelease(lvl);
+        } else if (aar_cfstr_eq(role, CFSTR("AXTable")) || aar_cfstr_eq(role, CFSTR("AXGrid"))) {
+            uint32_t rc = aar_ax_u32(el, CFSTR("AXARIARowCount"));
+            if (rc == 0) rc = aar_ax_u32(el, CFSTR("AXRowCount"));
+            uint32_t cc = aar_ax_u32(el, CFSTR("AXARIAColumnCount"));
+            if (cc == 0) cc = aar_ax_u32(el, CFSTR("AXColumnCount"));
+            dst->row_count = rc;
+            dst->col_count = cc;
+        } else if (aar_cfstr_eq(role, CFSTR("AXRow"))) {
+            uint32_t ri = aar_ax_u32(el, CFSTR("AXARIARowIndex"));
+            if (ri > 0) dst->row_index = ri;
+        } else if (aar_cfstr_eq(role, CFSTR("AXCell")) ||
+                   aar_cfstr_eq(role, CFSTR("AXColumnHeader")) ||
+                   aar_cfstr_eq(role, CFSTR("AXRowHeader"))) {
+            uint32_t rloc = 0, cloc = 0;
+            uint16_t rlen = 0, clen = 0;
+            if (aar_ax_cfrange(el, CFSTR("AXRowIndexRange"), &rloc, &rlen)) {
+                dst->row_index = rloc;
+                dst->row_span = rlen;
+            }
+            if (aar_ax_cfrange(el, CFSTR("AXColumnIndexRange"), &cloc, &clen)) {
+                dst->col_index = cloc;
+                dst->col_span = clen;
+            }
+            uint32_t ari = aar_ax_u32(el, CFSTR("AXARIARowIndex"));
+            if (ari > 0) dst->row_index = ari;
+            uint32_t aci = aar_ax_u32(el, CFSTR("AXARIAColumnIndex"));
+            if (aci > 0) dst->col_index = aci;
         }
 
         CFTypeRef name = aar_attr(el, kAXTitleAttribute);

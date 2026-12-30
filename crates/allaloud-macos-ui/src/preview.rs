@@ -4,7 +4,7 @@
 //! settings; preview changes never contact or activate it.
 
 use allaloud_core::settings::multilingual::Provider;
-use allaloud_core::settings::Settings;
+use allaloud_core::settings::{Settings, VoiceSettings};
 use allaloud_runtime::settings_controller::{
     CanonicalIsolatedProfile, CanonicalSettingsController, ProfileLoadStatus,
     RuntimeReadinessSummary, RuntimeSessionControlPort, RuntimeSessionControlState,
@@ -178,6 +178,14 @@ impl Preview {
 
     pub fn event(&mut self, event: &FromUi) -> Vec<ToUi> {
         self.controller.event(event)
+    }
+
+    pub fn route_tool_ui_event(&mut self, event: &FromUi) -> bool {
+        self.controller.route_tool_ui_event(event)
+    }
+
+    pub fn sync_live_voice_rate(&mut self, updated_voice: &VoiceSettings) -> Vec<ToUi> {
+        self.controller.sync_live_voice_rate(updated_voice)
     }
 }
 

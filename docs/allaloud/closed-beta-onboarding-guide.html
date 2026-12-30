@@ -181,8 +181,12 @@ codesign --verify --strict --deep AllAloud.app</pre>
           <tr><td>Stop speech and Say All immediately</td><td><code>Control</code></td><td><code>Control</code></td></tr>
           <tr><td>Read window title / focus / window</td><td><code>Ctrl+Shift+Cmd + T / Tab / B</code></td><td><code>SR + T / Tab / B</code></td></tr>
           <tr><td>Read line / selection / Say All</td><td><code>Ctrl+Shift+Cmd + I / S / A</code></td><td><code>SR + Up / Shift+Down / Down</code></td></tr>
-          <tr><td>Faster / Slower speech rate (live)</td><td><code>Ctrl+Shift+Cmd + ] / [</code></td><td><code>Ctrl+Alt + PageUp / PageDown</code></td></tr>
+          <tr><td>Faster / Slower speech rate (live + synced)</td><td><code>Ctrl+Shift+Cmd + ] / [</code></td><td><code>Ctrl+Alt + PageUp / PageDown</code></td></tr>
           <tr><td>Local time (2x for date) / Web page summary</td><td><code>Ctrl+Shift+Cmd + D / G</code></td><td><code>SR + F12 / SR + Ctrl+I</code></td></tr>
+          <tr><td>Web Elements List (6 categories + filter)</td><td><code>Ctrl+Shift+Cmd + E</code></td><td><code>SR + F7</code> (<code>F6</code> Headings, <code>F5</code> Forms)</td></tr>
+          <tr><td>AllAloud Virtual Find in page (EN/HE/RU)</td><td><code>Ctrl+Shift+Cmd + F</code></td><td><code>SR + Ctrl + F</code></td></tr>
+          <tr><td>Virtual Find Next / Previous match</td><td><code>Ctrl+Shift+Cmd + J / U</code></td><td><code>SR + F3 / SR + Shift+F3</code></td></tr>
+          <tr><td>Semantic Table cell / edge / first+last / current</td><td><code>Ctrl+Opt + Arrows / Shift+Arrows / Home+End / C</code></td><td><code>Ctrl+Alt + Arrows / Shift+Arrows / Home+End / Numpad5</code></td></tr>
           <tr><td>Object Review: Parent / First Child</td><td><code>Ctrl+Shift+Cmd + Up / Down</code></td><td><code>SR + Alt + Up / Down</code></td></tr>
           <tr><td>Object Review: Prev / Next Sibling</td><td><code>Ctrl+Shift+Cmd + Left / Right</code></td><td><code>SR + Alt + Left / Right</code></td></tr>
           <tr><td>Object Review: Next / Prev / Current</td><td><code>Ctrl+Shift+Cmd + N / V / O</code></td><td><code>SR + Alt + N / P / Space</code></td></tr>
@@ -192,7 +196,7 @@ codesign --verify --strict --deep AllAloud.app</pre>
           <tr><td>Emergency Stop (fail-open)</td><td><code>Ctrl+Shift+Cmd + Escape</code></td><td><code>Ctrl+Alt+Shift+Esc</code> (or <code>SR+Shift+Esc</code>)</td></tr>
         </tbody>
       </table>
-      <p><strong>Web Browse Mode Keys (Chrome/WebKit &amp; Edge/Chromium):</strong> <code>Up/Down</code> lines; <code>H</code> / <code>Shift+H</code> / <code>1–6</code> headings; <code>U</code> / <code>V</code> unvisited/visited links; <code>R</code> / <code>Q</code> landmarks/main; <code>B</code> button; <code>F</code> form control; <code>E</code> edit; <code>X</code> checkbox; <code>C</code> combo box; <code>A</code> radio button; <code>T</code> table; <code>L</code> / <code>I</code> list/item; <code>Enter</code>/<code>Space</code> activate or enter Forms mode; <code>Escape</code> return to Browse mode.</p>
+      <p><strong>Web Browse Mode Keys (Chrome/WebKit &amp; Edge/Chromium):</strong> <code>Up/Down</code> lines; <code>H</code> / <code>Shift+H</code> / <code>1–6</code> headings; <code>U</code> / <code>V</code> unvisited/visited links; <code>R</code> / <code>Q</code> landmarks/main; <code>B</code> button; <code>F</code> form control; <code>E</code> edit; <code>X</code> checkbox; <code>C</code> combo box; <code>A</code> radio button; <code>T</code> table; <code>L</code> / <code>I</code> list/item; <code>Enter</code>/<code>Space</code> activate or enter Forms mode; <code>Escape</code> return to Browse mode. Native browser <code>Cmd+F</code> (macOS) and <code>Ctrl+F</code> (Windows) always pass through untouched.</p>
     </section>
 
     <section id="limitations" aria-labelledby="h-limitations">
@@ -212,7 +216,7 @@ codesign --verify --strict --deep AllAloud.app</pre>
         <li><strong>Start &amp; OS Menus (2 min):</strong> Click <em>Start AllAloud Session</em> (hears <em>"AllAloud started"</em>). Traverse macOS menu bar (<code>Ctrl+F2</code>) or Windows Start Menu / app menus (<code>Alt</code>). Confirm prompt item speech and instant <code>Control</code> interruption.</li>
         <li><strong>TextEdit / Notepad Editing &amp; EN/HE/RU (3 min):</strong> Type two lines (optionally test English, Hebrew <code>שלום עולם</code>, and Russian <code>Привет мир</code>). Verify character/word/line/selection/delete reading and interruptible Say All.</li>
         <li><strong>Object Review (3 min):</strong> Step Parent, Child, Sibling, and Next/Previous Object in an ordinary window without moving keyboard focus; activate a safe button semantically.</li>
-        <li><strong>Web Browsing (4 min):</strong> In Chrome (macOS) or Edge (Windows), navigate headings (<code>H</code>), links (<code>U</code>), buttons (<code>B</code>), tables (<code>T</code>), and lists (<code>L</code>); enter Forms mode on a text field (<code>Enter</code>), type, press <code>Escape</code> back to Browse mode; confirm a password field remains silent.</li>
+        <li><strong>Web Browsing, Elements List, Find &amp; Tables (4 min):</strong> In Chrome (macOS) or Edge (Windows), navigate headings (<code>H</code>), links (<code>U</code>), buttons (<code>B</code>), and tables (<code>T</code> + cell arrows); open <em>Elements List</em> (<code>Ctrl+Shift+Cmd+E</code> / <code>SR+F7</code>), filter, and jump without accidental activation; test <em>Virtual Find</em> (<code>Ctrl+Shift+Cmd+F</code> / <code>SR+Ctrl+F</code>) and confirm browser <code>Cmd+F</code>/<code>Ctrl+F</code> passes through; enter Forms mode on a text field (<code>Enter</code>), type, press <code>Escape</code> back to Browse mode; confirm a password field remains silent.</li>
         <li><strong>Emergency Stop &amp; Clean Exit (1 min):</strong> Trigger Emergency Stop mid-speech; verify immediate silence, normal keyboard pass-through, and clean quit.</li>
       </ol>
       <p><strong>Optional Everyday Tasks:</strong> Rapidly switch between two browser tabs, test live rate/voice switching via <em>Apply</em> during an active session, and (on macOS) try real Safari and report any discrepancies.</p>

@@ -39,17 +39,21 @@ Keep VoiceOver available independently at all times.
    - Try navigating macOS menus (Ctrl+F2 or clicking the menu bar -> File /
      Edit / Format / Apple menu), Finder, TextEdit (typing with Typing Echo,
      Left/Right/Up/Down, Option+Left/Right words, Option+Up/Down paragraphs,
-     Shift+Arrows selection, Backspace/Delete), and web pages in Safari or
-     Google Chrome (headings H/1-6, links U/V, landmarks R/Q, forms F, edits E,
-     buttons B, tables T, lists L, Enter/Space to activate or enter Forms mode,
-     Escape to return to Browse mode).
-   - Reading & Object-Review Shortcuts (press "Command Reference" in Control
-     Center at any time):
+     Shift+Arrows selection, Backspace/Delete), and web pages in Google Chrome
+     or WebKit (headings H/1-6, links U/V, landmarks R/Q, forms F, edits E,
+     buttons B, tables T + Ctrl+Option+Arrows cells / Shift+Arrows edges /
+     Home+End first+last / C current cell, lists L, Elements List, Virtual
+     Find, Enter/Space to activate or enter Forms mode, Escape to Browse mode).
+   - Reading, Web & Object-Review Shortcuts (press "Command Reference" in
+     Control Center at any time; browser native Cmd+F always passes through):
        Control                        Interrupt speech & Say All immediately
        Ctrl+Shift+Cmd + T / Tab / B   Read window title / focus / window
        Ctrl+Shift+Cmd + I / S / A     Read line / selection / Say All
-       Ctrl+Shift+Cmd + ] / [         Faster / Slower speech rate
+       Ctrl+Shift+Cmd + ] / [         Faster / Slower speech rate (live + saved)
        Ctrl+Shift+Cmd + D / G         Local time (2x date) / Web page summary
+       Ctrl+Shift+Cmd + E             Elements List (Headings/Links/Landmarks/Forms/Buttons/Tables)
+       Ctrl+Shift+Cmd + F             AllAloud Virtual Find in page (EN/HE/RU)
+       Ctrl+Shift+Cmd + J / U         Virtual Find Next / Previous match
        Ctrl+Shift+Cmd + Arrows        Review parent (Up), child (Down), siblings
        Ctrl+Shift+Cmd + N / V / O     Next object / Previous object / Current
        Ctrl+Shift+Cmd + Return        Activate reviewed object semantically

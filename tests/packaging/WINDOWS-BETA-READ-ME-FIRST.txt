@@ -34,15 +34,21 @@ Keep Narrator, NVDA, or JAWS available independently at all times.
      (Alt -> File / Edit / View), Notepad (typing with Typing Echo, arrows,
      Ctrl+Arrows words/paragraphs, Shift+Arrows selection, Backspace/Delete),
      and web pages in Microsoft Edge (headings H/1-6, links U/V, landmarks R/Q,
-     forms F, edits E, buttons B, tables T, lists L, Ctrl+Alt+Arrows table
-     cells, Enter/Space to activate or enter Forms mode, Escape for Browse mode).
-   - Reading & Object-Review Shortcuts (SR = Insert or CapsLock; press
-     "Command Reference" in Control Center at any time):
+     forms F, edits E, buttons B, tables T + Ctrl+Alt+Arrows cells /
+     Ctrl+Alt+Shift+Arrows edges / Ctrl+Alt+Home+End first+last /
+     Ctrl+Alt+Numpad5 current cell, lists L, Elements List, Virtual Find,
+     Enter/Space to activate or enter Forms mode, Escape for Browse mode).
+   - Reading, Web & Object-Review Shortcuts (SR = Insert or CapsLock; press
+     "Command Reference" in Control Center at any time; browser native Ctrl+F
+     always passes through):
        Control                        Interrupt speech & Say All immediately
        SR + T / Tab / B               Read window title / focus / window
        SR + Up / Shift+Down / Down    Read line / selection / Say All
-       Ctrl+Alt + PageUp / PageDown   Faster / Slower speech rate
+       Ctrl+Alt + PageUp / PageDown   Faster / Slower speech rate (live + saved)
        SR + F12 / SR + Ctrl+I         Local time (2x date) / Web page summary
+       SR + F7 (F6 Headings, F5 Forms) Elements List (6 categories + filter)
+       SR + Ctrl + F                  AllAloud Virtual Find in page (EN/HE/RU)
+       SR + F3 / SR + Shift+F3        Virtual Find Next / Previous match
        SR + Alt + Arrows              Review parent (Up), child (Down), siblings
        SR + Alt + N / P / Space       Next object / Previous object / Current
        SR + Alt + Enter / Backspace   Activate reviewed object / Sync to focus

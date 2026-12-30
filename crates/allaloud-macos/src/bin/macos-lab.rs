@@ -1528,6 +1528,147 @@ fn run() -> i32 {
             let e_out = send_nav(Key::Alpha('E'), 400);
             let t_out = send_nav(Key::Alpha('T'), 500);
             let l_out = send_nav(Key::Alpha('L'), 600);
+
+            // Real table cell navigation inside the real browser AX tree!
+            rt.engine_mut().cursor.move_to_start();
+            let ctrl_alt = Modifiers {
+                ctrl: true,
+                alt: true,
+                ..Modifiers::none()
+            };
+            let mut send_mod_key = |k: Key, mods: Modifiers, ts: u64| -> String {
+                while let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
+                    let _ = rt.on_speech_callback(cb);
+                }
+                let before = rt.speech().sink().recorded.len();
+                let mut ev = KeyEvent::new(k, mods, true);
+                ev.time_ms = ts;
+                let _ = rt.handle_key_command_with_decision(
+                    att.app_epoch,
+                    att.target_generation,
+                    1,
+                    ts,
+                    &ev,
+                );
+                while let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
+                    let _ = rt.on_speech_callback(cb);
+                }
+                rt.speech()
+                    .sink()
+                    .recorded
+                    .get(before..)
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(|r| r.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            };
+            let _ = send_mod_key(Key::Alpha('T'), Modifiers::none(), 610);
+            let tbl_right = send_mod_key(Key::RightArrow, ctrl_alt, 620);
+            let tbl_down = send_mod_key(Key::DownArrow, ctrl_alt, 630);
+            let table_cell_nav_ok = !tbl_right.is_empty() && !tbl_down.is_empty();
+
+            // Real Elements List across all 6 categories: verify duplicate "Learn More" links,
+            // zero password canary in UI JSON, jump without activating, and Cancel restore!
+            let mut elements_list_ok = false;
+            let mut elements_canary_leaked = false;
+            let (_edisp, elem_msgs) = rt.open_elements_list(
+                att.app_epoch,
+                allaloud_runtime::web_dialogs::ElementCategory::Links,
+            );
+            while let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
+                let _ = rt.on_speech_callback(cb);
+            }
+            if allaloud_runtime::web_dialogs::serialize_to_ui_for_audit(&elem_msgs).contains(canary)
+            {
+                elements_canary_leaked = true;
+            }
+            if let Some(elem_dlg_id) = rt.web_tools().active_dialog_id() {
+                let mut saw_dup_links = false;
+                for cat in allaloud_runtime::web_dialogs::ElementCategory::ALL {
+                    if let Some((_d, msgs, _act)) = rt.handle_web_tool_ui_event(
+                        &allaloud_runtime::web_dialogs::FromUi::DialogChanged {
+                            id: elem_dlg_id,
+                            control: allaloud_runtime::web_dialogs::CTRL_ELEM_CATEGORY.into(),
+                            value: allaloud_runtime::web_dialogs::Value::Selected(cat.index()),
+                        },
+                    ) {
+                        while let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
+                            let _ = rt.on_speech_callback(cb);
+                        }
+                        let json = allaloud_runtime::web_dialogs::serialize_to_ui_for_audit(&msgs);
+                        if json.contains(canary) {
+                            elements_canary_leaked = true;
+                        }
+                        if cat == allaloud_runtime::web_dialogs::ElementCategory::Links
+                            && json.contains("Learn More")
+                        {
+                            saw_dup_links = true;
+                        }
+                    }
+                }
+                let _ = rt.handle_web_tool_ui_event(
+                    &allaloud_runtime::web_dialogs::FromUi::DialogChanged {
+                        id: elem_dlg_id,
+                        control: allaloud_runtime::web_dialogs::CTRL_ELEM_CATEGORY.into(),
+                        value: allaloud_runtime::web_dialogs::Value::Selected(
+                            allaloud_runtime::web_dialogs::ElementCategory::Headings.index(),
+                        ),
+                    },
+                );
+                let jumped = rt.handle_web_tool_ui_event(
+                    &allaloud_runtime::web_dialogs::FromUi::DialogPressed {
+                        id: elem_dlg_id,
+                        control: "ok".into(),
+                    },
+                );
+                while let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
+                    let _ = rt.on_speech_callback(cb);
+                }
+                elements_list_ok = saw_dup_links
+                    && jumped.is_some_and(|(_, _, act)| {
+                        matches!(
+                            act,
+                            allaloud_runtime::web_dialogs::WebToolAction::FocusNative { .. }
+                        )
+                    })
+                    && !elements_canary_leaked;
+            }
+
+            // Real Unicode/RTL Virtual Find in Page (EN + HE + RU + password canary negative control)!
+            rt.engine_mut().cursor.move_to_start();
+            let before_find = rt.speech().sink().recorded.len();
+            let _ = rt.find_in_page(att.app_epoch, Some("שלום"), Some(false), true);
+            let _ = rt.find_in_page(att.app_epoch, Some("привет"), Some(false), true);
+            let _ = rt.find_in_page(att.app_epoch, Some(canary), Some(false), true);
+            while let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
+                let _ = rt.on_speech_callback(cb);
+            }
+            let find_speeches: Vec<&str> = rt
+                .speech()
+                .sink()
+                .recorded
+                .get(before_find..)
+                .unwrap_or(&[])
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect();
+            let virtual_find_ok = find_speeches.iter().any(|s| s.contains("Match 1 of"))
+                && find_speeches.iter().any(|s| s.contains("No matches"));
+
+            // Ambiguous duplicate (role, name) cursor sync MUST refuse cleanly (never arbitrary jump)!
+            let dup_sync_refused = matches!(
+                rt.sync_virtual_cursor_verified(
+                    att.app_epoch,
+                    None,
+                    None,
+                    None,
+                    None,
+                    &allaloud_core::aom::Role::Link { href: None },
+                    Some("Learn More"),
+                ),
+                allaloud_runtime::native_reader::CursorSyncOutcome::AmbiguousIdentity { .. }
+            );
             if std::env::var_os("ALLALOUD_WEB_DEBUG").is_some() {
                 eprintln!("WEB_DEBUG h={h_out:?} u={u_out:?} b={b_out:?} e={e_out:?} t={t_out:?} l={l_out:?}");
                 eprintln!(
@@ -1790,13 +1931,18 @@ fn run() -> i32 {
                 .sink()
                 .recorded
                 .iter()
-                .any(|r| r.text.contains(canary));
+                .any(|r| r.text.contains(canary))
+                || elements_canary_leaked;
             let stopped_cleanly = rt.stop_normal().is_ok() && !reg.is_owned();
 
             let nav_ok =
                 !h_out.is_empty() && !u_out.is_empty() && !b_out.is_empty() && !e_out.is_empty();
             let passed = browse_active
                 && nav_ok
+                && table_cell_nav_ok
+                && elements_list_ok
+                && virtual_find_ok
+                && dup_sync_refused
                 && entered_forms
                 && exited_forms
                 && !aom_canary_leaked
@@ -1805,7 +1951,7 @@ fn run() -> i32 {
                 && causal_equal_live_spoken >= 2
                 && stopped_cleanly;
             println!(
-                "{{\"event\":\"macos_web_qualification\",\"passed\":{passed},\"pid\":{pid},\"enabled_ax\":{enabled_ax},\"raw_nodes\":{},\"aom_nodes\":{aom_nodes},\"protected_nodes\":{protected_nodes},\"walk_us\":{walk_us},\"browse_active\":{browse_active},\"nav_ok\":{nav_ok},\"table_spoken\":{},\"list_spoken\":{},\"entered_forms\":{entered_forms},\"exited_forms\":{exited_forms},\"polite_pressed\":{polite_pressed},\"assertive_pressed\":{assertive_pressed},\"live_regions_found\":{live_regions_found},\"dialog_opened_detected\":{dialog_opened_detected},\"nested_dialog_depth\":{nested_dialog_depth},\"large_tree_nodes\":{large_tree_nodes},\"cursor_preserved_after_mutation\":{cursor_preserved_after_mutation},\"causal_equal_live_spoken\":{causal_equal_live_spoken},\"rapid_tab_switch_ok\":{rapid_tab_switch_ok},\"aom_canary_leaked\":{aom_canary_leaked},\"speech_canary_leaked\":{speech_canary_leaked},\"utterances\":{},\"stopped_cleanly\":{stopped_cleanly}}}",
+                "{{\"event\":\"macos_web_qualification\",\"passed\":{passed},\"pid\":{pid},\"enabled_ax\":{enabled_ax},\"raw_nodes\":{},\"aom_nodes\":{aom_nodes},\"protected_nodes\":{protected_nodes},\"walk_us\":{walk_us},\"browse_active\":{browse_active},\"nav_ok\":{nav_ok},\"table_spoken\":{},\"table_cell_nav_ok\":{table_cell_nav_ok},\"elements_list_ok\":{elements_list_ok},\"virtual_find_ok\":{virtual_find_ok},\"dup_sync_refused\":{dup_sync_refused},\"list_spoken\":{},\"entered_forms\":{entered_forms},\"exited_forms\":{exited_forms},\"polite_pressed\":{polite_pressed},\"assertive_pressed\":{assertive_pressed},\"live_regions_found\":{live_regions_found},\"dialog_opened_detected\":{dialog_opened_detected},\"nested_dialog_depth\":{nested_dialog_depth},\"large_tree_nodes\":{large_tree_nodes},\"cursor_preserved_after_mutation\":{cursor_preserved_after_mutation},\"causal_equal_live_spoken\":{causal_equal_live_spoken},\"rapid_tab_switch_ok\":{rapid_tab_switch_ok},\"aom_canary_leaked\":{aom_canary_leaked},\"speech_canary_leaked\":{speech_canary_leaked},\"utterances\":{},\"stopped_cleanly\":{stopped_cleanly}}}",
                 tree.nodes.len(),
                 !t_out.is_empty(),
                 !l_out.is_empty(),

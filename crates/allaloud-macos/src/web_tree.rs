@@ -26,6 +26,12 @@ pub struct RawWebNode {
     pub is_modal: bool,
     /// 0 = Off, 1 = Polite, 2 = Assertive.
     pub live_politeness: u8,
+    pub row_index: u32,
+    pub col_index: u32,
+    pub row_span: u16,
+    pub col_span: u16,
+    pub row_count: u32,
+    pub col_count: u32,
     pub dom_id: Option<String>,
     pub url: Option<String>,
     pub name: Option<String>,
@@ -165,6 +171,50 @@ pub fn build_web_aom(nodes: &[RawWebNode], window_title: Option<&str>) -> AomNod
                 } else if raw.live_politeness == 2 {
                     node.attributes
                         .insert("aria-live".into(), "assertive".into());
+                }
+                if raw.role == "AXGrid" {
+                    node.attributes.insert("aria_role".into(), "grid".into());
+                } else if raw.role == "AXColumnHeader" {
+                    node.attributes.insert("tag".into(), "th".into());
+                    node.attributes.insert("scope".into(), "col".into());
+                    node.attributes
+                        .insert("aria_role".into(), "columnheader".into());
+                } else if raw.role == "AXRowHeader" {
+                    node.attributes.insert("tag".into(), "th".into());
+                    node.attributes.insert("scope".into(), "row".into());
+                    node.attributes
+                        .insert("aria_role".into(), "rowheader".into());
+                }
+                if raw.row_count > 0 {
+                    node.attributes
+                        .insert("aria_rowcount".into(), raw.row_count.to_string());
+                }
+                if raw.col_count > 0 {
+                    node.attributes
+                        .insert("aria_colcount".into(), raw.col_count.to_string());
+                }
+                if raw.row_index > 0 {
+                    node.attributes
+                        .insert("aria_rowindex".into(), raw.row_index.to_string());
+                }
+                if raw.col_index > 0 {
+                    node.attributes
+                        .insert("aria_colindex".into(), raw.col_index.to_string());
+                    if matches!(
+                        raw.role.as_str(),
+                        "AXCell" | "AXColumnHeader" | "AXRowHeader"
+                    ) {
+                        node.attributes
+                            .insert("grid_col".into(), raw.col_index.to_string());
+                    }
+                }
+                if raw.row_span > 1 {
+                    node.attributes
+                        .insert("row_span".into(), raw.row_span.to_string());
+                }
+                if raw.col_span > 1 {
+                    node.attributes
+                        .insert("col_span".into(), raw.col_span.to_string());
                 }
             }
             if raw.element_hash != 0 {
@@ -585,5 +635,71 @@ mod tests {
         engine.handle_accessibility_event(&AccessibilityEvent::Focus(cleared));
         let cleared_spoken = speech.take();
         assert!(!cleared_spoken.contains("super-secret-value"));
+    }
+
+    #[test]
+    fn ax_table_metadata_propagates_headers_spans_and_virtualized_counts() {
+        let nodes = vec![
+            RawWebNode {
+                parent_idx: None,
+                element_hash: 1,
+                role: "AXWebArea".into(),
+                enabled: true,
+                name: Some("Table Test".into()),
+                ..RawWebNode::default()
+            },
+            RawWebNode {
+                parent_idx: Some(0),
+                element_hash: 2,
+                role: "AXTable".into(),
+                enabled: true,
+                row_count: 100,
+                col_count: 3,
+                name: Some("Scores".into()),
+                ..RawWebNode::default()
+            },
+            RawWebNode {
+                parent_idx: Some(1),
+                element_hash: 3,
+                role: "AXRow".into(),
+                enabled: true,
+                row_index: 1,
+                ..RawWebNode::default()
+            },
+            RawWebNode {
+                parent_idx: Some(2),
+                element_hash: 4,
+                role: "AXColumnHeader".into(),
+                enabled: true,
+                row_index: 1,
+                col_index: 1,
+                row_span: 1,
+                col_span: 1,
+                name: Some("Player".into()),
+                ..RawWebNode::default()
+            },
+            RawWebNode {
+                parent_idx: Some(2),
+                element_hash: 5,
+                role: "AXColumnHeader".into(),
+                enabled: true,
+                row_index: 1,
+                col_index: 2,
+                row_span: 1,
+                col_span: 2,
+                name: Some("Totals".into()),
+                ..RawWebNode::default()
+            },
+        ];
+        let aom = build_web_aom(&nodes, None);
+        let buf = VirtualBuffer::from_aom(&aom);
+        let mut cur = VirtualCursor::new(buf);
+        let entry = cur.move_next_table().unwrap_or_default();
+        assert!(entry.contains("3 columns and 100 rows"), "{entry}");
+        let next = cur.move_table_cell_right().unwrap_or_default();
+        assert!(
+            next.contains("Totals") && next.contains("Spans 2 columns"),
+            "{next}"
+        );
     }
 }

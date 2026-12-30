@@ -32,6 +32,10 @@ pub enum Command {
     RateSlower = 23,
     TimeOrDate = 24,
     PageSummary = 25,
+    ElementsList = 26,
+    VirtualFind = 27,
+    FindNext = 28,
+    FindPrev = 29,
 }
 
 impl Command {
@@ -73,6 +77,10 @@ impl Command {
             33 => Some(Self::RateSlower),         // [
             2 => Some(Self::TimeOrDate),          // D
             5 => Some(Self::PageSummary),         // G
+            14 => Some(Self::ElementsList),       // E
+            3 => Some(Self::VirtualFind),         // F
+            38 => Some(Self::FindNext),           // J
+            32 => Some(Self::FindPrev),           // U
             _ => None,
         }
     }
@@ -134,7 +142,11 @@ impl Command {
             | Self::RateFaster
             | Self::RateSlower
             | Self::TimeOrDate
-            | Self::PageSummary => return None,
+            | Self::PageSummary
+            | Self::ElementsList
+            | Self::VirtualFind
+            | Self::FindNext
+            | Self::FindPrev => return None,
             Self::Character => {
                 m = Modifiers::none();
                 Key::Numpad5
@@ -266,6 +278,13 @@ pub enum BrowseCommand {
     TableCellRight,
     TableCellUp,
     TableCellDown,
+    TableRowStart,
+    TableRowEnd,
+    TableColumnTop,
+    TableColumnBottom,
+    TableFirstCell,
+    TableLastCell,
+    TableCurrentCell,
     Paragraph { reverse: bool },
     Activate,
     SpaceActivate,
@@ -328,13 +347,29 @@ impl BrowseCommand {
         if forms_mode {
             return (!ctrl && !opt && !shift && code == 53).then_some(Self::ExitFormsMode);
         }
-        // Ctrl+Option+Arrows navigate HTML table cells in browse mode.
-        if ctrl && opt && !shift {
+        // Ctrl+Option table navigation in browse mode:
+        // - Ctrl+Option+Arrows: adjacent cell
+        // - Ctrl+Option+Shift+Arrows: row start/end, column top/bottom
+        // - Ctrl+Option+Home/End: first/last cell
+        // - Ctrl+Option+C or Ctrl+Option+5: announce current cell
+        if ctrl && opt {
+            if shift {
+                return match code {
+                    123 => Some(Self::TableRowStart),
+                    124 => Some(Self::TableRowEnd),
+                    126 => Some(Self::TableColumnTop),
+                    125 => Some(Self::TableColumnBottom),
+                    _ => None,
+                };
+            }
             return match code {
                 123 => Some(Self::TableCellLeft),
                 124 => Some(Self::TableCellRight),
                 125 => Some(Self::TableCellDown),
                 126 => Some(Self::TableCellUp),
+                115 => Some(Self::TableFirstCell),
+                119 => Some(Self::TableLastCell),
+                8 | 23 => Some(Self::TableCurrentCell), // C or 5
                 _ => None,
             };
         }
@@ -405,6 +440,12 @@ impl BrowseCommand {
             alt: true,
             ..Modifiers::none()
         };
+        let ctrl_alt_shift = Modifiers {
+            ctrl: true,
+            alt: true,
+            shift: true,
+            ..Modifiers::none()
+        };
         match self {
             Self::NextLine => KeyEvent::new(Key::DownArrow, Modifiers::none(), true),
             Self::PrevLine => KeyEvent::new(Key::UpArrow, Modifiers::none(), true),
@@ -434,6 +475,13 @@ impl BrowseCommand {
             Self::TableCellRight => KeyEvent::new(Key::RightArrow, ctrl_alt, true),
             Self::TableCellUp => KeyEvent::new(Key::UpArrow, ctrl_alt, true),
             Self::TableCellDown => KeyEvent::new(Key::DownArrow, ctrl_alt, true),
+            Self::TableRowStart => KeyEvent::new(Key::LeftArrow, ctrl_alt_shift, true),
+            Self::TableRowEnd => KeyEvent::new(Key::RightArrow, ctrl_alt_shift, true),
+            Self::TableColumnTop => KeyEvent::new(Key::UpArrow, ctrl_alt_shift, true),
+            Self::TableColumnBottom => KeyEvent::new(Key::DownArrow, ctrl_alt_shift, true),
+            Self::TableFirstCell => KeyEvent::new(Key::Home, ctrl_alt, true),
+            Self::TableLastCell => KeyEvent::new(Key::End, ctrl_alt, true),
+            Self::TableCurrentCell => KeyEvent::new(Key::Numpad5, ctrl_alt, true),
             Self::Paragraph { reverse } => KeyEvent::new(Key::Alpha('P'), m(reverse), true),
             Self::Activate => KeyEvent::new(Key::Enter, Modifiers::none(), true),
             Self::SpaceActivate => KeyEvent::new(Key::Space, Modifiers::none(), true),
@@ -476,11 +524,21 @@ mod tests {
             (33, Command::RateSlower),
             (2, Command::TimeOrDate),
             (5, Command::PageSummary),
+            (14, Command::ElementsList),
+            (3, Command::VirtualFind),
+            (38, Command::FindNext),
+            (32, Command::FindPrev),
         ] {
             assert_eq!(Command::from_native(code, CHORD), Some(command));
+            // CapsLock bit (1 << 16) must not break AllAloud chords or hijack bare keys.
+            assert_eq!(Command::from_native(code, CHORD | (1 << 16)), Some(command));
+            assert_eq!(Command::from_native(code, 1 << 16), None);
             assert_eq!(Command::from_native(code, 0), None);
             assert_eq!(Command::from_native(code, CHORD | (1 << 19)), None);
         }
+        // Browser Cmd+F / Cmd+G must NEVER match Command::VirtualFind or FindNext.
+        assert_eq!(Command::from_native(3, 1 << 20), None);
+        assert_eq!(Command::from_native(5, 1 << 20), None);
         assert_eq!(Command::from_native(48, 1 << 17), None);
         assert_eq!(Command::from_native(48, (1 << 18) | (1 << 19)), None);
         assert!(!Command::Focus.needs_text());
@@ -550,6 +608,22 @@ mod tests {
         assert_eq!(
             BrowseCommand::from_native(124, (1 << 18) | (1 << 19), false),
             Some(BrowseCommand::TableCellRight)
+        );
+        assert_eq!(
+            BrowseCommand::from_native(124, (1 << 17) | (1 << 18) | (1 << 19), false),
+            Some(BrowseCommand::TableRowEnd)
+        );
+        assert_eq!(
+            BrowseCommand::from_native(115, (1 << 18) | (1 << 19), false),
+            Some(BrowseCommand::TableFirstCell)
+        );
+        assert_eq!(
+            BrowseCommand::from_native(119, (1 << 18) | (1 << 19), false),
+            Some(BrowseCommand::TableLastCell)
+        );
+        assert_eq!(
+            BrowseCommand::from_native(8, (1 << 18) | (1 << 19), false),
+            Some(BrowseCommand::TableCurrentCell)
         );
         assert_eq!(
             BrowseCommand::from_native(49, 0, false),

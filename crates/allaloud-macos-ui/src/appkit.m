@@ -12,6 +12,7 @@
 extern bool aa_ui_ready(void);
 extern bool aa_ui_receive(const uint8_t *, size_t);
 extern bool aa_ui_event(const uint8_t *, size_t);
+extern void aa_ui_drain_runtime_ui(void);
 static const NSUInteger AAMaxFrame = 256 * 1024;
 
 @class AAUIShell;
@@ -64,17 +65,21 @@ static bool aa_emit(NSDictionary *event) {
     }
 }
 
-@interface AADialog : NSObject <NSWindowDelegate, NSTextFieldDelegate>
+@interface AADialog : NSObject <NSWindowDelegate, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate>
 @property(nonatomic,weak) AAUIShell *shell;
 @property(nonatomic,strong) NSNumber *dialogId;
 @property(nonatomic,strong) NSWindow *window;
 @property(nonatomic,strong) NSMutableDictionary<NSString *, NSView *> *controls;
 @property(nonatomic,strong) NSMutableDictionary<NSString *, NSTextField *> *labels;
 @property(nonatomic,strong) NSMutableDictionary<NSString *, NSTextField *> *sliderValues;
+@property(nonatomic,strong) NSMutableDictionary<NSString *, NSArray<NSString *> *> *listItems;
+@property(nonatomic,strong) NSMutableDictionary<NSString *, NSString *> *downShortcuts;
 @property(nonatomic,strong) NSMutableDictionary<NSString *, NSString *> *kinds;
 @property(nonatomic,strong) NSMutableArray<NSString *> *focusOrder;
+@property(nonatomic,strong) NSRunningApplication *previousApp;
 @property(nonatomic) BOOL programmaticClose;
 @property(nonatomic) BOOL sentShown;
+@property(nonatomic) BOOL suppressListEmit;
 - (BOOL)build:(NSDictionary *)dialog;
 - (BOOL)apply:(NSDictionary *)message;
 - (void)show;
@@ -83,7 +88,7 @@ static bool aa_emit(NSDictionary *event) {
 
 @interface AAUIShell : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property(nonatomic) BOOL preview;
-@property(nonatomic,strong) AADialog *dialog;
+@property(nonatomic,strong) NSMutableDictionary<NSNumber *, AADialog *> *dialogs;
 @property(nonatomic,strong) NSWindow *mainWindow;
 - (BOOL)apply:(NSDictionary *)message;
 - (void)releaseDialog:(AADialog *)dialog;
@@ -114,7 +119,8 @@ static bool aa_emit(NSDictionary *event) {
             sender.intValue = value;
             self.sliderValues[identifier].stringValue = [NSString stringWithFormat:@"%d", value];
             [self emitValue:identifier kind:@"number" value:@(value)];
-        } else if ([kind isEqualToString:@"edit"] && [sender isKindOfClass:NSTextField.class]) {
+        } else if (([kind isEqualToString:@"edit"] || [kind isEqualToString:@"search_box"]) &&
+                   [sender isKindOfClass:NSTextField.class]) {
             [self emitValue:identifier kind:@"text" value:sender.stringValue];
         }
     } @catch (NSException *exception) {
@@ -123,6 +129,55 @@ static bool aa_emit(NSDictionary *event) {
 }
 - (void)controlTextDidChange:(NSNotification *)notification {
     if ([notification.object isKindOfClass:NSTextField.class]) [self changed:notification.object];
+}
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)commandSelector {
+    (void)textView;
+    if (commandSelector == @selector(moveDown:)) {
+        NSString *fromId = control.identifier ?: @"";
+        NSString *targetId = self.downShortcuts[fromId];
+        NSView *target = targetId.length ? self.controls[targetId] : nil;
+        if (target) {
+            [self.window makeFirstResponder:target];
+            return YES;
+        }
+    }
+    return NO;
+}
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)tableView {
+    NSArray<NSString *> *items = self.listItems[tableView.identifier ?: @""];
+    return (NSInteger)items.count;
+}
+- (NSView *)tableView:(NSTableView *)tableView viewForTableColumn:(NSTableColumn *)tableColumn row:(NSInteger)row {
+    (void)tableColumn;
+    NSArray<NSString *> *items = self.listItems[tableView.identifier ?: @""];
+    NSString *text = (row >= 0 && (NSUInteger)row < items.count) ? items[(NSUInteger)row] : @"";
+    NSTextField *cell = [tableView makeViewWithIdentifier:@"aa_list_cell" owner:self];
+    if (!cell) {
+        cell = aa_label(text, 13, NSFontWeightRegular);
+        cell.identifier = @"aa_list_cell";
+        cell.lineBreakMode = NSLineBreakByTruncatingTail;
+        cell.maximumNumberOfLines = 1;
+    } else {
+        cell.stringValue = text;
+    }
+    cell.accessibilityLabel = text;
+    return cell;
+}
+- (void)tableViewSelectionDidChange:(NSNotification *)notification {
+    if (self.suppressListEmit || self.programmaticClose) return;
+    if (![notification.object isKindOfClass:NSTableView.class]) return;
+    NSTableView *table = (NSTableView *)notification.object;
+    NSInteger row = table.selectedRow;
+    if (row >= 0 && table.identifier.length) {
+        [self emitValue:table.identifier kind:@"selected" value:@(row)];
+    }
+}
+- (void)listDoubleClicked:(id)sender {
+    (void)sender;
+    NSView *okView = self.controls[@"ok"];
+    if ([okView isKindOfClass:NSButton.class] && ((NSButton *)okView).enabled) {
+        [self pressed:(NSButton *)okView];
+    }
 }
 - (void)pressed:(NSButton *)sender {
     __attribute__((objc_precise_lifetime)) AADialog *keepAlive = self;
@@ -180,16 +235,32 @@ static bool aa_emit(NSDictionary *event) {
     self.controls = [NSMutableDictionary new];
     self.labels = [NSMutableDictionary new];
     self.sliderValues = [NSMutableDictionary new];
+    self.listItems = [NSMutableDictionary new];
+    self.downShortcuts = [NSMutableDictionary new];
     self.kinds = [NSMutableDictionary new];
     self.focusOrder = [NSMutableArray new];
-    self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 590, 570)
+    BOOL isToolDialog = self.dialogId.unsignedIntValue >= 100;
+    NSRect frame = isToolDialog ? NSMakeRect(0, 0, 540, 420) : NSMakeRect(0, 0, 590, 570);
+    self.window = [[NSWindow alloc] initWithContentRect:frame
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                   NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
         backing:NSBackingStoreBuffered defer:NO];
     self.window.title = aa_text(dialog[@"title"]);
-    self.window.minSize = NSMakeSize(490, 400);
+    self.window.minSize = isToolDialog ? NSMakeSize(440, 320) : NSMakeSize(490, 400);
     self.window.releasedWhenClosed = NO;
     self.window.delegate = self;
+
+    if ([dialog[@"keys"] isKindOfClass:NSArray.class]) {
+        for (NSDictionary *shortcut in dialog[@"keys"]) {
+            if (![shortcut isKindOfClass:NSDictionary.class]) continue;
+            NSString *keyName = aa_text(shortcut[@"key"]);
+            NSString *targetCtrl = aa_text(shortcut[@"control"]);
+            NSString *fromCtrl = aa_text(shortcut[@"from"]);
+            if ([keyName isEqualToString:@"Down"] && fromCtrl.length && targetCtrl.length) {
+                self.downShortcuts[fromCtrl] = targetCtrl;
+            }
+        }
+    }
 
     NSView *content = self.window.contentView;
     NSStackView *root = aa_stack(NSUserInterfaceLayoutOrientationVertical, 14);
@@ -239,6 +310,8 @@ static bool aa_emit(NSDictionary *event) {
         if (!identifier.length || self.controls[identifier]) return NO;
         BOOL isFooterButton = [identifier isEqualToString:@"reset_defaults"] ||
                               [identifier isEqualToString:@"apply"] ||
+                              [identifier isEqualToString:@"elements.activate"] ||
+                              [identifier isEqualToString:@"find.prev"] ||
                               [identifier isEqualToString:@"cancel"] ||
                               [identifier isEqualToString:@"ok"];
         if ([kind isEqualToString:@"button"] && isFooterButton) {
@@ -280,11 +353,50 @@ static bool aa_emit(NSDictionary *event) {
             [self remember:slider identifier:identifier kind:kind label:label enabled:enabled focusable:YES];
             NSStackView *row = [self labeledRow:label control:slider identifier:identifier trailing:number];
             [self addFullWidth:row to:form];
-        } else if ([kind isEqualToString:@"edit"]) {
+        } else if ([kind isEqualToString:@"edit"] || [kind isEqualToString:@"search_box"]) {
             NSTextField *edit = [NSTextField textFieldWithString:aa_text(kindData[@"text"])];
             edit.delegate = self;
+            if ([kind isEqualToString:@"search_box"] && label.length) {
+                edit.placeholderString = label;
+            }
             [self remember:edit identifier:identifier kind:kind label:label enabled:enabled focusable:YES];
             NSStackView *row = [self labeledRow:label control:edit identifier:identifier trailing:nil];
+            [self addFullWidth:row to:form];
+        } else if ([kind isEqualToString:@"list_box"]) {
+            NSScrollView *listScroll = [NSScrollView new];
+            listScroll.hasVerticalScroller = YES;
+            listScroll.autohidesScrollers = YES;
+            listScroll.borderType = NSBezelBorder;
+            listScroll.translatesAutoresizingMaskIntoConstraints = NO;
+            [listScroll.heightAnchor constraintEqualToConstant:190].active = YES;
+
+            NSTableView *table = [[NSTableView alloc] initWithFrame:NSZeroRect];
+            NSTableColumn *col = [[NSTableColumn alloc] initWithIdentifier:@"item"];
+            col.title = label;
+            col.resizingMask = NSTableColumnAutoresizingMask;
+            [table addTableColumn:col];
+            table.headerView = nil;
+            table.columnAutoresizingStyle = NSTableViewUniformColumnAutoresizingStyle;
+            table.allowsMultipleSelection = NO;
+            table.allowsEmptySelection = YES;
+            table.usesAlternatingRowBackgroundColors = YES;
+            table.dataSource = self;
+            table.delegate = self;
+            table.target = self;
+            table.doubleAction = @selector(listDoubleClicked:);
+
+            NSArray<NSString *> *items = [kindData[@"items"] isKindOfClass:NSArray.class] ? kindData[@"items"] : @[];
+            self.listItems[identifier] = [items copy];
+            [self remember:table identifier:identifier kind:kind label:label enabled:enabled focusable:YES];
+            listScroll.documentView = table;
+            self.suppressListEmit = YES;
+            [table reloadData];
+            NSInteger sel = [kindData[@"selected"] integerValue];
+            if (items.count > 0 && sel >= 0 && (NSUInteger)sel < items.count) {
+                [table selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)sel] byExtendingSelection:NO];
+            }
+            self.suppressListEmit = NO;
+            NSStackView *row = [self labeledRow:label control:listScroll identifier:identifier trailing:nil];
             [self addFullWidth:row to:form];
         } else if ([kind isEqualToString:@"text"] || [kind isEqualToString:@"message"] ||
                    [kind isEqualToString:@"note"]) {
@@ -375,6 +487,22 @@ static bool aa_emit(NSDictionary *event) {
         [choice selectItemAtIndex:[message[@"selected"] integerValue]];
         return YES;
     }
+    if ([type isEqualToString:@"dialog_items"] && [view isKindOfClass:NSTableView.class]) {
+        NSTableView *table = (NSTableView *)view;
+        NSArray<NSString *> *items = [message[@"items"] isKindOfClass:NSArray.class] ? message[@"items"] : @[];
+        self.listItems[identifier] = [items copy];
+        self.suppressListEmit = YES;
+        [table reloadData];
+        NSInteger sel = [message[@"selected"] integerValue];
+        if (items.count > 0 && sel >= 0 && (NSUInteger)sel < items.count) {
+            [table selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)sel] byExtendingSelection:NO];
+            [table scrollRowToVisible:sel];
+        } else {
+            [table deselectAll:nil];
+        }
+        self.suppressListEmit = NO;
+        return YES;
+    }
     if (![type isEqualToString:@"dialog_set"]) return NO;
     NSDictionary *value = message[@"value"];
     NSString *valueKind = aa_text(value[@"kind"]);
@@ -382,6 +510,15 @@ static bool aa_emit(NSDictionary *event) {
         ((NSButton *)view).state = [value[@"value"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
     } else if ([valueKind isEqualToString:@"selected"] && [view isKindOfClass:NSPopUpButton.class]) {
         [((NSPopUpButton *)view) selectItemAtIndex:[value[@"value"] integerValue]];
+    } else if ([valueKind isEqualToString:@"selected"] && [view isKindOfClass:NSTableView.class]) {
+        NSTableView *table = (NSTableView *)view;
+        NSInteger sel = [value[@"value"] integerValue];
+        self.suppressListEmit = YES;
+        if (sel >= 0 && sel < table.numberOfRows) {
+            [table selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)sel] byExtendingSelection:NO];
+            [table scrollRowToVisible:sel];
+        }
+        self.suppressListEmit = NO;
     } else if ([valueKind isEqualToString:@"number"] && [view isKindOfClass:NSSlider.class]) {
         ((NSSlider *)view).intValue = [value[@"value"] intValue];
         self.sliderValues[identifier].stringValue = [NSString stringWithFormat:@"%d", ((NSSlider *)view).intValue];
@@ -389,7 +526,9 @@ static bool aa_emit(NSDictionary *event) {
         NSString *nextText = aa_text(value[@"value"]);
         ((NSTextField *)view).stringValue = nextText;
         if (([identifier isEqualToString:@"runtime.session_state"] ||
-             [identifier isEqualToString:@"preview.status"]) &&
+             [identifier isEqualToString:@"preview.status"] ||
+             [identifier isEqualToString:@"elements.count"] ||
+             [identifier isEqualToString:@"find.status"]) &&
             nextText.length > 0 && self.window.isVisible) {
             NSDictionary *info = @{
                 NSAccessibilityAnnouncementKey: nextText,
@@ -404,7 +543,33 @@ static bool aa_emit(NSDictionary *event) {
     } else return NO;
     return YES;
 }
+- (void)restorePreviousAppIfTool {
+    if (self.dialogId.unsignedIntValue >= 100 && self.previousApp && !self.previousApp.terminated) {
+        NSRunningApplication *target = self.previousApp;
+        self.previousApp = nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!target.terminated) {
+                if (@available(macOS 14.0, *)) {
+                    [target activateWithOptions:0];
+                } else {
+                    #pragma clang diagnostic push
+                    #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+                    [target activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+                    #pragma clang diagnostic pop
+                }
+            }
+        });
+    } else {
+        self.previousApp = nil;
+    }
+}
 - (void)show {
+    if (self.dialogId.unsignedIntValue >= 100 && !self.window.isVisible) {
+        NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+        if (front && front.processIdentifier != NSProcessInfo.processInfo.processIdentifier) {
+            self.previousApp = front;
+        }
+    }
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     if (!self.window.isVisible) [self.window center];
     [self.window makeKeyAndOrderFront:nil];
@@ -435,16 +600,25 @@ static bool aa_emit(NSDictionary *event) {
 - (void)windowWillClose:(NSNotification *)notification {
     (void)notification;
     __attribute__((objc_precise_lifetime)) AADialog *keepAlive = self;
+    [self restorePreviousAppIfTool];
     [self.shell releaseDialog:keepAlive];
 }
 - (void)retire {
     self.programmaticClose = YES;
     self.window.delegate = nil;
+    [self restorePreviousAppIfTool];
     [self.window close];
 }
 @end
 
 @implementation AAUIShell
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _dialogs = [NSMutableDictionary new];
+    }
+    return self;
+}
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     (void)notification;
     NSMenu *bar = [NSMenu new];
@@ -464,8 +638,9 @@ static bool aa_emit(NSDictionary *event) {
 }
 - (void)settings:(id)sender {
     (void)sender;
-    if (self.dialog) {
-        [self.dialog show];
+    AADialog *primary = self.dialogs[@1];
+    if (primary) {
+        [primary show];
     } else {
         (void)aa_emit(@{@"type": @"main_menu_command", @"id": @"settings_center"});
     }
@@ -475,34 +650,40 @@ static bool aa_emit(NSDictionary *event) {
     (void)aa_emit(@{@"type": @"main_menu_command", @"id": @"exit"});
 }
 - (void)releaseDialog:(AADialog *)dialog {
-    if (self.dialog == dialog) self.dialog = nil;
+    if (dialog.dialogId && self.dialogs[dialog.dialogId] == dialog) {
+        [self.dialogs removeObjectForKey:dialog.dialogId];
+    }
 }
 - (BOOL)apply:(NSDictionary *)message {
     NSString *type = aa_text(message[@"type"]);
     if ([type isEqualToString:@"dialog_show"]) {
         NSDictionary *spec = message[@"dialog"];
-        if (self.dialog) {
-            if (![self.dialog.dialogId isEqual:spec[@"id"]]) return NO;
-            [self.dialog show];
+        NSNumber *did = aa_number(spec[@"id"]);
+        if (!did) return NO;
+        AADialog *existing = self.dialogs[did];
+        if (existing) {
+            [existing show];
             return YES;
         }
         AADialog *dialog = [AADialog new];
         dialog.shell = self;
         if (![dialog build:spec]) return NO;
-        self.dialog = dialog;
+        self.dialogs[did] = dialog;
         [dialog show];
         return YES;
     }
     if ([type isEqualToString:@"dialog_close"]) {
-        if (!self.dialog || ![self.dialog.dialogId isEqual:message[@"id"]]) return NO;
-        AADialog *dialog = self.dialog;
-        self.dialog = nil;
+        NSNumber *did = aa_number(message[@"id"]);
+        AADialog *dialog = did ? self.dialogs[did] : nil;
+        if (!dialog) return NO;
+        [self.dialogs removeObjectForKey:did];
         [dialog retire];
         return YES;
     }
     if ([type isEqualToString:@"main_window_show"]) {
-        if (self.dialog) {
-            [self.dialog show];
+        AADialog *primary = self.dialogs[@1];
+        if (primary) {
+            [primary show];
             return YES;
         }
         NSDictionary *spec = message[@"window"];
@@ -533,7 +714,9 @@ static bool aa_emit(NSDictionary *event) {
         [NSApp activateIgnoringOtherApps:YES];
         return YES;
     }
-    return self.dialog && [self.dialog apply:message];
+    NSNumber *did = aa_number(message[@"id"]);
+    AADialog *target = did ? self.dialogs[did] : nil;
+    return target && [target apply:message];
 }
 - (BOOL)windowShouldClose:(NSWindow *)sender {
     // Closing the informational shell is not an implicit reader shutdown.
@@ -584,6 +767,12 @@ void aa_ui_stop(void) {
 void aa_ui_eof(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         [NSApp terminate:nil];
+    });
+}
+
+void aa_ui_notify_runtime_ui(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        aa_ui_drain_runtime_ui();
     });
 }
 
@@ -691,6 +880,50 @@ bool aa_ui_audit_dialog_a11y(const uint8_t *bytes, size_t len, AAA11yAuditResult
             out->has_required_beta_controls = allReq;
             out->passed = out->title_is_allaloud
                 && out->focusable_controls >= 10
+                && out->unlabeled_focusable == 0
+                && out->has_required_beta_controls;
+            [dialog retire];
+            return out->passed;
+        } @catch (NSException *exception) {
+            (void)exception;
+            return false;
+        }
+    }
+}
+
+// Offscreen native AppKit accessibility audit for floating web tool panels
+// (Elements List and Virtual Find): verifies real NSTableView / SearchBox /
+// buttons build cleanly with accessible labels and zero unlabeled controls.
+bool aa_ui_audit_tool_dialog_a11y(const uint8_t *bytes, size_t len, AAA11yAuditResult *out) {
+    if (!bytes || len == 0 || len > AAMaxFrame || !out) return false;
+    memset(out, 0, sizeof(*out));
+    @autoreleasepool {
+        @try {
+            NSData *data = [NSData dataWithBytes:bytes length:len];
+            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+            if (![obj isKindOfClass:NSDictionary.class]) return false;
+            NSDictionary *spec = obj[@"dialog"];
+            if (![spec isKindOfClass:NSDictionary.class]) return false;
+            AADialog *dialog = [AADialog new];
+            if (![dialog build:spec]) return false;
+
+            out->total_controls = (uint32_t)dialog.controls.count;
+            out->focusable_controls = (uint32_t)dialog.focusOrder.count;
+            out->title_is_allaloud = [dialog.window.title containsString:@"AllAloud"];
+
+            uint32_t unlabeled = 0;
+            for (NSString *ident in dialog.focusOrder) {
+                NSView *v = dialog.controls[ident];
+                NSString *lbl = v ? [v accessibilityLabel] : nil;
+                if (!lbl || lbl.length == 0) {
+                    unlabeled++;
+                }
+            }
+            out->unlabeled_focusable = unlabeled;
+            out->has_required_beta_controls = dialog.controls[@"ok"] != nil
+                && dialog.controls[@"cancel"] != nil;
+            out->passed = out->title_is_allaloud
+                && out->focusable_controls >= 4
                 && out->unlabeled_focusable == 0
                 && out->has_required_beta_controls;
             [dialog retire];

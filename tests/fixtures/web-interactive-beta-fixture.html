@@ -36,6 +36,8 @@
       <div class="card" role="region" aria-label="Nested Control Card">
         <h3>Nested Action Card</h3>
         <a id="nested-link" href="#interactive-form">Nested Form Shortcut</a>
+        <a id="dup-learn-more-1" href="#overview">Learn More</a>
+        <a id="dup-learn-more-2" href="#schedule-table">Learn More</a>
         <button id="toggle-muted" type="button" aria-pressed="false">Mute Alerts</button>
         <button id="action-count" type="button">Increment Counter</button>
         <span id="counter-out">Count: 0</span>
@@ -66,6 +68,43 @@
           </tr>
         </tbody>
       </table>
+
+      <h3>Quarterly Budget Complex Table</h3>
+      <table id="complex-budget-table">
+        <caption>Quarterly Budget</caption>
+        <thead>
+          <tr>
+            <th scope="col">Region</th>
+            <th scope="col" colspan="2">First Half Totals</th>
+            <th scope="col">Notes</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row" rowspan="2">EMEA</th>
+            <td>Q1: 120</td>
+            <td></td>
+            <td>Reviewed</td>
+          </tr>
+          <tr>
+            <td>Q2: 145</td>
+            <td>On track</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div id="virtualized-grid" role="table" aria-label="Virtualized Audit Table" aria-rowcount="100" aria-colcount="3">
+        <div role="row" aria-rowindex="1">
+          <span role="columnheader" aria-colindex="1">Entry</span>
+          <span role="columnheader" aria-colindex="2">Locale</span>
+          <span role="columnheader" aria-colindex="3">Status</span>
+        </div>
+        <div role="row" aria-rowindex="50">
+          <span role="cell" aria-colindex="1">Row 50</span>
+          <span role="cell" aria-colindex="2">EN / HE / RU</span>
+          <span role="cell" aria-colindex="3">Verified</span>
+        </div>
+      </div>
     </section>
 
     <section id="interactive-form" aria-label="Synthetic Beta Form">
