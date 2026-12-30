@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AllAloud Closed Beta — Tester Onboarding Guide</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      line-height: 1.6;
+      max-width: 56rem;
+      margin: 0 auto;
+      padding: 1.5rem 1.25rem 3rem;
+    }
+    a.skip-link {
+      position: absolute;
+      left: -9999px;
+      top: 0;
+    }
+    a.skip-link:focus {
+      position: static;
+      display: inline-block;
+      padding: 0.4rem 0.75rem;
+      outline: 3px solid currentColor;
+    }
+    nav ul { padding-left: 1.25rem; }
+    section { margin-top: 2rem; }
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      margin: 0.75rem 0 1.25rem;
+    }
+    th, td {
+      border: 1px solid currentColor;
+      padding: 0.45rem 0.65rem;
+      text-align: left;
+      vertical-align: top;
+    }
+    pre, code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.95em;
+    }
+    pre {
+      border: 1px solid currentColor;
+      padding: 0.75rem;
+      overflow-x: auto;
+    }
+    .callout {
+      border-left: 4px solid currentColor;
+      padding: 0.5rem 1rem;
+      margin: 1rem 0;
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header>
+    <h1>AllAloud Closed Beta — Tester Onboarding Guide</h1>
+    <p><strong>Version:</strong> 0.1.0-beta.1 (Closed Beta — Not a public release or daily screen-reader replacement)</p>
+    <p>AllAloud is an open-source, offline-first screen reader built in Rust. It starts strictly <strong>Off</strong> by default and never alters, removes, or disables VoiceOver, NVDA, JAWS, Narrator, or Orca.</p>
+    <nav aria-label="Guide Sections">
+      <h2>Contents</h2>
+      <ul>
+        <li><a href="#supported">1. What Is Supported Today</a></li>
+        <li><a href="#safety">2. Keeping Your Existing Screen Reader Safe</a></li>
+        <li><a href="#setup">3. Download, Verify, and Start Safely</a></li>
+        <li><a href="#shortcuts">4. Verified Keyboard Shortcuts</a></li>
+        <li><a href="#limitations">5. Known Limitations and Unsupported Scenarios</a></li>
+        <li><a href="#test-sequence">6. 10–15 Minute Suggested Test Sequence</a></li>
+        <li><a href="#bug-report">7. Privacy-Safe Bug Report Template</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <main id="main-content">
+    <section id="supported" aria-labelledby="h-supported">
+      <h2 id="h-supported">1. What Is Supported Today</h2>
+      <table>
+        <caption>Supported Platforms, Browsers, and Verification Status</caption>
+        <thead>
+          <tr>
+            <th scope="col">Platform &amp; Architecture</th>
+            <th scope="col">Package</th>
+            <th scope="col">Browsers &amp; Everyday Workflows</th>
+            <th scope="col">Current Qualification Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>macOS Apple Silicon (ARM64, macOS 14+)</td>
+            <td><code>AllAloud-macos-private-beta-arm64-release.zip</code></td>
+            <td>Menus, Finder, TextEdit, Object Review, Google Chrome &amp; WebKit (real Safari frontmost sessions need tester verification)</td>
+            <td>Verified on real Apple Silicon hardware (automated + isolated PCM); physical speaker listening &amp; Developer ID signing pending</td>
+          </tr>
+          <tr>
+            <td>Windows 11 ARM64</td>
+            <td><code>AllAloud-windows-private-beta-arm64-release.zip</code></td>
+            <td>Start Menu, Taskbar, Explorer, app menus, Notepad, Object Review, Microsoft Edge &amp; Chromium</td>
+            <td>Verified on real Windows 11 ARM64 VM (WinForms, Edge, OneCore/SAPI 5); physical speaker listening &amp; Authenticode signing pending</td>
+          </tr>
+          <tr>
+            <td>Windows 10/11 x64</td>
+            <td><code>AllAloud-windows-private-beta-x64-release.zip</code></td>
+            <td>Same Windows feature set as ARM64</td>
+            <td>Compiled, linted, automated-tested &amp; packaged on hosted Windows x64 CI; physical x64 desktop testing is a key beta goal</td>
+          </tr>
+        </tbody>
+      </table>
+      <p><strong>Offline Languages:</strong> English, Hebrew, and Russian via installed local system voices (macOS AVSpeech; Windows OneCore and SAPI 5). Online-only cloud voices are blocked so reading remains offline.</p>
+    </section>
+
+    <section id="safety" aria-labelledby="h-safety">
+      <h2 id="h-safety">2. Keeping Your Existing Screen Reader Safe</h2>
+      <div class="callout" role="note">
+        <p><strong>Never remove your primary screen reader.</strong> AllAloud stays Off until you press <em>Start AllAloud Session</em>, and fails open on passwords, unknown targets, and Emergency Stop.</p>
+      </div>
+      <ul>
+        <li><strong>macOS VoiceOver:</strong> Toggle anytime with <code>Command + F5</code> (or triple-press Touch ID).</li>
+        <li><strong>Windows Narrator:</strong> Toggle anytime with <code>Windows + Control + Enter</code>.</li>
+        <li><strong>NVDA / JAWS:</strong> Pause or exit temporarily while listening to AllAloud, and restart anytime.</li>
+        <li><strong>Emergency Stop (Instant Fail-Open):</strong> <code>Control + Shift + Command + Escape</code> on macOS; <code>Control + Alt + Shift + Escape</code> (or <code>Insert + Shift + Escape</code>) on Windows; or click <em>Emergency Stop (Fail-Open)</em> in the Control Center.</li>
+      </ul>
+    </section>
+
+    <section id="setup" aria-labelledby="h-setup">
+      <h2 id="h-setup">3. Download, Verify, and Start Safely</h2>
+      <div class="callout" role="note">
+        <p><strong>Truthful Signing Status:</strong> macOS <code>AllAloud.app</code> is <em>ad-hoc signed</em> (not Developer ID signed or notarized). Windows archives are <em>unsigned portable ZIPs</em> (not Authenticode signed). Gatekeeper or SmartScreen warnings are expected. Do not disable OS security globally; verify the archive SHA-256 checksum before launching.</p>
+      </div>
+
+      <h3>macOS Apple Silicon</h3>
+      <ol>
+        <li>Extract <code>AllAloud-macos-private-beta-arm64-release.zip</code> to a fresh folder.</li>
+        <li>Verify checksums and bundle integrity in Terminal:
+          <pre>shasum -a 256 -c SHA256SUMS
+codesign --verify --strict --deep AllAloud.app</pre>
+        </li>
+        <li>Open <code>AllAloud.app</code> (use Finder right-click &rarr; Open, or System Settings &rarr; Privacy &amp; Security &rarr; Open Anyway if Gatekeeper prompts). For isolated saved settings:
+          <pre>AllAloud.app/Contents/MacOS/okur-macos-ui --control-center --isolated-profile-new ~/allaloud-beta-profile</pre>
+        </li>
+        <li>Grant <strong>Accessibility</strong> (System Settings &rarr; Privacy &amp; Security &rarr; Accessibility) and optionally <strong>Input Monitoring</strong> (adds instant Control-interrupt, typing echo, and reading chords). Screen Recording is never requested.</li>
+        <li>In Control Center: click <em>Re-check</em>, choose your local voice(s), click <em>Test Voice</em> (hears <em>"AllAloud voice ready."</em> while still Off), then click <em>Start AllAloud Session</em>.</li>
+      </ol>
+
+      <h3>Windows x64 and Windows ARM64</h3>
+      <ol>
+        <li>Extract the portable ZIP to a fresh local folder (for example <code>C:\AllAloudBeta</code>). No installer or administrator elevation is needed.</li>
+        <li>Verify <code>SHA256SUMS</code> in PowerShell inside the extracted folder:
+          <pre>Get-Content SHA256SUMS | ForEach-Object {
+  $h,$f = $_ -split '  ',2
+  if ((Get-FileHash $f -Algorithm SHA256).Hash.ToLower() -ne $h) { "MISMATCH: $f" }
+}</pre>
+        </li>
+        <li>Start the Control Center from PowerShell:
+          <pre>.\Launch-AllAloud-Private-Beta.ps1</pre>
+          Or with isolated persistent settings:
+          <pre>.\Launch-AllAloud-Private-Beta.ps1 -IsolatedProfileDir C:\AllAloudBeta\profile</pre>
+        </li>
+        <li>Click <em>Re-check</em>, choose verified local EN/HE/RU voices, click <em>Test Voice</em>, then click <em>Start AllAloud Session</em>.</li>
+      </ol>
+
+      <h3>Clean Removal</h3>
+      <p>Click <em>Stop Session</em>, quit/close AllAloud, verify no <code>okur</code> or <code>okur-macos-ui</code> process remains, and delete the extracted folder (plus any isolated profile folder). No registry entries, login items, or system screen-reader settings are modified.</p>
+    </section>
+
+    <section id="shortcuts" aria-labelledby="h-shortcuts">
+      <h2 id="h-shortcuts">4. Verified Keyboard Shortcuts</h2>
+      <p>You can inspect this list anytime inside the Control Center via the <strong>Command Reference</strong> button.</p>
+      <table>
+        <caption>AllAloud Everyday Shortcuts (macOS and Windows)</caption>
+        <thead>
+          <tr>
+            <th scope="col">Action</th>
+            <th scope="col">macOS</th>
+            <th scope="col">Windows (SR = Insert or CapsLock)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td>Stop speech and Say All immediately</td><td><code>Control</code></td><td><code>Control</code></td></tr>
+          <tr><td>Read window title / focus / window</td><td><code>Ctrl+Shift+Cmd + T / Tab / B</code></td><td><code>SR + T / Tab / B</code></td></tr>
+          <tr><td>Read line / selection / Say All</td><td><code>Ctrl+Shift+Cmd + I / S / A</code></td><td><code>SR + Up / Shift+Down / Down</code></td></tr>
+          <tr><td>Object Review: Parent / First Child</td><td><code>Ctrl+Shift+Cmd + Up / Down</code></td><td><code>SR + Alt + Up / Down</code></td></tr>
+          <tr><td>Object Review: Prev / Next Sibling</td><td><code>Ctrl+Shift+Cmd + Left / Right</code></td><td><code>SR + Alt + Left / Right</code></td></tr>
+          <tr><td>Object Review: Next / Prev / Current</td><td><code>Ctrl+Shift+Cmd + N / V / O</code></td><td><code>SR + Alt + N / P / Space</code></td></tr>
+          <tr><td>Object Review: Activate / Sync to Focus</td><td><code>Ctrl+Shift+Cmd + Return / Delete</code></td><td><code>SR + Alt + Enter / Backspace</code></td></tr>
+          <tr><td>Toggle Web Browse / Forms mode</td><td><code>Ctrl+Shift+Cmd + Z</code></td><td><code>SR + Z</code></td></tr>
+          <tr><td>Spoken command help</td><td><code>Ctrl+Shift+Cmd + H</code></td><td><code>SR + F1</code> (or <code>SR + H</code>)</td></tr>
+          <tr><td>Emergency Stop (fail-open)</td><td><code>Ctrl+Shift+Cmd + Escape</code></td><td><code>Ctrl+Alt+Shift+Esc</code> (or <code>SR+Shift+Esc</code>)</td></tr>
+        </tbody>
+      </table>
+      <p><strong>Web Browse Mode Keys (Chrome/WebKit &amp; Edge/Chromium):</strong> <code>Up/Down</code> lines; <code>H</code> / <code>Shift+H</code> / <code>1–6</code> headings; <code>U</code> / <code>V</code> unvisited/visited links; <code>R</code> / <code>Q</code> landmarks/main; <code>B</code> button; <code>F</code> form control; <code>E</code> edit; <code>X</code> checkbox; <code>C</code> combo box; <code>A</code> radio button; <code>T</code> table; <code>L</code> / <code>I</code> list/item; <code>Enter</code>/<code>Space</code> activate or enter Forms mode; <code>Escape</code> return to Browse mode.</p>
+    </section>
+
+    <section id="limitations" aria-labelledby="h-limitations">
+      <h2 id="h-limitations">5. Known Limitations and Unsupported Scenarios</h2>
+      <ul>
+        <li><strong>Passwords &amp; Secure Surfaces:</strong> Password fields, macOS Secure Input, and Windows UAC/secure desktops stay strictly silent and fail-open by design.</li>
+        <li><strong>Real Safari Frontmost Sessions:</strong> WebKit AX was verified on an owned <code>WKWebView</code> fixture; real Safari user sessions need human beta testing.</li>
+        <li><strong>Physical Windows x64 Hardware:</strong> Compiled and tested on hosted Windows x64 CI; live desktop tests were run on Windows 11 ARM64.</li>
+        <li><strong>Not Yet Supported:</strong> Intel Macs, Linux Wayland, elevated/administrator Windows apps (needs UIAccess signing), complex canvas/spreadsheet web apps (e.g., Google Docs), Braille displays, and OCR.</li>
+      </ul>
+    </section>
+
+    <section id="test-sequence" aria-labelledby="h-test">
+      <h2 id="h-test">6. 10–15 Minute Suggested Test Sequence</h2>
+      <ol>
+        <li><strong>Control Center &amp; Voice Test (2 min):</strong> Open AllAloud. Confirm it starts Off, every control is keyboard-accessible and labeled, and <em>Test Voice</em> speaks <em>"AllAloud voice ready."</em></li>
+        <li><strong>Start &amp; OS Menus (2 min):</strong> Click <em>Start AllAloud Session</em> (hears <em>"AllAloud started"</em>). Traverse macOS menu bar (<code>Ctrl+F2</code>) or Windows Start Menu / app menus (<code>Alt</code>). Confirm prompt item speech and instant <code>Control</code> interruption.</li>
+        <li><strong>TextEdit / Notepad Editing &amp; EN/HE/RU (3 min):</strong> Type two lines (optionally test English, Hebrew <code>שלום עולם</code>, and Russian <code>Привет мир</code>). Verify character/word/line/selection/delete reading and interruptible Say All.</li>
+        <li><strong>Object Review (3 min):</strong> Step Parent, Child, Sibling, and Next/Previous Object in an ordinary window without moving keyboard focus; activate a safe button semantically.</li>
+        <li><strong>Web Browsing (4 min):</strong> In Chrome (macOS) or Edge (Windows), navigate headings (<code>H</code>), links (<code>U</code>), buttons (<code>B</code>), tables (<code>T</code>), and lists (<code>L</code>); enter Forms mode on a text field (<code>Enter</code>), type, press <code>Escape</code> back to Browse mode; confirm a password field remains silent.</li>
+        <li><strong>Emergency Stop &amp; Clean Exit (1 min):</strong> Trigger Emergency Stop mid-speech; verify immediate silence, normal keyboard pass-through, and clean quit.</li>
+      </ol>
+      <p><strong>Optional Everyday Tasks:</strong> Rapidly switch between two browser tabs, test live rate/voice switching via <em>Apply</em> during an active session, and (on macOS) try real Safari and report any discrepancies.</p>
+    </section>
+
+    <section id="bug-report" aria-labelledby="h-bug">
+      <h2 id="h-bug">7. Privacy-Safe Bug Report Template</h2>
+      <p><strong>Privacy Rule:</strong> Diagnostics are strictly opt-in and redacted. Never send real passwords, private documents, personal emails, or unrestricted logs.</p>
+      <pre>OS &amp; Version:        (e.g., macOS 15.2 ARM64 / Windows 11 24H2 x64 or ARM64)
+AllAloud Build SHA:  (copy from SOURCE_COMMIT in the extracted folder)
+Voice &amp; Language:    (e.g., English Samantha / Hebrew Carmit / Russian Milena)
+App or Browser:      (e.g., Chrome / Edge / Notepad / TextEdit / Safari)
+Other Screen Reader: (e.g., VoiceOver paused / NVDA exited / none)
+Steps to Reproduce:
+  1. ...
+  2. ...
+Expected Behavior:   ...
+Actual Behavior:     ...
+Severity / Safety:   (missed speech / wrong announcement / stuck key / crash)</pre>
+    </section>
+  </main>
+</body>
+</html>

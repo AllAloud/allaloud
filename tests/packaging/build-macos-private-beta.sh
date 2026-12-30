@@ -77,6 +77,7 @@ test -s "$resources/AllAloud.icns"
 
 "$python" "$manifest" notices "$resources"
 cp "$root/tests/packaging/MACOS-BETA-READ-ME-FIRST.txt" "$stage/READ-ME-FIRST.txt"
+cp "$root/docs/allaloud/closed-beta-onboarding-guide.txt" "$stage/ONBOARDING-GUIDE.txt"
 cp "$root/docs/allaloud/closed-beta-acceptance-ledger-20261229.md" "$stage/QUALIFICATION.md"
 
 codesign --force --sign - "$execdir/okur-macos-ui"

@@ -63,9 +63,23 @@ Audit of `xa11y 0.17.2` identified **four concrete, generic accessibility-layer 
   ```
 - **Minimal Reproducer**:
   1. Attach to a 2,500-node accessibility tree (or browser document).
-  2. Measure latency of `parent()` / `next_sibling()` vs full subtree snapshot.
-  3. Full snapshot takes ~10–80 ms and allocates thousands of nodes; single-step walker takes <1 ms with O(1) memory.
+  2. Measure latency of `parent()` / `next_sibling()` vs full subtree snapshot (and cached single-element `BuildUpdatedCache` vs uncached `find_by_runtime_id`).
+  3. On Windows 11 ARM64 (`--release`), uncached tree-search + per-property COM queries took `12.11 ms` p50 (`15.00 ms` p95), whereas epoch-bound single-handle caching + two-phase content-free privacy/metadata `BuildUpdatedCache` dropped latency to **`1.76–1.99 ms` p50 (`3.53 ms` p95) — a 6.1–6.9× speedup** with zero pre-read privacy compromises; on macOS Apple Silicon (`--release`), cached single-step AX review measures **`0.97 ms` p50 (`1.20 ms` p95)**.
 - **Why Generic**: Needed by screen-reader review cursors, accessibility tree inspectors (Accessibility Insights / Accessibility Inspector equivalents), and incremental focus explorers.
+
+---
+
+## Candidate 5: Active Main Browser Document Disambiguation (`App::active_web_document`)
+
+- **Observed Gap (`xa11y-windows 0.17.2`, `xa11y-macos 0.17.2`)**:
+  - Modern Chromium/Edge and WebKit/Safari windows frequently expose multiple simultaneous `Document` / `AXWebArea` elements in the same top-level window (e.g., Edge First-Run/Sync WebUI bubbles, DevTools panes, sidebar webviews, extension popups, and embedded `<iframe>` documents).
+  - Naive `FindFirst(Document)` or first-match BFS frequently returns a small popup bubble or inner `<iframe>` instead of the active main page document.
+- **AllAloud Adapter Today**:
+  - Both macOS (`aar_find_web_area`) and Windows (`uia_capture::page_document`) first climb from the focused element (within the active window/PID) to the **outermost** non-protected `AXWebArea`/`Document`, and when focus is outside web content, score visible non-protected web viewport candidates by bounding area descending.
+- **Minimal Reproducer**:
+  1. Launch Microsoft Edge with a fresh profile displaying a sync WebUI bubble alongside a loaded page.
+  2. Naive `FindFirst(Document)` returns the 13-node sync popup; focused-climb + largest-visible-viewport scoring deterministically selects the primary page document (`117+` nodes) while never crossing PID or protected boundaries.
+- **Why Generic**: Every browser-aware assistive tool or test harness built on `xa11y` hits multi-`Document` Chromium/Edge and WebKit windows.
 
 ---
 

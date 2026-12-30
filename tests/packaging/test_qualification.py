@@ -173,6 +173,7 @@ class Packaging(unittest.TestCase):
         self.assertTrue((extracted / "okur.exe").is_file())
         self.assertTrue((extracted / "okur-ui.exe").is_file())
         self.assertTrue((extracted / "Launch-AllAloud-Private-Beta.ps1").is_file())
+        self.assertTrue((extracted / "ONBOARDING-GUIDE.txt").is_file())
         self.assertIn('"default_reader_state": "off-until-user-starts"',
                       (extracted / "BUILD.json").read_text())
         (extracted / "okur-ui.exe").write_bytes(b"corrupted")

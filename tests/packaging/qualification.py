@@ -262,6 +262,8 @@ def windows_beta(binary, expected, ui_binary, ui_expected, architecture, stage, 
                  stage / "verify-supervised-preview.ps1")
     tracked_file("docs/allaloud/closed-beta-acceptance-ledger-20261229.md",
                  stage / "QUALIFICATION.md")
+    tracked_file("docs/allaloud/closed-beta-onboarding-guide.txt",
+                 stage / "ONBOARDING-GUIDE.txt")
     tracked_file("tests/packaging/WINDOWS-BETA-READ-ME-FIRST.txt", stage / "READ-ME-FIRST.txt")
     tracked_file("assets/allaloud-mark.png", stage / "AllAloud.png")
     notices(stage)

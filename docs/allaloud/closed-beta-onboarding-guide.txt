@@ -1,0 +1,253 @@
+ALLALOUD CLOSED BETA — TESTER ONBOARDING GUIDE
+Version: 0.1.0-beta.1 (Closed Beta — Not a Public Release or Daily Replacement)
+
+Welcome to the AllAloud closed beta. AllAloud is an open-source, offline-first
+screen reader built in Rust. It starts strictly OFF by default and never
+replaces, modifies, or disables your existing screen reader.
+
+========================================================================
+1. WHAT IS SUPPORTED TODAY
+========================================================================
+
+Operating Systems and Architectures:
+- macOS Apple Silicon (ARM64, M1/M2/M3/M4): Verified on real Apple Silicon
+  hardware. Intel Mac is NOT included or verified in this beta.
+- Windows 11 ARM64: Verified on real Windows 11 ARM64 (Parallels VM) with
+  WinForms, Notepad, Control Center, OneCore/SAPI 5 speech, and Microsoft Edge.
+- Windows 10/11 x64: Compiled, linted, automated-tested, and packaged on hosted
+  Windows x64 CI. Physical Windows x64 desktop testing is an active beta goal.
+- Linux X11 (x64/ARM64): Separate supervised X11 vertical slice (not part of
+  this macOS/Windows download bundle). Linux Wayland is NOT supported.
+
+Languages and Speech (Offline Only):
+- English, Hebrew, and Russian using your system's installed offline local
+  voices (macOS AVSpeech; Windows OneCore / SAPI 5).
+- Cloud/online-only voices are deliberately blocked so reading stays offline.
+
+Browsers and Everyday Workflows:
+- macOS: Google Chrome (verified live) and WebKit-based web views (real Safari
+  frontmost user sessions still need human beta testing).
+- Windows: Microsoft Edge and Chromium (verified live on Windows 11 ARM64).
+- Everyday apps: OS and application menus, Finder / File Explorer, TextEdit /
+  Notepad (typing echo, character/word/line/paragraph/selection/delete),
+  separate Object Review cursor with semantic activation, Browse/Forms web
+  reading, ARIA live regions, modal dialogs, Say All, and Emergency Stop.
+
+========================================================================
+2. KEEPING YOUR EXISTING SCREEN READER SAFE
+========================================================================
+
+- Do NOT uninstall or permanently disable VoiceOver, NVDA, JAWS, Narrator, or
+  Orca. Keep your primary screen reader available at all times.
+- AllAloud launches strictly OFF. Nothing speaks or intercepts keys until you
+  press "Start AllAloud Session" in the AllAloud Control Center.
+- Recommended testing habit: Pause or temporarily mute your primary screen
+  reader only while actively listening to AllAloud, then resume it anytime:
+  - macOS VoiceOver toggle: Command + F5 (or triple-press Touch ID).
+  - Windows Narrator toggle: Windows + Control + Enter.
+  - NVDA / JAWS: Use your usual sleep/exit shortcut and restart anytime.
+- Instant recovery from AllAloud:
+  - macOS Emergency Stop: Control + Shift + Command + Escape
+  - Windows Emergency Stop: Control + Alt + Shift + Escape (or Insert + Shift + Escape)
+  - Or press "Stop Session" / "Emergency Stop (Fail-Open)" in Control Center.
+
+========================================================================
+3. DOWNLOAD, VERIFY, AND START SAFELY
+========================================================================
+
+Important Signing Notice:
+- macOS AllAloud.app is ad-hoc signed, NOT Apple Developer ID signed or
+  notarized yet. macOS Gatekeeper may warn or refuse to open it from Finder.
+- Windows archives are unsigned portable ZIPs (not Authenticode signed yet).
+  Windows SmartScreen may show "Windows protected your PC".
+- Do NOT disable Gatekeeper or SmartScreen system-wide. Only proceed if you
+  verified the archive SHA-256 checksum against the invitation email.
+
+--- macOS Apple Silicon (AllAloud-macos-private-beta-arm64-release.zip) ---
+1. Extract the ZIP to a fresh folder (e.g., ~/Downloads/AllAloud-Beta).
+2. Verify integrity in Terminal inside the extracted folder:
+     shasum -a 256 -c SHA256SUMS
+     codesign --verify --strict --deep AllAloud.app
+3. Launch AllAloud.app (if Gatekeeper blocks double-click, use Finder right-
+   click -> Open, or System Settings -> Privacy & Security -> Open Anyway).
+   To save settings in an isolated folder (never touches system profiles):
+     AllAloud.app/Contents/MacOS/okur-macos-ui --control-center \
+       --isolated-profile-new ~/allaloud-beta-profile
+4. Grant Permissions (AllAloud remains OFF after granting):
+   - Required: System Settings -> Privacy & Security -> Accessibility ->
+     enable AllAloud.
+   - Recommended: Privacy & Security -> Input Monitoring -> enable AllAloud
+     (enables instant Control-interrupt, typing echo, and reading chords).
+   - Screen Recording is NOT needed and NOT requested.
+5. In AllAloud Control Center:
+   - Press "Re-check" to confirm Accessibility and local voice count.
+   - Choose your local voice(s) and speech rate/volume.
+   - Press "Test Voice" (stays OFF and speaks "AllAloud voice ready.").
+   - Press "Start AllAloud Session" (defaults to Continuous until Stop).
+     You will hear "AllAloud started".
+
+--- Windows x64 or ARM64 (AllAloud-windows-private-beta-<arch>-release.zip) ---
+1. Extract the ZIP to a fresh local folder (e.g., C:\AllAloudBeta).
+   No installer, administrator rights, or external runtime is required.
+2. Verify integrity in PowerShell inside the extracted folder:
+     Get-Content SHA256SUMS | ForEach-Object {
+       $h,$f = $_ -split '  ',2
+       if ((Get-FileHash $f -Algorithm SHA256).Hash.ToLower() -ne $h) { "MISMATCH: $f" }
+     }
+3. Launch the Control Center from PowerShell:
+     .\Launch-AllAloud-Private-Beta.ps1
+   Or with an isolated saved-settings folder:
+     .\Launch-AllAloud-Private-Beta.ps1 -IsolatedProfileDir C:\AllAloudBeta\profile
+4. In AllAloud Control Center:
+   - Press "Re-check" to verify local OneCore/SAPI 5 voices.
+   - Choose local English, Hebrew, or Russian voice(s) and press "Apply".
+   - Press "Test Voice" (stays OFF and speaks "AllAloud voice ready.").
+   - Press "Start AllAloud Session". You will hear "AllAloud started".
+
+Clean Removal (Both Platforms):
+- Press "Stop Session", close/quit AllAloud, verify no okur/okur-macos-ui
+  process is running, and delete the extracted folder (plus any isolated
+  profile folder you created). Zero registry keys, launch agents, or system
+  screen-reader settings are changed.
+
+========================================================================
+4. VERIFIED KEYBOARD SHORTCUTS
+========================================================================
+
+You can also open "Command Reference" inside AllAloud Control Center anytime.
+
+--- Shared / General ---
+- Control (bare key): Stop active speech and Say All immediately.
+- Ordinary Tab, Shift+Tab, arrows, typing, Enter, Escape, OS/app shortcuts:
+  Always passed through normally in native apps and Forms mode.
+
+--- macOS (Modifier = Control + Shift + Command) ---
+- Ctrl+Shift+Cmd + T           Read window title
+- Ctrl+Shift+Cmd + Tab         Read current focused control
+- Ctrl+Shift+Cmd + B           Read active window summary
+- Ctrl+Shift+Cmd + I           Read current line
+- Ctrl+Shift+Cmd + S           Read current selection
+- Ctrl+Shift+Cmd + A           Say All (continuous reading from cursor)
+- Ctrl+Shift+Cmd + Up / Down   Object Review: Parent / First child
+- Ctrl+Shift+Cmd + Left/Right  Object Review: Previous / Next sibling
+- Ctrl+Shift+Cmd + N / V / O   Object Review: Next / Previous / Current object
+- Ctrl+Shift+Cmd + Return      Object Review: Activate reviewed object
+- Ctrl+Shift+Cmd + Delete      Object Review: Sync review cursor to focus
+- Ctrl+Shift+Cmd + Z           Toggle Web Browse mode / Forms mode
+- Ctrl+Shift+Cmd + H           Spoken command help
+- Ctrl+Shift+Cmd + Escape      Emergency Stop (immediate fail-open)
+
+--- Windows (SR = Insert or CapsLock) ---
+- SR + T                       Read window title
+- SR + Tab                     Read current focused control
+- SR + B                       Read active window summary
+- SR + Up                      Read current line
+- SR + Shift + Down            Read current selection
+- SR + Down                    Say All (continuous reading from cursor)
+- SR + Alt + Up / Down         Object Review: Parent / First child
+- SR + Alt + Left / Right      Object Review: Previous / Next sibling
+- SR + Alt + N / P / Space     Object Review: Next / Previous / Current object
+- SR + Alt + Enter             Object Review: Activate reviewed object
+- SR + Alt + Backspace         Object Review: Sync review cursor to focus
+- SR + Z                       Toggle Web Browse mode / Forms mode
+- SR + F1 (or SR + H)          Spoken command help
+- Ctrl+Alt+Shift+Esc (or SR+Shift+Esc)  Emergency Stop (immediate fail-open)
+
+--- Web Browse Mode (macOS Chrome/WebKit & Windows Edge/Chromium) ---
+- Up / Down                    Next / previous line
+- H / Shift+H (and 1-6)        Next / previous heading (or heading level 1-6)
+- U / V                        Next unvisited / visited link
+- R / Q                        Next landmark / main landmark
+- B / F / E / X / C / A        Button / Form field / Edit / Checkbox / Combo / Radio
+- T / L / I                    Table / List / List item
+- Ctrl+Alt + Arrows            Move between table cells (Windows)
+- Enter / Space                Activate link/button, or enter Forms mode on input
+- Escape                       Exit Forms mode back to Browse mode
+
+========================================================================
+5. KNOWN LIMITATIONS & UNSUPPORTED SCENARIOS
+========================================================================
+
+- Passwords, macOS Secure Input, and Windows UAC/secure desktops stay strictly
+  silent and fail-open by design (AllAloud never reads password values).
+- Live Safari frontmost sessions on macOS have not yet had full human dogfooding
+  (WebKit AX was verified via an owned WKWebView fixture).
+- Physical Windows x64 desktop hardware has not yet had physical audio/desktop
+  verification (compiled/tested on hosted Windows Server 2025 x64; live desktop
+  testing was performed on Windows 11 ARM64).
+- Complex web applications (Google Docs, Canvas/WebGL, heavy spreadsheet/grid
+  apps), elevated/administrator Windows apps (requires UIAccess signing),
+  Intel Macs, Braille displays, OCR, and Linux Wayland are NOT supported yet.
+- Physical speaker/headphone listening across EN/HE/RU voices and coexistence
+  with incumbent screen readers are core goals of this closed beta.
+
+========================================================================
+6. 10-15 MINUTE SUGGESTED TEST SEQUENCE
+========================================================================
+
+Step 1 (2 min) — Launch, Voice Check, and Off-by-Default Safety:
+- Launch AllAloud Control Center.
+- Expected: Nothing starts reading automatically. Every control has a clear
+  label when tabbing through the window.
+- Select a local voice, press "Test Voice".
+- Expected: You hear "AllAloud voice ready." while the session remains Off.
+
+Step 2 (2 min) — Start Session and Navigate Menus:
+- Press "Start AllAloud Session". Expected: "AllAloud started".
+- macOS: Press Ctrl+F2 (or open File / Edit menu) and arrow across menu items.
+- Windows: Press Windows key (Start Menu) or Alt in an app menu and arrow.
+- Expected: Each highlighted menu item announces promptly; Control stops speech.
+
+Step 3 (3 min) — Text Editor (TextEdit or Notepad):
+- Open a blank TextEdit (macOS) or Notepad (Windows) document.
+- Type two short lines (optionally try English, Hebrew "שלום עולם", and
+  Russian "Привет мир" if those local voices are installed and enabled).
+- Move Left/Right (characters), Option/Ctrl+Left/Right (words), Up/Down (lines),
+  Shift+Arrows (selection), Backspace/Delete, and run Say All, then tap Control.
+- Expected: Typing never stalls; movements speak accurately; Say All stops
+  instantly on Control.
+
+Step 4 (3 min) — Object Review Cursor:
+- In any ordinary app window (e.g., Finder/Explorer or Control Center/dialog),
+  step Parent, Child, Sibling, and Next/Previous Object.
+- Expected: Announces name, role, and state without moving keyboard focus.
+  Test activating a safe button via Object Review Activate.
+
+Step 5 (4 min) — Web Browsing (Chrome on macOS; Edge on Windows):
+- Open a normal news/article/form webpage (or the included local HTML fixture).
+- Press H (headings), U (links), B (buttons), T (tables), L (lists).
+- Press Enter on a search/text box to enter Forms mode, type text, press Escape
+  to return to Browse mode. Open and close a web dialog or trigger a status
+  update if present.
+- Test a password box on any login form (without entering a real password):
+  Expected: Completely silent; typing passes through untouched.
+
+Step 6 (1 min) — Emergency Stop and Clean Exit:
+- Trigger Emergency Stop while speech is active.
+- Expected: Speech stops immediately, keyboard returns to normal, and pressing
+  Quit/Close leaves zero background processes.
+
+Optional Everyday Tasks (if Step 1-6 went well):
+- Try browsing two tabs in Chrome/Edge and switching quickly between them.
+- Try Safari on macOS and report any focus, Browse mode, or live-region issues.
+- Switch speech rate or voice in Control Center and click Apply mid-session.
+
+========================================================================
+7. BUG REPORT TEMPLATE (PRIVACY-SAFE)
+========================================================================
+
+Please email feedback to the beta coordinator with the template below.
+PRIVACY RULE: Never include real passwords, private documents, personal emails,
+or unrestricted screen logs. Diagnostics are opt-in and redacted.
+
+  OS & Version:        (e.g., macOS 15.2 ARM64 / Windows 11 24H2 x64 or ARM64)
+  AllAloud Build SHA:  (copy from SOURCE_COMMIT in the extracted folder)
+  Voice & Language:    (e.g., English Samantha / Hebrew Carmit / Russian Milena)
+  App or Browser:      (e.g., Chrome 131 / Edge 131 / Notepad / TextEdit / Safari)
+  Other Screen Reader: (e.g., VoiceOver paused / NVDA exited / none)
+  Steps to Reproduce:
+    1. ...
+    2. ...
+  Expected Behavior:   ...
+  Actual Behavior:     ...
+  Severity / Safety:   (e.g., speech missed / wrong announcement / stuck key / crash)
