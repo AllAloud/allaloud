@@ -3,6 +3,8 @@
 //! stand in for them in tests (`docs/references/crate-structure-proposal.md`, §13.1, step 4).
 //! No platform API is called here.
 
+#[cfg(feature = "multilingual-routing")]
+pub mod document_sync;
 pub mod error;
 pub mod events;
 pub mod hook;

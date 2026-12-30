@@ -13,17 +13,23 @@
 //! Neutral crate invariant: zero OS handles, zero platform `cfg` gates, zero
 //! panicking calls. Guarded OFF by default via `DailyLifecyclePolicy`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use okur_core::aom::{AomNode, Role};
-use okur_core::event::{
-    AccessibilityEvent, FocusEvent, LiveRegionEvent, MenuEvent, Politeness, TextContext,
-};
+#[cfg(test)]
+use okur_core::event::Politeness;
+use okur_core::event::{AccessibilityEvent, FocusEvent, LiveRegionEvent, MenuEvent, TextContext};
 use okur_core::input::KeyEvent;
 use okur_core::settings::{Settings, TypingEcho, VoiceSettings};
 use okur_core::speech::SpeechOutput;
 use okur_core::{ScreenReaderEngine, VirtualBuffer, VirtualCursor};
+
+use crate::document_sync::{
+    CausalLiveRegionTracker, CursorAnchor, DocumentIdentity, DocumentSyncTracker, FallbackReason,
+    FullSyncAction, LiveRegionCausality, LiveRegionDecision, ModalDialogDescriptor,
+    ModalDialogStack, ModalTransition, SubtreePatchOutcome,
+};
 
 use crate::lifecycle::{
     AppAttachment, AppIdentity, DailyLifecyclePolicy, DailySessionLifecycle, EmergencyReason,
@@ -339,7 +345,10 @@ where
     say_all: SayAllCursor,
     review_cursor: ObjectReviewCursor,
     semantic_dedup: SemanticDeduplicator,
-    live_region_cache: HashMap<String, String>,
+    doc_sync: DocumentSyncTracker,
+    live_regions: CausalLiveRegionTracker,
+    modal_stack: ModalDialogStack,
+    user_action_epoch: u64,
     last_app_epoch: u64,
     last_doc_hash: Option<u64>,
     last_native_text: Option<TextContext>,
@@ -390,7 +399,10 @@ where
                 say_all: SayAllCursor::default(),
                 review_cursor: ObjectReviewCursor::default(),
                 semantic_dedup: SemanticDeduplicator::default(),
-                live_region_cache: HashMap::new(),
+                doc_sync: DocumentSyncTracker::default(),
+                live_regions: CausalLiveRegionTracker::default(),
+                modal_stack: ModalDialogStack::default(),
+                user_action_epoch: 1,
                 last_app_epoch: 0,
                 last_doc_hash: None,
                 last_native_text: None,
@@ -444,6 +456,26 @@ where
 
     pub fn review_cursor(&self) -> &ObjectReviewCursor {
         &self.review_cursor
+    }
+
+    pub fn document_sync(&self) -> &DocumentSyncTracker {
+        &self.doc_sync
+    }
+
+    pub fn modal_dialog_stack(&self) -> &ModalDialogStack {
+        &self.modal_stack
+    }
+
+    pub fn user_action_epoch(&self) -> u64 {
+        self.user_action_epoch
+    }
+
+    /// Advance the causal user-action epoch (called on explicit user key
+    /// presses, semantic activations, or deliberate focus changes so equal-text
+    /// live-region alerts caused by a new user action are never dropped).
+    pub fn note_user_action(&mut self) -> u64 {
+        self.user_action_epoch = self.user_action_epoch.saturating_add(1);
+        self.user_action_epoch
     }
 
     pub fn runtime_metrics(&self) -> &NativeRuntimeMetrics {
@@ -512,7 +544,9 @@ where
             self.engine.cursor.forms_mode_active = false;
             self.engine.app_mode = okur_core::engine::AppMode::NativeControl;
             self.last_doc_hash = None;
-            self.live_region_cache.clear();
+            self.doc_sync.invalidate();
+            self.live_regions.clear();
+            self.modal_stack.clear();
         }
     }
 
@@ -643,7 +677,9 @@ where
         self.review_cursor.invalidate();
         self.bridge.clear();
         self.semantic_dedup.clear();
-        self.live_region_cache.clear();
+        self.doc_sync.invalidate();
+        self.live_regions.clear();
+        self.modal_stack.clear();
         self.last_doc_hash = None;
         self.last_native_text = None;
         self.engine.forms_mode = false;
@@ -747,6 +783,9 @@ where
             self.say_all.cancel();
             let _ = self.lifecycle.speech_mut().cancel_all();
         }
+        if matches!(cmd, ReviewMove::Activate) {
+            self.note_user_action();
+        }
         self.metrics.object_reviews_handled = self.metrics.object_reviews_handled.saturating_add(1);
         let outcome = self.review_cursor.execute(&att.app, app_epoch, port, cmd);
         if outcome.protected_refused {
@@ -762,17 +801,29 @@ where
         )
     }
 
+    /// Reconcile snapshot live-region keys so any region cleared to empty resets
+    /// its snapshot memory and will announce cleanly if populated with equal text later.
+    pub fn prune_cleared_live_regions(&mut self, active_nonempty_keys: &[String]) {
+        self.live_regions
+            .prune_cleared_snapshot_regions(active_nonempty_keys);
+    }
+
     /// Handle a verified, pre-read-checked ARIA live-region announcement with
-    /// deduplication and sensible priority (`Assertive` interrupts and cancels
-    /// Say All; `Polite` queues without cutting off active focus speech).
+    /// explicit causal deduplication and politeness priority:
+    /// - `SnapshotPoll` deduplicates unchanged DOM text across periodic polls.
+    /// - `CausalEvent` preserves equal text from genuinely distinct causal events
+    ///   (new user actions or outside the 80 ms OS double-fire burst window).
+    /// - `Assertive` cancels Say All and interrupts lower-priority speech;
+    ///   `Polite` queues cleanly behind active focus speech.
     #[allow(clippy::too_many_arguments)]
-    pub fn handle_native_live_region(
+    pub fn handle_native_live_region_causal(
         &mut self,
         app: &AppIdentity,
         app_epoch: u64,
         subscription_id: u64,
         timestamp_ms: u64,
         admission: Admission,
+        causality: LiveRegionCausality,
         live: LiveRegionEvent,
     ) -> EventDisposition {
         self.sync_app_epoch();
@@ -790,47 +841,127 @@ where
             self.metrics.protected_refusals = self.metrics.protected_refusals.saturating_add(1);
             return EventDisposition::DroppedProtected;
         }
-        if live.politeness == Politeness::Off {
-            return EventDisposition::ProcessedMetadataOnly;
-        }
-        let trimmed = live.text.trim();
-        if trimmed.is_empty() {
-            return EventDisposition::ProcessedMetadataOnly;
-        }
-        let key = live
-            .region_id
-            .clone()
-            .unwrap_or_else(|| format!("{:?}:default", live.politeness));
-        if self
-            .live_region_cache
-            .get(&key)
-            .is_some_and(|prev| prev == trimmed)
-        {
-            self.metrics.live_regions_deduplicated =
-                self.metrics.live_regions_deduplicated.saturating_add(1);
-            return EventDisposition::Deduplicated;
-        }
-        if self.live_region_cache.len() >= 64 {
-            self.live_region_cache.clear();
-        }
-        self.live_region_cache.insert(key, trimmed.to_owned());
 
-        let is_assertive = live.politeness == Politeness::Assertive;
-        if is_assertive && self.say_all.is_active() {
-            self.say_all.cancel();
-            let _ = self.lifecycle.speech_mut().cancel_all();
+        match self.live_regions.evaluate(&live, causality, timestamp_ms) {
+            LiveRegionDecision::IgnoredEmptyOrOff => EventDisposition::ProcessedMetadataOnly,
+            LiveRegionDecision::DeduplicatedSnapshot => {
+                self.metrics.live_regions_deduplicated =
+                    self.metrics.live_regions_deduplicated.saturating_add(1);
+                self.doc_sync.metrics_mut().snapshot_live_regions_deduped = self
+                    .doc_sync
+                    .metrics()
+                    .snapshot_live_regions_deduped
+                    .saturating_add(1);
+                EventDisposition::Deduplicated
+            }
+            LiveRegionDecision::DeduplicatedBurst => {
+                self.metrics.live_regions_deduplicated =
+                    self.metrics.live_regions_deduplicated.saturating_add(1);
+                self.doc_sync.metrics_mut().burst_live_regions_deduped = self
+                    .doc_sync
+                    .metrics()
+                    .burst_live_regions_deduped
+                    .saturating_add(1);
+                EventDisposition::Deduplicated
+            }
+            LiveRegionDecision::Emit {
+                spoken_text,
+                interrupt,
+            } => {
+                if interrupt && self.say_all.is_active() {
+                    self.say_all.cancel();
+                    let _ = self.lifecycle.speech_mut().cancel_all();
+                }
+                self.metrics.live_regions_spoken =
+                    self.metrics.live_regions_spoken.saturating_add(1);
+                self.doc_sync.metrics_mut().causal_live_regions_spoken = self
+                    .doc_sync
+                    .metrics()
+                    .causal_live_regions_spoken
+                    .saturating_add(1);
+                self.enqueue_with_recovery(SpeechKind::Ordinary, &spoken_text, &[], &[], interrupt)
+            }
         }
-        let spoken_text = match live.container_name.as_deref().map(str::trim) {
-            Some(name) if !name.is_empty() => format!("{name}, {trimmed}"),
-            _ => trimmed.to_owned(),
-        };
-        let _ = timestamp_ms;
-        self.metrics.live_regions_spoken = self.metrics.live_regions_spoken.saturating_add(1);
-        self.enqueue_with_recovery(SpeechKind::Ordinary, &spoken_text, &[], &[], is_assertive)
     }
 
-    /// Announce a web modal dialog entry or exit concisely while keeping
-    /// review cursor and Say All state coherent.
+    /// Handle a verified, pre-read-checked ARIA live-region announcement from a
+    /// snapshot observation (deduplicates unchanged text across polls while
+    /// preserving assertive/polite priority).
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_native_live_region(
+        &mut self,
+        app: &AppIdentity,
+        app_epoch: u64,
+        subscription_id: u64,
+        timestamp_ms: u64,
+        admission: Admission,
+        live: LiveRegionEvent,
+    ) -> EventDisposition {
+        let rev = self.doc_sync.doc_revision();
+        self.handle_native_live_region_causal(
+            app,
+            app_epoch,
+            subscription_id,
+            timestamp_ms,
+            admission,
+            LiveRegionCausality::SnapshotPoll { doc_revision: rev },
+            live,
+        )
+    }
+
+    /// Reconcile a nested stack of open non-protected modal dialogs (outermost
+    /// to innermost), capturing return anchors on push and restoring saved
+    /// anchors step-by-step on pop (`Dialog B -> Dialog A -> original trigger`).
+    pub fn handle_web_dialog_stack(
+        &mut self,
+        app_epoch: u64,
+        open_dialogs: &[ModalDialogDescriptor],
+    ) -> EventDisposition {
+        self.sync_app_epoch();
+        let Some(att) = self.active_attachment().cloned() else {
+            return EventDisposition::DroppedInactiveState;
+        };
+        if app_epoch != att.app_epoch {
+            return EventDisposition::DroppedStaleEpoch;
+        }
+        let anchor = (self.engine.app_mode == okur_core::engine::AppMode::VirtualBuffer)
+            .then(|| CursorAnchor::capture(&self.engine.cursor))
+            .flatten();
+        let transitions = self.modal_stack.reconcile(open_dialogs, anchor);
+        if transitions.is_empty() {
+            return EventDisposition::ProcessedMetadataOnly;
+        }
+        self.say_all.cancel();
+        self.review_cursor.invalidate();
+        let mut last_disp = EventDisposition::ProcessedMetadataOnly;
+        for (idx, tr) in transitions.into_iter().enumerate() {
+            self.metrics.web_dialog_transitions =
+                self.metrics.web_dialog_transitions.saturating_add(1);
+            let msg = tr.announcement();
+            match tr {
+                ModalTransition::Entered { .. } => {
+                    self.doc_sync.metrics_mut().modal_stack_pushes =
+                        self.doc_sync.metrics().modal_stack_pushes.saturating_add(1);
+                }
+                ModalTransition::ExitedToParent { restore_anchor, .. }
+                | ModalTransition::ExitedToPage { restore_anchor, .. } => {
+                    self.doc_sync.metrics_mut().modal_stack_pops =
+                        self.doc_sync.metrics().modal_stack_pops.saturating_add(1);
+                    if let Some(a) = restore_anchor {
+                        if self.engine.app_mode == okur_core::engine::AppMode::VirtualBuffer {
+                            let out = a.restore(&mut self.engine.cursor);
+                            self.doc_sync.record_anchor_outcome(out);
+                        }
+                    }
+                }
+            }
+            last_disp = self.enqueue_with_recovery(SpeechKind::Ordinary, &msg, &[], &[], idx == 0);
+        }
+        last_disp
+    }
+
+    /// Announce a web modal dialog entry or exit concisely while keeping the
+    /// bounded modal stack, review cursor, and Say All state coherent.
     pub fn handle_web_dialog_state(
         &mut self,
         app_epoch: u64,
@@ -847,14 +978,54 @@ where
         self.say_all.cancel();
         self.review_cursor.invalidate();
         self.metrics.web_dialog_transitions = self.metrics.web_dialog_transitions.saturating_add(1);
-        let msg = if entered {
-            match dialog_title.map(str::trim).filter(|t| !t.is_empty()) {
-                Some(title) => format!("{title}, dialog"),
-                None => "Dialog opened".to_owned(),
-            }
+        let transition = if entered {
+            let title = dialog_title
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .unwrap_or("")
+                .to_owned();
+            let anchor = (self.engine.app_mode == okur_core::engine::AppMode::VirtualBuffer)
+                .then(|| CursorAnchor::capture(&self.engine.cursor))
+                .flatten();
+            let id = if title.is_empty() {
+                format!("dlg-{}", self.modal_stack.depth() + 1)
+            } else {
+                title.clone()
+            };
+            self.doc_sync.metrics_mut().modal_stack_pushes =
+                self.doc_sync.metrics().modal_stack_pushes.saturating_add(1);
+            self.modal_stack
+                .push(ModalDialogDescriptor::new(id, title.clone()), anchor)
+                .unwrap_or(ModalTransition::Entered {
+                    title,
+                    depth: self.modal_stack.depth().max(1),
+                })
         } else {
-            "Dialog closed".to_owned()
+            self.doc_sync.metrics_mut().modal_stack_pops =
+                self.doc_sync.metrics().modal_stack_pops.saturating_add(1);
+            let popped = self.modal_stack.pop();
+            if let Some(
+                ModalTransition::ExitedToParent {
+                    ref restore_anchor, ..
+                }
+                | ModalTransition::ExitedToPage {
+                    ref restore_anchor, ..
+                },
+            ) = popped
+            {
+                if let Some(ref a) = restore_anchor {
+                    if self.engine.app_mode == okur_core::engine::AppMode::VirtualBuffer {
+                        let out = a.restore(&mut self.engine.cursor);
+                        self.doc_sync.record_anchor_outcome(out);
+                    }
+                }
+            }
+            popped.unwrap_or(ModalTransition::ExitedToPage {
+                closed_title: String::new(),
+                restore_anchor: None,
+            })
         };
+        let msg = transition.announcement();
         self.enqueue_with_recovery(SpeechKind::Ordinary, &msg, &[], &[], true)
     }
 
@@ -992,18 +1163,23 @@ where
         }
     }
 
-    /// Load or refresh a verified, password-redacted web or document AOM tree
-    /// for the active application epoch. Automatically invalidates Say All and
-    /// stale buffers when `doc_hash` changes while preserving browse navigation
-    /// if the document identity is unchanged.
-    pub fn handle_document_tree(
+    /// Load or synchronize a verified, password-redacted web or document AOM
+    /// tree using stable [`DocumentIdentity`]. Same-document mutations preserve
+    /// the user's virtual browse position (and Forms mode state) without
+    /// re-announcing the page title from line 0; tab switches, URL changes,
+    /// window switches, or explicit reloads invalidate stale modal/live state
+    /// and start cleanly at the top.
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_document_tree_sync(
         &mut self,
         app: &AppIdentity,
         app_epoch: u64,
+        identity: DocumentIdentity,
         doc_hash: u64,
         timestamp_ms: u64,
         root: &AomNode,
         announce_title: bool,
+        force_reload: bool,
     ) -> EventDisposition {
         self.sync_app_epoch();
         let Some(att) = self.active_attachment().cloned() else {
@@ -1016,46 +1192,158 @@ where
                 self.metrics.stale_inputs_rejected.saturating_add(1);
             return EventDisposition::DroppedStaleEpoch;
         }
-        if self.last_doc_hash == Some(doc_hash) {
-            return EventDisposition::Deduplicated;
-        }
 
-        self.say_all.cancel();
-        let _ = self.lifecycle.gate().advance_document_epoch();
-        let _ = self.lifecycle.speech_mut().on_target_or_app_switch();
-        // Reset any sticky `protected_input` flag left by `clear_reading_context()`
-        // on app switch via a benign non-protected Document focus event, discarding
-        // its generic bridge cue so only the verified page title announces below.
-        let doc_focus = FocusEvent::new(Role::Document);
-        self.engine
-            .handle_accessibility_event(&AccessibilityEvent::Focus(doc_focus));
-        self.bridge.clear();
-        self.engine.cursor = VirtualCursor::new(VirtualBuffer::from_aom(root));
-        self.engine.app_mode = okur_core::engine::AppMode::VirtualBuffer;
-        self.engine.forms_mode = false;
-        self.last_doc_hash = Some(doc_hash);
-        self.metrics.documents_loaded = self.metrics.documents_loaded.saturating_add(1);
+        let prev_anchor = (self.engine.app_mode == okur_core::engine::AppMode::VirtualBuffer)
+            .then(|| CursorAnchor::capture(&self.engine.cursor))
+            .flatten();
+        let prev_forms_mode = self.engine.forms_mode;
 
-        if announce_title {
-            if let Some(ref title) = root.name {
-                if !title.trim().is_empty() {
-                    return match self.lifecycle.speech_mut().enqueue(
-                        SpeechKind::Document,
-                        Admission::Ordinary,
-                        title,
-                        &[],
-                        &[],
-                        None,
-                        true,
-                    ) {
-                        Ok(_) => EventDisposition::ProcessedSpoken,
-                        Err(_) => EventDisposition::SpeechFaulted,
-                    };
+        let action = self
+            .doc_sync
+            .sync_full_tree(identity, doc_hash, root, force_reload);
+        let _ = timestamp_ms;
+        match action {
+            FullSyncAction::Unchanged => EventDisposition::Deduplicated,
+            FullSyncAction::SameDocumentRebuild { .. } => {
+                let effective_root = self.doc_sync.cached_tree().unwrap_or(root);
+                let mut new_cursor = VirtualCursor::new(VirtualBuffer::from_aom(effective_root));
+                if let Some(ref anchor) = prev_anchor {
+                    let out = anchor.restore(&mut new_cursor);
+                    self.doc_sync.record_anchor_outcome(out);
                 }
+                new_cursor.forms_mode_active = prev_forms_mode;
+                self.engine.cursor = new_cursor;
+                self.engine.app_mode = okur_core::engine::AppMode::VirtualBuffer;
+                self.engine.forms_mode = prev_forms_mode;
+                self.last_doc_hash = Some(doc_hash);
+                self.metrics.documents_loaded = self.metrics.documents_loaded.saturating_add(1);
+                EventDisposition::ProcessedMetadataOnly
+            }
+            FullSyncAction::NewDocument { .. } => {
+                self.say_all.cancel();
+                self.modal_stack.clear();
+                self.live_regions.clear();
+                let _ = self.lifecycle.gate().advance_document_epoch();
+                let _ = self.lifecycle.speech_mut().on_target_or_app_switch();
+                // Reset any sticky `protected_input` flag left by `clear_reading_context()`
+                // on app switch via a benign non-protected Document focus event, discarding
+                // its generic bridge cue so only the verified page title announces below.
+                let doc_focus = FocusEvent::new(Role::Document);
+                self.engine
+                    .handle_accessibility_event(&AccessibilityEvent::Focus(doc_focus));
+                self.bridge.clear();
+                let effective_root = self.doc_sync.cached_tree().unwrap_or(root);
+                self.engine.cursor = VirtualCursor::new(VirtualBuffer::from_aom(effective_root));
+                self.engine.app_mode = okur_core::engine::AppMode::VirtualBuffer;
+                self.engine.forms_mode = false;
+                self.last_doc_hash = Some(doc_hash);
+                self.metrics.documents_loaded = self.metrics.documents_loaded.saturating_add(1);
+
+                if announce_title {
+                    if let Some(ref title) = effective_root.name {
+                        if !title.trim().is_empty() {
+                            return match self.lifecycle.speech_mut().enqueue(
+                                SpeechKind::Document,
+                                Admission::Ordinary,
+                                title,
+                                &[],
+                                &[],
+                                None,
+                                true,
+                            ) {
+                                Ok(_) => EventDisposition::ProcessedSpoken,
+                                Err(_) => EventDisposition::SpeechFaulted,
+                            };
+                        }
+                    }
+                }
+                EventDisposition::ProcessedMetadataOnly
             }
         }
+    }
+
+    /// Apply a bounded incremental subtree patch into the active cached
+    /// document tree while preserving the user's virtual browse position.
+    /// Returns `Err(FallbackReason)` when the caller should fall back to a
+    /// verified full document capture.
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_document_subtree_patch(
+        &mut self,
+        app: &AppIdentity,
+        app_epoch: u64,
+        identity: &DocumentIdentity,
+        match_attr: &str,
+        match_value: &str,
+        new_subtree: AomNode,
+        new_doc_hash: u64,
+        timestamp_ms: u64,
+    ) -> Result<EventDisposition, FallbackReason> {
+        self.sync_app_epoch();
+        let Some(att) = self.active_attachment().cloned() else {
+            self.metrics.stale_inputs_rejected =
+                self.metrics.stale_inputs_rejected.saturating_add(1);
+            return Ok(EventDisposition::DroppedInactiveState);
+        };
+        if app != &att.app || app_epoch != att.app_epoch {
+            self.metrics.stale_inputs_rejected =
+                self.metrics.stale_inputs_rejected.saturating_add(1);
+            return Ok(EventDisposition::DroppedStaleEpoch);
+        }
+        let prev_anchor = (self.engine.app_mode == okur_core::engine::AppMode::VirtualBuffer)
+            .then(|| CursorAnchor::capture(&self.engine.cursor))
+            .flatten();
+        let prev_forms_mode = self.engine.forms_mode;
         let _ = timestamp_ms;
-        EventDisposition::ProcessedMetadataOnly
+
+        match self.doc_sync.apply_subtree_patch(
+            identity,
+            match_attr,
+            match_value,
+            new_subtree,
+            new_doc_hash,
+        ) {
+            SubtreePatchOutcome::Patched { .. } => {
+                if let Some(updated_root) = self.doc_sync.cached_tree() {
+                    let mut new_cursor = VirtualCursor::new(VirtualBuffer::from_aom(updated_root));
+                    if let Some(ref anchor) = prev_anchor {
+                        let out = anchor.restore(&mut new_cursor);
+                        self.doc_sync.record_anchor_outcome(out);
+                    }
+                    new_cursor.forms_mode_active = prev_forms_mode;
+                    self.engine.cursor = new_cursor;
+                    self.engine.app_mode = okur_core::engine::AppMode::VirtualBuffer;
+                    self.engine.forms_mode = prev_forms_mode;
+                    self.last_doc_hash = Some(new_doc_hash);
+                }
+                Ok(EventDisposition::ProcessedMetadataOnly)
+            }
+            SubtreePatchOutcome::FallbackFullRebuild(reason) => Err(reason),
+        }
+    }
+
+    /// Load or refresh a verified, password-redacted web or document AOM tree
+    /// for the active application epoch, deriving stable document identity from
+    /// the root node.
+    pub fn handle_document_tree(
+        &mut self,
+        app: &AppIdentity,
+        app_epoch: u64,
+        doc_hash: u64,
+        timestamp_ms: u64,
+        root: &AomNode,
+        announce_title: bool,
+    ) -> EventDisposition {
+        let identity = DocumentIdentity::from_root(app, "default", None, root);
+        self.handle_document_tree_sync(
+            app,
+            app_epoch,
+            identity,
+            doc_hash,
+            timestamp_ms,
+            root,
+            announce_title,
+            false,
+        )
     }
 
     /// Handle a pre-read-classified text-change or selection-change signal.
@@ -1192,7 +1480,11 @@ where
             };
         }
 
-        // Any explicit navigation/command cancels an active Say All cursor.
+        // Any explicit navigation/command cancels an active Say All cursor
+        // and advances causal user_action_epoch on keydown.
+        if key.is_down {
+            self.note_user_action();
+        }
         if self.say_all.is_active() {
             self.say_all.cancel();
         }
@@ -2239,6 +2531,219 @@ mod tests {
         let _ = rt.interrupt_speech();
         assert!(!rt.say_all().is_active());
         assert!(rt.runtime_metrics().interrupts_handled >= 1);
+        Ok(())
+    }
+
+    #[test]
+    fn incremental_patch_preserves_browse_position_and_causal_live_and_nested_modals_hold(
+    ) -> Result<(), LifecycleError> {
+        let mut rt = make_runtime(Some(sample_app()))?;
+        rt.poll_environment();
+        let Some(att) = rt.active_attachment().cloned() else {
+            return Err(LifecycleError::InvalidStateTransition);
+        };
+
+        let make_doc = |counter: &str, include_ephemeral: bool| {
+            let mut root = AomNode::new(1, Role::Document).with_name("Hardening Page");
+            root.attributes
+                .insert("url".into(), "https://beta.local/fixture".into());
+            let mut h1 = AomNode::new(2, Role::Heading { level: 1 }).with_name("Top Banner");
+            h1.attributes.insert("dom_id".into(), "h1-top".into());
+            let mut counter_box = AomNode::new(3, Role::Generic).with_name("Counter Box");
+            counter_box
+                .attributes
+                .insert("dom_id".into(), "counter-box".into());
+            counter_box
+                .children
+                .push(AomNode::new(4, Role::Text).with_name(counter));
+            let mut target = AomNode::new(5, Role::Button).with_name("Open Settings Dialog");
+            target
+                .attributes
+                .insert("dom_id".into(), "btn-open-dialog".into());
+            root.children.push(h1);
+            root.children.push(counter_box);
+            if include_ephemeral {
+                let mut eph = AomNode::new(6, Role::Button).with_name("Ephemeral Action");
+                eph.attributes.insert("dom_id".into(), "btn-eph".into());
+                root.children.push(eph);
+            }
+            root.children.push(target);
+            root
+        };
+
+        let doc1 = make_doc("Count: 0", true);
+        let id1 = DocumentIdentity::from_root(&att.app, "tab-1", None, &doc1);
+        assert_eq!(
+            rt.handle_document_tree_sync(
+                &att.app,
+                att.app_epoch,
+                id1.clone(),
+                1001,
+                10,
+                &doc1,
+                true,
+                false,
+            ),
+            EventDisposition::ProcessedSpoken
+        );
+
+        // Move virtual cursor to "Open Settings Dialog" (non-zero line).
+        let open_line = rt
+            .engine()
+            .cursor
+            .buffer
+            .lines
+            .iter()
+            .position(|l| l.text.contains("Open Settings Dialog"))
+            .unwrap_or(0);
+        assert!(open_line > 0);
+        rt.engine_mut().cursor.move_to_line(open_line);
+
+        // 1. Bounded incremental subtree patch preserves cursor on "Open Settings Dialog".
+        let mut patched_box = AomNode::new(3, Role::Generic).with_name("Counter Box");
+        patched_box
+            .attributes
+            .insert("dom_id".into(), "counter-box".into());
+        patched_box
+            .children
+            .push(AomNode::new(4, Role::Text).with_name("Count: 1"));
+        let patch_res = rt.handle_document_subtree_patch(
+            &att.app,
+            att.app_epoch,
+            &id1,
+            "dom_id",
+            "counter-box",
+            patched_box,
+            1002,
+            20,
+        );
+        assert_eq!(patch_res, Ok(EventDisposition::ProcessedMetadataOnly));
+        assert!(rt
+            .engine()
+            .cursor
+            .current_line()
+            .contains("Open Settings Dialog"));
+        assert_eq!(rt.document_sync().metrics().incremental_patches_applied, 1);
+        assert_eq!(rt.document_sync().metrics().cursor_preserved_exact, 1);
+
+        // 2. Nested modal stack: Page ("Open Settings Dialog") -> Dialog A -> Dialog B -> unwind!
+        let d_outer = ModalDialogDescriptor::new("dlg-outer", "Settings");
+        let d_inner = ModalDialogDescriptor::new("dlg-inner", "Confirm Delete");
+        assert_eq!(
+            rt.handle_web_dialog_stack(att.app_epoch, std::slice::from_ref(&d_outer)),
+            EventDisposition::ProcessedSpoken
+        );
+        // Move cursor inside outer dialog (e.g., line 0) before opening nested dialog.
+        rt.engine_mut().cursor.move_to_line(0);
+        assert_eq!(
+            rt.handle_web_dialog_stack(att.app_epoch, &[d_outer.clone(), d_inner]),
+            EventDisposition::ProcessedSpoken
+        );
+        assert_eq!(rt.modal_dialog_stack().depth(), 2);
+        // Close nested dialog -> announces return to Settings.
+        assert_eq!(
+            rt.handle_web_dialog_stack(att.app_epoch, std::slice::from_ref(&d_outer)),
+            EventDisposition::ProcessedSpoken
+        );
+        assert!(rt
+            .speech()
+            .sink()
+            .spoken
+            .last()
+            .is_some_and(|s| s.contains("returned to Settings")));
+        // Close outer dialog -> restores exact "Open Settings Dialog" line!
+        assert_eq!(
+            rt.handle_web_dialog_stack(att.app_epoch, &[]),
+            EventDisposition::ProcessedSpoken
+        );
+        assert_eq!(rt.modal_dialog_stack().depth(), 0);
+        assert!(rt
+            .engine()
+            .cursor
+            .current_line()
+            .contains("Open Settings Dialog"));
+
+        // 3. Causal live region: identical "Saved" text triggered by distinct user actions MUST speak twice!
+        let mut status = LiveRegionEvent::new("Saved", okur_core::event::Politeness::Polite);
+        status.region_id = Some("save-status".into());
+        let act1 = rt.note_user_action();
+        assert_eq!(
+            rt.handle_native_live_region_causal(
+                &att.app,
+                att.app_epoch,
+                att.subscription_id,
+                1000,
+                Admission::Ordinary,
+                LiveRegionCausality::CausalEvent {
+                    event_seq: 1,
+                    user_action_epoch: act1,
+                },
+                status.clone(),
+            ),
+            EventDisposition::ProcessedSpoken
+        );
+        // Duplicate OS fire within 20 ms for same user action dedupes.
+        assert_eq!(
+            rt.handle_native_live_region_causal(
+                &att.app,
+                att.app_epoch,
+                att.subscription_id,
+                1020,
+                Admission::Ordinary,
+                LiveRegionCausality::CausalEvent {
+                    event_seq: 2,
+                    user_action_epoch: act1,
+                },
+                status.clone(),
+            ),
+            EventDisposition::Deduplicated
+        );
+        // Distinct second user click producing identical "Saved" MUST speak!
+        let act2 = rt.note_user_action();
+        assert_eq!(
+            rt.handle_native_live_region_causal(
+                &att.app,
+                att.app_epoch,
+                att.subscription_id,
+                1030,
+                Admission::Ordinary,
+                LiveRegionCausality::CausalEvent {
+                    event_seq: 3,
+                    user_action_epoch: act2,
+                },
+                status,
+            ),
+            EventDisposition::ProcessedSpoken
+        );
+        assert_eq!(rt.document_sync().metrics().causal_live_regions_spoken, 2);
+
+        // 4. Rapid tab switch (different URL) resets cursor to top & announces new tab title.
+        let mut tab2 = AomNode::new(1, Role::Document).with_name("Second Tab");
+        tab2.attributes
+            .insert("url".into(), "https://beta.local/other-tab".into());
+        tab2.children
+            .push(AomNode::new(2, Role::Heading { level: 1 }).with_name("Tab Two Heading"));
+        let id2 = DocumentIdentity::from_root(&att.app, "tab-2", None, &tab2);
+        assert_eq!(
+            rt.handle_document_tree_sync(
+                &att.app,
+                att.app_epoch,
+                id2,
+                2001,
+                1100,
+                &tab2,
+                true,
+                false,
+            ),
+            EventDisposition::ProcessedSpoken
+        );
+        assert_eq!(rt.engine().cursor.current_line_index(), 0);
+        assert!(rt
+            .speech()
+            .sink()
+            .spoken
+            .last()
+            .is_some_and(|s| s.contains("Second Tab")));
         Ok(())
     }
 }

@@ -2,8 +2,8 @@
 - [x] 1.1 Create strict OpenSpec change `harden-everyday-beta-navigation-and-lifecycle` on `integration/xa11y-upstream` (from `b7930267`) and validate with `openspec validate --all --strict`.
 
 ## 2. Shared Runtime Hardening (Incremental Sync, Causal Live Regions, Nested Modals)
-- [ ] 2.1 Implement `crates/okur-runtime/src/document_sync.rs` (`DocumentIdentity`, `CursorAnchor`, bounded subtree patching with safe full-rebuild fallback, `LiveRegionCausality` deduplication & priority, and bounded `ModalDialogStack`).
-- [ ] 2.2 Integrate `DocumentSyncTracker`, `handle_document_tree_sync`, `handle_document_subtree_patch`, `handle_native_live_region_causal`, and `handle_web_dialog_stack` into `NativeReaderRuntime` with comprehensive unit & regression tests (equal-text distinct causal events, nested modal unwinding, dynamic removal anchor clamp, stale epoch/tab invalidation, password silence).
+- [x] 2.1 Implement `crates/okur-runtime/src/document_sync.rs` (`DocumentIdentity`, `CursorAnchor`, bounded subtree patching with safe full-rebuild fallback, `LiveRegionCausality` deduplication & priority, and bounded `ModalDialogStack`).
+- [x] 2.2 Integrate `DocumentSyncTracker`, `handle_document_tree_sync`, `handle_document_subtree_patch`, `handle_native_live_region_causal`, and `handle_web_dialog_stack` into `NativeReaderRuntime` with comprehensive unit & regression tests (equal-text distinct causal events, nested modal unwinding, dynamic removal anchor clamp, stale epoch/tab invalidation, password silence).
 
 ## 3. Active Browser-Document Selection & Epoch-Bound UIA Review Cache
 - [ ] 3.1 Harden macOS `aar_find_web_area` (`crates/okur-macos/src/reader_native.m`) to climb to the outermost non-protected `AXWebArea` for frames and score visible non-protected `AXWebArea` candidates by bounding area against popups/sidebars/DevTools; wire stable document identity, causal live-region signals, and nested modal reconciliation in `MacLiveRuntimeControl`.
