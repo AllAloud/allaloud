@@ -2259,10 +2259,42 @@ static uint64_t aar_hash_cfstr(uint64_t seed, CFTypeRef val) {
     return (seed ^ (uint64_t)h) * 1099511628211ULL;
 }
 
+static double aar_ax_element_area(AXUIElementRef el) {
+    CFTypeRef sz = aar_attr(el, kAXSizeAttribute);
+    if (!sz) return 0.0;
+    double area = 0.0;
+    if (CFGetTypeID(sz) == AXValueGetTypeID() && AXValueGetType((AXValueRef)sz) == kAXValueTypeCGSize) {
+        CGSize cg = CGSizeZero;
+        if (AXValueGetValue((AXValueRef)sz, kAXValueTypeCGSize, &cg) && cg.width > 0.0 && cg.height > 0.0) {
+            area = (double)cg.width * (double)cg.height;
+        }
+    }
+    CFRelease(sz);
+    return area;
+}
+
+static bool aar_ax_web_area_has_url(AXUIElementRef el) {
+    CFTypeRef u = aar_attr(el, kAXURLAttribute);
+    if (!u) return false;
+    bool ok = false;
+    if (CFGetTypeID(u) == CFURLGetTypeID()) {
+        CFStringRef s = CFURLGetString((CFURLRef)u);
+        ok = s && CFStringGetLength(s) > 0 && !CFStringHasPrefix(s, CFSTR("about:blank"));
+    } else if (CFGetTypeID(u) == CFStringGetTypeID()) {
+        ok = CFStringGetLength((CFStringRef)u) > 0 && !CFStringHasPrefix((CFStringRef)u, CFSTR("about:blank"));
+    }
+    CFRelease(u);
+    return ok;
+}
+
 static AXUIElementRef aar_find_web_area(AXUIElementRef app_el, pid_t pid, NSTimeInterval deadline) {
-    // 1. Climb from focused element first (fast path when focus is inside Safari content).
+    // 1. Climb from focused element to the OUTERMOST non-protected AXWebArea
+    // inside the active window so focus inside an embedded <iframe> selects
+    // the enclosing top-level web document rather than a tiny child frame,
+    // while avoiding unrelated popups/DevTools/sidebars.
+    AXUIElementRef outermost_focused_web = NULL;
     AXUIElementRef cur = (AXUIElementRef)aar_attr(app_el, kAXFocusedUIElementAttribute);
-    for (int depth = 0; depth < 24 && cur && NSProcessInfo.processInfo.systemUptime < deadline; depth++) {
+    for (int depth = 0; depth < 48 && cur && NSProcessInfo.processInfo.systemUptime < deadline; depth++) {
         if (!aar_owner(cur, pid)) {
             CFRelease(cur);
             cur = NULL;
@@ -2270,19 +2302,32 @@ static AXUIElementRef aar_find_web_area(AXUIElementRef app_el, pid_t pid, NSTime
         }
         CFTypeRef r = aar_attr(cur, kAXRoleAttribute);
         bool is_web = aar_cfstr_eq(r, CFSTR("AXWebArea"));
+        bool is_stop = aar_cfstr_eq(r, CFSTR("AXWindow")) || aar_cfstr_eq(r, CFSTR("AXApplication"));
+        bool is_prot = is_web && aar_element_is_protected(cur, r, NULL);
         if (r) CFRelease(r);
-        if (is_web) {
-            return cur; // caller owns
+        if (is_web && !is_prot) {
+            if (outermost_focused_web) CFRelease(outermost_focused_web);
+            outermost_focused_web = (AXUIElementRef)CFRetain(cur);
+        }
+        if (is_stop) {
+            CFRelease(cur);
+            cur = NULL;
+            break;
         }
         AXUIElementRef parent = (AXUIElementRef)aar_attr(cur, kAXParentAttribute);
         CFRelease(cur);
         cur = parent;
     }
     if (cur) CFRelease(cur);
+    if (outermost_focused_web) {
+        return outermost_focused_web; // caller owns
+    }
 
-    // 2. Bounded container-only BFS from focused/main window to locate AXWebArea
-    // (skipping AXToolbar and leaf controls so crowded browser toolbars/tab bars
-    // never exhaust the queue before reaching Safari's AXSplitGroup -> AXScrollArea -> AXWebArea).
+    // 2. Bounded container-only BFS from focused/main window collecting top-level
+    // non-protected AXWebArea candidates (skipping AXToolbar/leaf controls and not
+    // descending inside an AXWebArea). Score candidates by visible AXSize area,
+    // non-empty URL, and non-empty children so main page content wins over
+    // DevTools panes, sidebars, and WebUI popup bubbles.
     AXUIElementRef win = (AXUIElementRef)aar_attr(app_el, kAXFocusedWindowAttribute);
     if (!aar_owner(win, pid)) {
         if (win) CFRelease(win);
@@ -2295,24 +2340,44 @@ static AXUIElementRef aar_find_web_area(AXUIElementRef app_el, pid_t pid, NSTime
     AXUIElementRef queue[1024];
     size_t head = 0, tail = 0;
     queue[tail++] = win;
-    AXUIElementRef found = NULL;
-    while (head < tail && NSProcessInfo.processInfo.systemUptime < deadline) {
+
+    AXUIElementRef best = NULL;
+    double best_score = -1.0;
+    size_t candidates_seen = 0;
+
+    while (head < tail && candidates_seen < 16 && NSProcessInfo.processInfo.systemUptime < deadline) {
         AXUIElementRef el = queue[head++];
         CFTypeRef r = aar_attr(el, kAXRoleAttribute);
         bool is_web = aar_cfstr_eq(r, CFSTR("AXWebArea"));
-        bool is_container = is_web
-            || aar_cfstr_eq(r, CFSTR("AXWindow"))
+        bool is_container = !is_web && (
+               aar_cfstr_eq(r, CFSTR("AXWindow"))
             || aar_cfstr_eq(r, CFSTR("AXSplitGroup"))
             || aar_cfstr_eq(r, CFSTR("AXTabGroup"))
             || aar_cfstr_eq(r, CFSTR("AXGroup"))
             || aar_cfstr_eq(r, CFSTR("AXScrollArea"))
             || aar_cfstr_eq(r, CFSTR("AXLayoutArea"))
-            || aar_cfstr_eq(r, CFSTR("AXUnknown"));
+            || aar_cfstr_eq(r, CFSTR("AXUnknown")));
+        bool is_prot = is_web && aar_element_is_protected(el, r, NULL);
         if (r) CFRelease(r);
         if (is_web) {
-            found = (AXUIElementRef)CFRetain(el);
+            if (!is_prot) {
+                candidates_seen++;
+                double area = aar_ax_element_area(el);
+                double score = area;
+                if (aar_ax_web_area_has_url(el)) score += 50000.0;
+                CFIndex child_count = 0;
+                if (AXUIElementGetAttributeValueCount(el, kAXChildrenAttribute, &child_count) == kAXErrorSuccess && child_count > 0) {
+                    score += 10000.0;
+                }
+                if (best == NULL || score > best_score) {
+                    if (best) CFRelease(best);
+                    best = (AXUIElementRef)CFRetain(el);
+                    best_score = score;
+                }
+            }
+            // Do not descend into child iframes of an already-found top-level AXWebArea.
             CFRelease(el);
-            break;
+            continue;
         }
         if (!is_container) {
             CFRelease(el);
@@ -2334,7 +2399,7 @@ static AXUIElementRef aar_find_web_area(AXUIElementRef app_el, pid_t pid, NSTime
     while (head < tail) {
         CFRelease(queue[head++]);
     }
-    return found;
+    return best;
 }
 
 static void aar_walk_web_node(

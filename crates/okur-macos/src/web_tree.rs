@@ -150,6 +150,7 @@ pub fn build_web_aom(nodes: &[RawWebNode], window_title: Option<&str>) -> AomNod
                 if let Some(ref dom_id) = raw.dom_id {
                     if !dom_id.trim().is_empty() {
                         node.attributes.insert("id".into(), dom_id.clone());
+                        node.attributes.insert("dom_id".into(), dom_id.clone());
                     }
                 }
                 if raw.role == "AXWebArea" {
@@ -284,8 +285,10 @@ fn is_descendant_of(nodes: &[RawWebNode], mut idx: usize, ancestor: usize) -> bo
     false
 }
 
-/// Find the title (if any) of an open non-protected web modal dialog in `nodes`.
-pub fn find_active_web_dialog(nodes: &[RawWebNode]) -> Option<String> {
+/// Return all open non-protected web modal dialogs in document/nesting order
+/// `(dialog_id, title)` (outermost first, innermost active dialog last).
+pub fn find_active_web_dialogs(nodes: &[RawWebNode]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
     for (idx, raw) in nodes.iter().enumerate() {
         if raw.is_protected {
             continue;
@@ -299,25 +302,43 @@ pub fn find_active_web_dialog(nodes: &[RawWebNode]) -> Option<String> {
         if !is_dlg {
             continue;
         }
-        if let Some(ref name) = raw.name {
-            if !name.trim().is_empty() {
-                return Some(name.trim().to_owned());
-            }
-        }
-        // Fallback to first heading inside the dialog.
-        for (cidx, cand) in nodes.iter().enumerate().skip(idx + 1) {
-            if !cand.is_protected && cand.role == "AXHeading" && is_descendant_of(nodes, cidx, idx)
-            {
-                if let Some(ref heading) = cand.name {
-                    if !heading.trim().is_empty() {
-                        return Some(heading.trim().to_owned());
+        let title = raw
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                for (cidx, cand) in nodes.iter().enumerate().skip(idx + 1) {
+                    if !cand.is_protected
+                        && cand.role == "AXHeading"
+                        && is_descendant_of(nodes, cidx, idx)
+                    {
+                        if let Some(ref heading) = cand.name {
+                            if !heading.trim().is_empty() {
+                                return Some(heading.trim().to_owned());
+                            }
+                        }
                     }
                 }
-            }
-        }
-        return Some("Dialog".to_owned());
+                None
+            })
+            .unwrap_or_else(|| "Dialog".to_owned());
+        let id = raw
+            .dom_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("ax-dlg-{:x}-{idx}", raw.element_hash));
+        out.push((id, title));
     }
-    None
+    out
+}
+
+/// Find the title (if any) of the innermost open non-protected web modal dialog in `nodes`.
+pub fn find_active_web_dialog(nodes: &[RawWebNode]) -> Option<String> {
+    find_active_web_dialogs(nodes).pop().map(|(_, title)| title)
 }
 
 /// Summary of a structured web-navigation verification pass over an `AomNode`.

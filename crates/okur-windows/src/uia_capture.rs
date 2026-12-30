@@ -1252,17 +1252,78 @@ fn read_subtree(
     Some(node)
 }
 
-/// The page's `Document` element in `window`: a Chromium window's one page window shown
-/// (`Chrome_RenderWidgetHostHWND`) is its document; otherwise the first document found
-/// below the window. The search went through the browser's own controls first, on every
-/// page capture (performance review 2026-10-23, P12).
+/// The active, non-protected page `Document` element in `window`:
+/// 1. First climb from the focused UIA element (when owned by `window`'s root
+///    and PID) to its **outermost** non-protected `Document` inside `window` so
+///    focus inside an embedded `<iframe>` selects the enclosing page rather than
+///    a tiny child frame or unrelated Edge WebUI popup/sidebar.
+/// 2. Next collect ALL visible `Chrome_RenderWidgetHostHWND` children, sort by
+///    visible bounding area descending, and pick the largest non-offscreen,
+///    non-protected `Document` owned by `window`'s PID (preventing small sync
+///    bubbles or extension popups from hijacking page capture).
+/// 3. Otherwise inspect up to 16 `Document` descendants under `window` and pick
+///    the largest visible, non-offscreen, non-protected `Document` owned by `fg_pid`.
 fn page_document(
     uia: &IUIAutomation,
     window: windows::Win32::Foundation::HWND,
 ) -> Option<IUIAutomationElement> {
     use windows::core::BOOL;
-    use windows::Win32::Foundation::{HWND, LPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, IsWindowVisible};
+    use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumChildWindows, GetAncestor, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
+        GA_ROOT,
+    };
+
+    let mut fg_pid = 0u32;
+    // SAFETY: read-only process query on live HWND.
+    unsafe { GetWindowThreadProcessId(window, Some(&mut fg_pid)) };
+    let fg_root = unsafe { GetAncestor(window, GA_ROOT) };
+
+    // 1. Climb from focused element to outermost non-protected Document in this window.
+    if fg_pid != 0 && crate::uia_bridge::focused_native_window_allowed() {
+        // SAFETY: read-only UIA queries on valid COM client.
+        unsafe {
+            if let (Ok(focused), Ok(walker)) = (uia.GetFocusedElement(), uia.ControlViewWalker()) {
+                let mut cur = Some(focused);
+                let mut outermost = None;
+                for _ in 0..48 {
+                    let Some(el) = cur.take() else { break };
+                    let pid_ok = el
+                        .CurrentProcessId()
+                        .ok()
+                        .and_then(|p| u32::try_from(p).ok())
+                        == Some(fg_pid);
+                    if !pid_ok {
+                        break;
+                    }
+                    let hwnd_ok = el
+                        .CurrentNativeWindowHandle()
+                        .ok()
+                        .filter(|h| !h.is_invalid())
+                        .is_none_or(|h| GetAncestor(h, GA_ROOT) == fg_root);
+                    if !hwnd_ok {
+                        break;
+                    }
+                    let ct = el.CurrentControlType().ok();
+                    if ct == Some(UIA_DocumentControlTypeId)
+                        && el.CurrentIsOffscreen().ok().map(|b| b.as_bool()) != Some(true)
+                        && crate::uia_bridge::text_acquisition_allowed(&el)
+                    {
+                        outermost = Some(el.clone());
+                    }
+                    if ct == Some(UIA_WindowControlTypeId) {
+                        break;
+                    }
+                    cur = walker.GetParentElement(&el).ok();
+                }
+                if outermost.is_some() {
+                    return outermost;
+                }
+            }
+        }
+    }
+
+    // 2. Score all visible Chrome_RenderWidgetHostHWND children by visible viewport area.
     unsafe extern "system" fn collect(hwnd: HWND, pages: LPARAM) -> BOOL {
         let mut class = [0u16; 32];
         // SAFETY: a class name read into a valid buffer; LPARAM is the Vec passed below,
@@ -1275,12 +1336,22 @@ fn page_document(
                     .eq(c.iter().copied())
             });
             if page && IsWindowVisible(hwnd).as_bool() {
-                (*(pages.0 as *mut Vec<HWND>)).push(hwnd);
+                let mut rect = RECT::default();
+                let area = if GetWindowRect(hwnd, &mut rect).is_ok() {
+                    let w = i64::from(rect.right - rect.left).max(0);
+                    let h = i64::from(rect.bottom - rect.top).max(0);
+                    w.saturating_mul(h)
+                } else {
+                    0
+                };
+                if area > 0 {
+                    (*(pages.0 as *mut Vec<(i64, HWND)>)).push((area, hwnd));
+                }
             }
         }
         BOOL(1)
     }
-    let mut pages: Vec<HWND> = Vec::new();
+    let mut pages: Vec<(i64, HWND)> = Vec::new();
     // SAFETY: the callback only pushes into the Vec, which outlives the call.
     let _ = unsafe {
         EnumChildWindows(
@@ -1289,15 +1360,26 @@ fn page_document(
             LPARAM(std::ptr::from_mut(&mut pages) as isize),
         )
     };
-    if let [page] = pages.as_slice() {
+    pages.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for (_, page) in pages {
         // SAFETY: UIA client queries on a valid automation object and window.
-        let document = unsafe { uia.ElementFromHandle(*page) }.ok().filter(|e| {
-            unsafe { e.CurrentControlType() }.is_ok_and(|t| t == UIA_DocumentControlTypeId)
+        let document = unsafe { uia.ElementFromHandle(page) }.ok().filter(|e| {
+            let pid_ok = fg_pid == 0
+                || unsafe { e.CurrentProcessId() }
+                    .ok()
+                    .and_then(|p| u32::try_from(p).ok())
+                    == Some(fg_pid);
+            pid_ok
+                && unsafe { e.CurrentControlType() }.is_ok_and(|t| t == UIA_DocumentControlTypeId)
+                && unsafe { e.CurrentIsOffscreen() }.ok().map(|b| b.as_bool()) != Some(true)
+                && crate::uia_bridge::text_acquisition_allowed(e)
         });
         if document.is_some() {
             return document;
         }
     }
+
+    // 3. Fallback: score up to 16 Document descendants under `window` by visible area.
     // SAFETY: UIA client queries on a valid automation object.
     unsafe {
         let top = uia.ElementFromHandle(window).ok()?;
@@ -1307,6 +1389,44 @@ fn page_document(
                 &VARIANT::from(UIA_DocumentControlTypeId.0),
             )
             .ok()?;
+        if let Ok(found) = top.FindAll(TreeScope_Descendants, &is_document) {
+            let len = found.Length().unwrap_or(0).clamp(0, 16);
+            let mut best = None;
+            let mut best_area = -1i64;
+            for idx in 0..len {
+                let Ok(cand) = found.GetElement(idx) else {
+                    continue;
+                };
+                let pid_ok = fg_pid == 0
+                    || cand
+                        .CurrentProcessId()
+                        .ok()
+                        .and_then(|p| u32::try_from(p).ok())
+                        == Some(fg_pid);
+                if !pid_ok
+                    || cand.CurrentIsOffscreen().ok().map(|b| b.as_bool()) == Some(true)
+                    || !crate::uia_bridge::text_acquisition_allowed(&cand)
+                {
+                    continue;
+                }
+                let area = cand
+                    .CurrentBoundingRectangle()
+                    .ok()
+                    .map(|r| {
+                        let w = i64::from(r.right - r.left).max(0);
+                        let h = i64::from(r.bottom - r.top).max(0);
+                        w.saturating_mul(h)
+                    })
+                    .unwrap_or(0);
+                if best.is_none() || area > best_area {
+                    best_area = area;
+                    best = Some(cand);
+                }
+            }
+            if best.is_some() {
+                return best;
+            }
+        }
         top.FindFirst(TreeScope_Descendants, &is_document).ok()
     }
 }

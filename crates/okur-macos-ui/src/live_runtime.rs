@@ -28,7 +28,8 @@ use okur_macos::runtime_adapter::{
     MacAvSpeechMode, MacAvSpeechSink, MacForegroundDiscovery, MacInputSafety,
     MacObjectReviewAdapter, MacPerAppSubscriptions,
 };
-use okur_macos::web_tree::{build_web_aom, extract_web_live_regions, find_active_web_dialog};
+use okur_macos::web_tree::{build_web_aom, extract_web_live_regions, find_active_web_dialogs};
+use okur_runtime::document_sync::{DocumentIdentity, LiveRegionCausality, ModalDialogDescriptor};
 use okur_runtime::lifecycle::{DailyLifecyclePolicy, LifecycleEventKind, SessionOwnerRegistry};
 use okur_runtime::native_reader::{upstream_metadata_event, NativeReaderRuntime};
 use okur_runtime::settings_controller::{
@@ -576,7 +577,6 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                 let mut last_app_epoch: u64 = 0;
                 let mut browser_ax_enabled_epoch: u64 = 0;
                 let mut web_doc_hash: Option<u64> = None;
-                let mut active_web_dialog: Option<String> = None;
                 let mut last_web_refresh = Instant::now()
                     .checked_sub(Duration::from_secs(5))
                     .unwrap_or_else(Instant::now);
@@ -765,6 +765,7 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                                                         att.app.launch_epoch_ms,
                                                         elem_hash,
                                                     ) {
+                                                        rt.note_user_action();
                                                         web_refresh_requested = true;
                                                         handled_semantically = true;
                                                     }
@@ -844,7 +845,6 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                             last_focus_sig = None;
                             last_text_sig = None;
                             web_doc_hash = None;
-                            active_web_dialog = None;
                             web_refresh_requested = false;
                             in_menu_mode = false;
                             pending_key_read_deadline = None;
@@ -855,6 +855,8 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
 
                         let mut got_ax_event = false;
                         let mut got_web_ax_event = false;
+                        let mut got_live_ax_event = false;
+                        let mut got_load_complete = false;
                         while let Ok(note) = ax_rx.try_recv() {
                             got_ax_event = true;
                             match note.kind {
@@ -882,9 +884,15 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                                         );
                                     }
                                 }
-                                AxEventKind::LiveRegionChanged
-                                | AxEventKind::LoadComplete
-                                | AxEventKind::LayoutChanged => {
+                                AxEventKind::LiveRegionChanged => {
+                                    got_web_ax_event = true;
+                                    got_live_ax_event = true;
+                                }
+                                AxEventKind::LoadComplete => {
+                                    got_web_ax_event = true;
+                                    got_load_complete = true;
+                                }
+                                AxEventKind::LayoutChanged => {
                                     got_web_ax_event = true;
                                 }
                                 _ => {
@@ -1047,45 +1055,78 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                                                     att.app.launch_epoch_ms,
                                                     req_fg,
                                                 ) {
-                                                    for live_ev in
-                                                        extract_web_live_regions(&tree.nodes)
-                                                    {
-                                                        let _ = rt.handle_native_live_region(
+                                                    let live_events =
+                                                        extract_web_live_regions(&tree.nodes);
+                                                    let active_keys: Vec<String> = live_events
+                                                        .iter()
+                                                        .filter_map(|e| e.region_id.clone())
+                                                        .collect();
+                                                    rt.prune_cleared_live_regions(&active_keys);
+                                                    let user_act = rt.user_action_epoch();
+                                                    for live_ev in live_events {
+                                                        let causality = if got_live_ax_event {
+                                                            seq = seq.saturating_add(1);
+                                                            LiveRegionCausality::CausalEvent {
+                                                                event_seq: seq,
+                                                                user_action_epoch: user_act,
+                                                            }
+                                                        } else {
+                                                            LiveRegionCausality::SnapshotPoll {
+                                                                doc_revision: rt
+                                                                    .document_sync()
+                                                                    .doc_revision(),
+                                                            }
+                                                        };
+                                                        let _ = rt.handle_native_live_region_causal(
                                                             &att.app,
                                                             att.app_epoch,
                                                             att.subscription_id,
                                                             now_ms,
                                                             Admission::Ordinary,
+                                                            causality,
                                                             live_ev,
                                                         );
                                                     }
-                                                    let dlg = find_active_web_dialog(&tree.nodes);
-                                                    if dlg != active_web_dialog {
-                                                        let entered = dlg.is_some();
-                                                        let _ = rt.handle_web_dialog_state(
-                                                            att.app_epoch,
-                                                            dlg.as_deref(),
-                                                            entered,
-                                                        );
-                                                        active_web_dialog = dlg;
-                                                    }
-                                                    if web_doc_hash != Some(tree.doc_hash)
+                                                    let open_dlgs: Vec<ModalDialogDescriptor> =
+                                                        find_active_web_dialogs(&tree.nodes)
+                                                            .into_iter()
+                                                            .map(|(id, title)| {
+                                                                ModalDialogDescriptor::new(
+                                                                    id, title,
+                                                                )
+                                                            })
+                                                            .collect();
+                                                    let _ = rt.handle_web_dialog_stack(
+                                                        att.app_epoch,
+                                                        &open_dlgs,
+                                                    );
+                                                    if (web_doc_hash != Some(tree.doc_hash)
+                                                        || got_load_complete)
                                                         && tree.nodes.len() > 1
                                                         && !rt.is_web_forms_mode()
                                                     {
-                                                        let announce_title = web_doc_hash.is_none()
-                                                            || got_web_ax_event;
                                                         let aom = build_web_aom(
                                                             &tree.nodes,
                                                             snap.window_title.as_deref(),
                                                         );
-                                                        let _ = rt.handle_document_tree(
+                                                        let win_id = snap
+                                                            .window_title
+                                                            .as_deref()
+                                                            .unwrap_or("macos-browser");
+                                                        let doc_id = DocumentIdentity::from_root(
+                                                            &att.app, win_id, None, &aom,
+                                                        );
+                                                        let announce_title = web_doc_hash.is_none()
+                                                            || got_load_complete;
+                                                        let _ = rt.handle_document_tree_sync(
                                                             &att.app,
                                                             att.app_epoch,
+                                                            doc_id,
                                                             tree.doc_hash,
                                                             now_ms,
                                                             &aom,
                                                             announce_title,
+                                                            got_load_complete,
                                                         );
                                                         web_doc_hash = Some(tree.doc_hash);
                                                     }
@@ -1111,7 +1152,6 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                                                 || rt.is_web_forms_mode()
                                             {
                                                 web_doc_hash = None;
-                                                active_web_dialog = None;
                                                 web_refresh_requested = false;
                                                 rt.exit_web_document_mode();
                                             }
@@ -1124,7 +1164,6 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                                         last_focus_sig = None;
                                         last_text_sig = None;
                                         web_doc_hash = None;
-                                        active_web_dialog = None;
                                         pending_key_read_deadline = None;
                                         suppress_next_passive_echo = false;
                                     }
@@ -1137,7 +1176,6 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                         last_focus_sig = None;
                         last_text_sig = None;
                         web_doc_hash = None;
-                        active_web_dialog = None;
                         web_refresh_requested = false;
                         in_menu_mode = false;
                         auth_clone.set_web_mode(false, false);

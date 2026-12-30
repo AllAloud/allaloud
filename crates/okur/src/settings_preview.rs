@@ -16,6 +16,7 @@ use okur_core::event::{MenuEvent, PopupKind, TextContext};
 use okur_core::input::{Key, KeyAction, KeyEvent};
 use okur_core::settings::multilingual::{Language as ConfigLanguage, Provider};
 use okur_core::settings::Settings;
+use okur_runtime::document_sync::{DocumentIdentity, LiveRegionCausality, ModalDialogDescriptor};
 use okur_runtime::lifecycle::{
     DailyLifecyclePolicy, EmergencyReason, LifecycleEventKind, SessionOwnerRegistry,
 };
@@ -737,7 +738,6 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                 let mut last_focus_fp = 0u64;
                 let mut last_app_epoch = 0u64;
                 let mut web_doc_hash: Option<u64> = None;
-                let mut active_web_dialog: Option<String> = None;
                 let mut last_web_refresh = Instant::now()
                     .checked_sub(Duration::from_secs(5))
                     .unwrap_or_else(Instant::now);
@@ -872,6 +872,7 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                                             } else if info.role.is_interactive_control() {
                                                 uia_reads_clone.fetch_add(1, Ordering::Relaxed);
                                                 if activate_scoped_web_node(inc, req_fg, &rid) {
+                                                    rt.note_user_action();
                                                     web_refresh_requested = true;
                                                     handled_semantically = true;
                                                 }
@@ -933,12 +934,12 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                             last_focus_sig = None;
                             last_text_sig = None;
                             web_doc_hash = None;
-                            active_web_dialog = None;
                             web_refresh_requested = false;
                             in_menu_mode = false;
                             pending_key_read_deadline = None;
                             suppress_next_passive_echo = false;
                             target_gate::set_web_mode(false, false);
+                            review_adapter.clear_cache();
                         }
 
                         let mut popped_meta = Vec::new();
@@ -1158,37 +1159,71 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                                             if let Ok(web_snap) =
                                                 observe_scoped_web_document(inc, req_fg)
                                             {
+                                                let active_keys: Vec<String> = web_snap
+                                                    .live_regions
+                                                    .iter()
+                                                    .filter_map(|e| e.region_id.clone())
+                                                    .collect();
+                                                rt.prune_cleared_live_regions(&active_keys);
+                                                let user_act = rt.user_action_epoch();
                                                 for live_ev in web_snap.live_regions {
-                                                    let _ = rt.handle_native_live_region(
+                                                    let causality = if got_live_region_event {
+                                                        seq = seq.saturating_add(1);
+                                                        LiveRegionCausality::CausalEvent {
+                                                            event_seq: seq,
+                                                            user_action_epoch: user_act,
+                                                        }
+                                                    } else {
+                                                        LiveRegionCausality::SnapshotPoll {
+                                                            doc_revision: rt
+                                                                .document_sync()
+                                                                .doc_revision(),
+                                                        }
+                                                    };
+                                                    let _ = rt.handle_native_live_region_causal(
                                                         &att.app,
                                                         att.app_epoch,
                                                         att.subscription_id,
                                                         now_ms,
                                                         Admission::Ordinary,
+                                                        causality,
                                                         live_ev,
                                                     );
                                                 }
-                                                if web_snap.active_dialog != active_web_dialog {
-                                                    let entered = web_snap.active_dialog.is_some();
-                                                    let _ = rt.handle_web_dialog_state(
-                                                        att.app_epoch,
-                                                        web_snap.active_dialog.as_deref(),
-                                                        entered,
-                                                    );
-                                                    active_web_dialog = web_snap.active_dialog;
-                                                }
+                                                let open_dlgs: Vec<ModalDialogDescriptor> =
+                                                    web_snap
+                                                        .active_dialogs
+                                                        .into_iter()
+                                                        .map(|(id, title)| {
+                                                            ModalDialogDescriptor::new(id, title)
+                                                        })
+                                                        .collect();
+                                                let _ = rt
+                                                    .handle_web_dialog_stack(att.app_epoch, &open_dlgs);
                                                 if web_doc_hash != Some(web_snap.doc_hash)
                                                     && web_snap.node_count > 1
                                                     && !rt.is_web_forms_mode()
                                                 {
+                                                    let win_id = format!(
+                                                        "win:{}:{}",
+                                                        web_snap.hwnd_raw, web_snap.window_title
+                                                    );
+                                                    let doc_id = DocumentIdentity::from_root(
+                                                        &att.app,
+                                                        win_id,
+                                                        None,
+                                                        &web_snap.root,
+                                                    );
                                                     let announce_title = web_doc_hash.is_none();
-                                                    let _ = rt.handle_document_tree(
+                                                    let _ = rt.handle_document_tree_sync(
                                                         &att.app,
                                                         att.app_epoch,
+                                                        doc_id,
                                                         web_snap.doc_hash,
                                                         now_ms,
                                                         &web_snap.root,
                                                         announce_title,
+                                                        false,
                                                     );
                                                     web_doc_hash = Some(web_snap.doc_hash);
                                                 }
@@ -1215,7 +1250,6 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                                             || rt.is_web_forms_mode()
                                         {
                                             web_doc_hash = None;
-                                            active_web_dialog = None;
                                             web_refresh_requested = false;
                                             rt.exit_web_document_mode();
                                         }
@@ -1228,9 +1262,9 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                                     last_focus_sig = None;
                                     last_text_sig = None;
                                     web_doc_hash = None;
-                                    active_web_dialog = None;
                                     pending_key_read_deadline = None;
                                     suppress_next_passive_echo = false;
+                                    review_adapter.clear_cache();
                                 }
                                 Err(_) => {}
                             }
@@ -1241,10 +1275,10 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                         last_focus_sig = None;
                         last_text_sig = None;
                         web_doc_hash = None;
-                        active_web_dialog = None;
                         web_refresh_requested = false;
                         in_menu_mode = false;
                         target_gate::set_web_mode(false, false);
+                        review_adapter.clear_cache();
                     }
                     while let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
                         let _ = rt.on_speech_callback(cb);
