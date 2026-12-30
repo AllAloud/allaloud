@@ -90,6 +90,7 @@ pub struct InteractiveFocusObservation {
     pub fg_hwnd_raw: isize,
     pub focus_hwnd_raw: isize,
     pub focus_fingerprint: u64,
+    pub focus_runtime_id: Option<String>,
     pub window_title: String,
     pub is_protected: bool,
     pub is_menu: bool,
@@ -621,11 +622,18 @@ pub fn observe_live_interactive_focus(
 
             let focus_fingerprint =
                 uia_focus_fingerprint(fg.0 as isize, focus_hwnd.0 as isize, leaf);
+            let focus_runtime_id = leaf.runtime_id.as_ref().filter(|v| !v.is_empty()).map(|v| {
+                v.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            });
             return Ok(InteractiveFocusObservation {
                 pid: expected.pid,
                 fg_hwnd_raw: fg.0 as isize,
                 focus_hwnd_raw: focus_hwnd.0 as isize,
                 focus_fingerprint,
+                focus_runtime_id,
                 window_title,
                 is_protected: false,
                 is_menu,
@@ -655,6 +663,7 @@ pub fn observe_live_interactive_focus(
         fg_hwnd_raw: obs.hwnd_raw,
         focus_hwnd_raw: obs.focus_hwnd_raw,
         focus_fingerprint: fp,
+        focus_runtime_id: None,
         window_title: obs.window_title,
         is_protected: false,
         is_menu,

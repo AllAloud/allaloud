@@ -1578,11 +1578,11 @@ impl CanonicalSettingsController {
 fn command_reference_text(provider: Provider) -> String {
     match provider {
         Provider::MacAvSpeech => {
-            "macOS Commands: Control stops speech & Say All. Ctrl+Shift+Cmd + T Title, Tab Focus, B Window, I Line, K Word, Comma Char, S Selection, A Say All. Object Review: Ctrl+Shift+Cmd + Up Parent, Down Child, Left/Right Siblings, N/V Next/Prev Object, O Current, Return Activate, Delete Sync Focus. Web (Safari/Chrome): H/1-6 Headings, U/V Links, R/Q Landmarks, F/E/B/X/C Forms, T Tables (Ctrl+Opt+Arrows Cells), L/I Lists, Enter/Space Activate or Forms mode, Esc Browse mode, Ctrl+Shift+Cmd+Z Toggle mode, Ctrl+Shift+Cmd+Esc Emergency Stop."
+            "macOS Commands: Control stops speech & Say All. Ctrl+Shift+Cmd + T Title, Tab Focus, B Window, I Line, K Word, Comma Char, S Selection, A Say All, ]/[ Faster/Slower rate, D Time/Date (2x), G Page Summary. Object Review: Ctrl+Shift+Cmd + Up Parent, Down Child, Left/Right Siblings, N/V Next/Prev Object, O Current, Return Activate, Delete Sync Focus. Web (Chrome/Safari): H/1-6 Headings, U/V Links, R/Q Landmarks, F/E/B/X/C Forms, T Tables (Ctrl+Opt+Arrows Cells), L/I Lists, Enter/Space Activate or Forms mode, Esc Browse mode, Ctrl+Shift+Cmd+Z Toggle mode, Ctrl+Shift+Cmd+Esc Emergency Stop."
                 .into()
         }
         Provider::WindowsOneCore | Provider::WindowsSapi5 => {
-            "Windows Commands (SR = Insert or CapsLock): Control stops speech & Say All. SR + T Title, Tab Focus, B Window, Up Line, Down Say All, Shift+Down Selection, Numpad5 Word. Object Review: SR+Alt + Up Parent, Down Child, Left/Right Siblings, N/P Next/Prev Object, Space Current, Enter Activate, Backspace Sync Focus. Web (Edge): H/1-6 Headings, U/V Links, R/Q Landmarks, F/E/B/X/C Forms, T Tables (Ctrl+Alt+Arrows Cells), L/I Lists, Enter/Space Activate or Forms mode, Esc Browse mode, SR+Z Toggle mode, Ctrl+Alt+Shift+Esc Emergency Stop."
+            "Windows Commands (SR = Insert or CapsLock): Control stops speech & Say All. SR + T Title, Tab Focus, B Window, Up Line, Down Say All, Shift+Down Selection, Numpad5 Word, F12 Time/Date (2x), Ctrl+I Page Summary, Ctrl+Alt+PageUp/PageDown Faster/Slower rate. Object Review: SR+Alt + Up Parent, Down Child, Left/Right Siblings, N/P Next/Prev Object, Space Current, Enter Activate, Backspace Sync Focus. Web (Edge): H/1-6 Headings, U/V Links, R/Q Landmarks, F/E/B/X/C Forms, T Tables (Ctrl+Alt+Arrows Cells), L/I Lists, Enter/Space Activate or Forms mode, Esc Browse mode, SR+Z Toggle mode, Ctrl+Alt+Shift+Esc Emergency Stop."
                 .into()
         }
         Provider::LinuxSpeechDispatcher => {

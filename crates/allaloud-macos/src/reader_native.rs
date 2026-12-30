@@ -420,6 +420,14 @@ extern "C" {
         expected_launch_ms: u64,
         target_element_hash: u64,
     ) -> bool;
+    fn aa_macos_local_time(
+        year_out: *mut i32,
+        month_out: *mut u32,
+        day_out: *mut u32,
+        hour_out: *mut u32,
+        minute_out: *mut u32,
+        second_out: *mut u32,
+    ) -> bool;
     fn aa_macos_review_clear();
     fn aa_macos_review_focused(
         pid: i32,
@@ -701,6 +709,33 @@ pub fn scoped_focus_element(pid: i32, expected_launch_ms: u64, element_hash: u64
     }
     // SAFETY: synchronous FFI call bounded to 500 ms with live foreground/incarnation revalidation.
     unsafe { aa_macos_scoped_focus_element(pid, expected_launch_ms, element_hash) }
+}
+
+/// macOS local wall-clock implementation backed by POSIX `localtime_r`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct MacClock;
+
+impl allaloud_core::clock::Clock for MacClock {
+    fn now(&self) -> allaloud_core::clock::LocalDateTime {
+        let (mut y, mut mo, mut d, mut h, mut mi, mut s) = (1970i32, 1u32, 1u32, 0u32, 0u32, 0u32);
+        // SAFETY: valid stack out-pointers; `localtime_r` is thread-safe.
+        if unsafe { aa_macos_local_time(&mut y, &mut mo, &mut d, &mut h, &mut mi, &mut s) } {
+            allaloud_core::clock::LocalDateTime {
+                year: y,
+                month: mo,
+                day: d,
+                hour: h,
+                minute: mi,
+                second: s,
+            }
+        } else {
+            allaloud_core::clock::LocalDateTime::from_unix_ms(0, 0)
+        }
+    }
+
+    fn formats(&self) -> allaloud_core::clock::LocaleFormats {
+        allaloud_core::clock::LocaleFormats::en_us()
+    }
 }
 
 /// Clear the single cached native AX review handle.

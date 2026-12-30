@@ -28,6 +28,10 @@ pub enum Command {
     ReviewSyncFocus = 19,
     CommandHelp = 20,
     ToggleBrowseMode = 21,
+    RateFaster = 22,
+    RateSlower = 23,
+    TimeOrDate = 24,
+    PageSummary = 25,
 }
 
 impl Command {
@@ -65,6 +69,10 @@ impl Command {
             51 => Some(Self::ReviewSyncFocus),    // Delete/Backspace
             4 => Some(Self::CommandHelp),         // H
             6 => Some(Self::ToggleBrowseMode),    // Z
+            30 => Some(Self::RateFaster),         // ]
+            33 => Some(Self::RateSlower),         // [
+            2 => Some(Self::TimeOrDate),          // D
+            5 => Some(Self::PageSummary),         // G
             _ => None,
         }
     }
@@ -122,7 +130,11 @@ impl Command {
             | Self::ReviewActivate
             | Self::ReviewSyncFocus
             | Self::CommandHelp
-            | Self::ToggleBrowseMode => return None,
+            | Self::ToggleBrowseMode
+            | Self::RateFaster
+            | Self::RateSlower
+            | Self::TimeOrDate
+            | Self::PageSummary => return None,
             Self::Character => {
                 m = Modifiers::none();
                 Key::Numpad5
@@ -460,6 +472,10 @@ mod tests {
             (51, Command::ReviewSyncFocus),
             (4, Command::CommandHelp),
             (6, Command::ToggleBrowseMode),
+            (30, Command::RateFaster),
+            (33, Command::RateSlower),
+            (2, Command::TimeOrDate),
+            (5, Command::PageSummary),
         ] {
             assert_eq!(Command::from_native(code, CHORD), Some(command));
             assert_eq!(Command::from_native(code, 0), None);

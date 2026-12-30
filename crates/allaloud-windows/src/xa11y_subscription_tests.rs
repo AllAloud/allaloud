@@ -56,6 +56,7 @@ impl Fixture {
         let child = match Command::new("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-Sta", "-Command", FIXTURE])
             .env("ALLALOUD_FIXTURE_DIR", &directory)
+            .stderr(std::process::Stdio::piped())
             .spawn()
         {
             Ok(child) => child,
@@ -65,10 +66,22 @@ impl Fixture {
             }
         };
         let mut fixture = Self { child, directory };
-        let deadline = Instant::now() + Duration::from_secs(15);
+        // Hosted Windows CI runners can take >15s on cold PowerShell + WinForms assembly load.
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !fixture.directory.join("ready").is_file() {
-            if fixture.child.try_wait()?.is_some() || Instant::now() >= deadline {
-                return Err("synthetic fixture did not become ready".into());
+            if let Some(status) = fixture.child.try_wait()? {
+                let mut err = String::new();
+                if let Some(mut stderr) = fixture.child.stderr.take() {
+                    let _ = std::io::Read::read_to_string(&mut stderr, &mut err);
+                }
+                return Err(format!(
+                    "synthetic fixture exited early ({status}) before ready: {}",
+                    err.trim()
+                )
+                .into());
+            }
+            if Instant::now() >= deadline {
+                return Err("synthetic fixture did not become ready within 30s".into());
             }
             std::thread::sleep(Duration::from_millis(50));
         }

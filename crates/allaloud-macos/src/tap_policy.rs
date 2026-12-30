@@ -165,7 +165,7 @@ mod tests {
     #[test]
     fn ordinary_typing_and_passive_edits_never_consume() {
         let mut p = TapPolicy::default();
-        for code in [2, 3, 7, 8, 12, 13, 14, 15, 16, 18, 42, 65535] {
+        for code in [3, 7, 8, 12, 13, 14, 15, 16, 18, 19, 42, 65535] {
             assert!(!no_dispatch(&mut p, code, true, false));
         }
         // All passive navigation/edit keys pass through (return false).
@@ -185,6 +185,7 @@ mod tests {
         let mut p = TapPolicy::default();
         let codes = [
             48, 17, 49, 53, 43, 40, 34, 35, 1, 0, 11, 123, 124, 125, 126, 45, 9, 31, 36, 51, 4, 6,
+            30, 33, 2, 5,
         ];
         for code in codes {
             assert!(p.handle(code, true, false, || true));

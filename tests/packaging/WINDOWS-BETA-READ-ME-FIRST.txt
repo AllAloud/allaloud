@@ -41,6 +41,8 @@ Keep Narrator, NVDA, or JAWS available independently at all times.
        Control                        Interrupt speech & Say All immediately
        SR + T / Tab / B               Read window title / focus / window
        SR + Up / Shift+Down / Down    Read line / selection / Say All
+       Ctrl+Alt + PageUp / PageDown   Faster / Slower speech rate
+       SR + F12 / SR + Ctrl+I         Local time (2x date) / Web page summary
        SR + Alt + Arrows              Review parent (Up), child (Down), siblings
        SR + Alt + N / P / Space       Next object / Previous object / Current
        SR + Alt + Enter / Backspace   Activate reviewed object / Sync to focus

@@ -48,6 +48,8 @@ Keep VoiceOver available independently at all times.
        Control                        Interrupt speech & Say All immediately
        Ctrl+Shift+Cmd + T / Tab / B   Read window title / focus / window
        Ctrl+Shift+Cmd + I / S / A     Read line / selection / Say All
+       Ctrl+Shift+Cmd + ] / [         Faster / Slower speech rate
+       Ctrl+Shift+Cmd + D / G         Local time (2x date) / Web page summary
        Ctrl+Shift+Cmd + Arrows        Review parent (Up), child (Down), siblings
        Ctrl+Shift+Cmd + N / V / O     Next object / Previous object / Current
        Ctrl+Shift+Cmd + Return        Activate reviewed object semantically

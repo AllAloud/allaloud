@@ -88,6 +88,8 @@ Press **Command Reference** inside AllAloud Control Center anytime to review sho
 | Stop speech & Say All immediately | `Control` | `Control` |
 | Read window title / focus / window | `Ctrl+Shift+Cmd + T / Tab / B` | `SR + T / Tab / B` |
 | Read line / selection / Say All | `Ctrl+Shift+Cmd + I / S / A` | `SR + Up / Shift+Down / Down` |
+| Faster / Slower speech rate (live) | `Ctrl+Shift+Cmd + ] / [` | `Ctrl+Alt + PageUp / PageDown` |
+| Local time (2x for date) / Web page summary | `Ctrl+Shift+Cmd + D / G` | `SR + F12 / SR + Ctrl+I` |
 | Object Review: Parent / First Child | `Ctrl+Shift+Cmd + Up / Down` | `SR + Alt + Up / Down` |
 | Object Review: Prev / Next Sibling | `Ctrl+Shift+Cmd + Left / Right` | `SR + Alt + Left / Right` |
 | Object Review: Next / Prev / Current | `Ctrl+Shift+Cmd + N / V / O` | `SR + Alt + N / P / Space` |

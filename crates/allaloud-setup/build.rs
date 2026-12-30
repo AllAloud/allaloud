@@ -19,10 +19,10 @@ fn main() {
     if !(windows && msvc) {
         return;
     }
-    println!("cargo:rustc-link-arg-bin=allaloud-setup=/MANIFEST:EMBED");
-    println!(
-        "cargo:rustc-link-arg-bin=allaloud-setup=/MANIFESTINPUT:{}",
-        manifest.display()
-    );
-    println!("cargo:rustc-link-arg-bin=allaloud-setup=/MANIFESTUAC:NO");
+    // Embed `asInvoker` manifest on all Windows MSVC link targets of this leaf program crate
+    // (both `allaloud-setup.exe` and its unit-test binary `allaloud_setup-*.exe`) so Windows
+    // installer detection never triggers UAC elevation (`os error 740`) on ordinary desktops.
+    println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
+    println!("cargo:rustc-link-arg=/MANIFESTUAC:NO");
 }

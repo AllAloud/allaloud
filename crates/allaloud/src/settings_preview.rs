@@ -98,6 +98,9 @@ fn is_sr_reading_chord(ev: &KeyEvent) -> bool {
     if !ev.is_down || !sr || ev.modifiers.alt || ev.modifiers.win {
         return false;
     }
+    if ev.modifiers.ctrl {
+        return ev.key == Key::Alpha('I') && !ev.modifiers.shift;
+    }
     matches!(
         ev.key,
         Key::Alpha('T')
@@ -105,11 +108,33 @@ fn is_sr_reading_chord(ev: &KeyEvent) -> bool {
             | Key::Alpha('H')
             | Key::Alpha('Z')
             | Key::F(1)
+            | Key::F(12)
             | Key::Tab
             | Key::UpArrow
             | Key::DownArrow
             | Key::Numpad5
     )
+}
+
+fn is_windows_rate_chord(ev: &KeyEvent) -> bool {
+    let sr = ev.modifiers.insert || ev.modifiers.caps_lock || ev.modifiers.scroll_lock;
+    ev.is_down
+        && !sr
+        && ev.modifiers.ctrl
+        && ev.modifiers.alt
+        && !ev.modifiers.shift
+        && !ev.modifiers.win
+        && matches!(ev.key, Key::PageUp | Key::PageDown)
+}
+
+fn sr_chord_needs_text(ev: &KeyEvent) -> bool {
+    let sr = ev.modifiers.insert || ev.modifiers.caps_lock || ev.modifiers.scroll_lock;
+    ev.is_down
+        && sr
+        && !ev.modifiers.ctrl
+        && !ev.modifiers.alt
+        && !ev.modifiers.win
+        && matches!(ev.key, Key::UpArrow | Key::DownArrow | Key::Numpad5)
 }
 
 fn windows_review_move(ev: &KeyEvent) -> Option<ReviewMove> {
@@ -647,6 +672,7 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                         return;
                     }
                 };
+                rt.set_clock(Box::new(allaloud_windows::clock::WindowsClock));
                 rt.set_typing_echo(initial_settings.typing_echo);
                 if rt.start().is_err() {
                     let _ = ready_tx.send(Err("NativeReaderRuntime failed to start.".into()));
@@ -708,6 +734,7 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                             );
                             let consume = admitted
                                 && (is_sr_reading_chord(&ev)
+                                    || is_windows_rate_chord(&ev)
                                     || windows_review_move(&ev).is_some()
                                     || browse_key);
                             if key_tx.try_send(ev).is_ok() {
@@ -820,10 +847,25 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                             let _ = rt.interrupt_speech();
                             continue;
                         }
+                        if is_windows_rate_chord(&ev) {
+                            let delta = if ev.key == Key::PageUp { 2 } else { -2 };
+                            let _ = rt.adjust_speech_rate(delta);
+                            continue;
+                        }
                         if sr && !ev.modifiers.alt && !ev.modifiers.win {
+                            if ev.modifiers.ctrl && ev.key == Key::Alpha('I') && !ev.modifiers.shift {
+                                let _ = rt.announce_page_summary();
+                                continue;
+                            }
+                            if !ev.modifiers.ctrl && ev.key == Key::F(12) && !ev.modifiers.shift {
+                                let now_ms =
+                                    u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
+                                let _ = rt.announce_time_or_date(now_ms);
+                                continue;
+                            }
                             if ev.key == Key::F(1) || ev.key == Key::Alpha('H') {
                                 let _ = rt.announce_session_status(
-                                    "AllAloud commands: Control stops speech. Insert or CapsLock with T title, Tab focus, Up line, Down say all, Alt plus arrows or N and P review objects, Alt Enter activate, Z browse mode, Control Alt Shift Escape emergency stop.",
+                                    "AllAloud commands: Control stops speech. Insert or CapsLock with T title, Tab focus, Up line, Shift Down selection, Down say all, F12 time or date, Control I page summary, Control Alt PageUp or PageDown faster or slower rate, Alt plus arrows or N and P review objects, Alt Enter activate, Z browse mode, Control Alt Shift Escape emergency stop.",
                                 );
                                 continue;
                             }
@@ -907,6 +949,40 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                             got_key_command = true;
                         }
                         if let Some(att) = rt.active_attachment().cloned() {
+                            if sr_chord_needs_text(&ev) {
+                                let inc = ProcessIncarnation {
+                                    pid: att.app.pid,
+                                    creation_time_100ns: att.app.launch_epoch_ms,
+                                };
+                                let req_fg = scope_pid.is_none();
+                                let now_ms =
+                                    u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
+                                uia_reads_clone.fetch_add(1, Ordering::Relaxed);
+                                if let Ok(obs) = observe_live_interactive_focus(inc, req_fg) {
+                                    if !obs.is_protected {
+                                        if let Some(tc) = obs.text {
+                                            seq = seq.saturating_add(1);
+                                            last_focus_fp = obs.focus_fingerprint;
+                                            last_text_sig = Some(text_signature(
+                                                att.app_epoch,
+                                                obs.focus_fingerprint,
+                                                &tc,
+                                            ));
+                                            let _ = rt.handle_native_text_context(
+                                                &att.app,
+                                                att.app_epoch,
+                                                att.subscription_id,
+                                                obs.focus_fingerprint,
+                                                seq,
+                                                now_ms,
+                                                Admission::Ordinary,
+                                                tc,
+                                                false,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
                             seq = seq.saturating_add(1);
                             let typed_char = ev.text.is_some();
                             let edit_key = is_editing_or_typing_key(&ev);
@@ -1060,6 +1136,8 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                                     }
 
                                     let obs_role = obs.focus_event.role.clone();
+                                    let obs_name = obs.focus_event.name.clone();
+                                    let obs_runtime_id = obs.focus_runtime_id.clone();
                                     let obs_in_doc = obs.in_document;
                                     let sig = FocusSignature {
                                         app_epoch: att.app_epoch,
@@ -1105,6 +1183,14 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                                             adm,
                                             obs.focus_event,
                                         );
+                                        if !obs.is_protected && obs_in_doc {
+                                            let _ = rt.sync_virtual_cursor_to_native_focus(
+                                                None,
+                                                obs_runtime_id.as_deref(),
+                                                &obs_role,
+                                                obs_name.as_deref(),
+                                            );
+                                        }
                                         if !obs.is_protected {
                                             let _ = rt
                                                 .lifecycle_mut()

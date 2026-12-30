@@ -15,8 +15,10 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use allaloud_core::aom::{AomNode, Role};
+use allaloud_core::clock::{say_date, say_time, Clock, FixedClock, LocalDateTime, LocaleFormats};
 #[cfg(test)]
 use allaloud_core::event::Politeness;
 use allaloud_core::event::{
@@ -328,6 +330,7 @@ pub struct NativeRuntimeMetrics {
     pub protected_refusals: u64,
     pub stale_inputs_rejected: u64,
     pub engine_bridge_overflows: u64,
+    pub audio_device_changes_handled: u64,
 }
 
 /// Complete native reader runtime uniting lifecycle state machine, semantic
@@ -352,8 +355,11 @@ where
     modal_stack: ModalDialogStack,
     user_action_epoch: u64,
     last_app_epoch: u64,
+    last_audio_device_epoch: u64,
     last_doc_hash: Option<u64>,
     last_native_text: Option<TextContext>,
+    clock: Option<Box<dyn Clock>>,
+    last_time_announce_ms: Option<u64>,
     metrics: NativeRuntimeMetrics,
 }
 
@@ -392,6 +398,7 @@ where
             Box::new(bridge.clone()),
         );
         engine.app_mode = allaloud_core::engine::AppMode::NativeControl;
+        let initial_audio_epoch = lifecycle.speech().sink().device_epoch();
         Ok((
             Self {
                 lifecycle,
@@ -406,8 +413,11 @@ where
                 modal_stack: ModalDialogStack::default(),
                 user_action_epoch: 1,
                 last_app_epoch: 0,
+                last_audio_device_epoch: initial_audio_epoch,
                 last_doc_hash: None,
                 last_native_text: None,
+                clock: None,
+                last_time_announce_ms: None,
                 metrics: NativeRuntimeMetrics::default(),
             },
             notices,
@@ -539,6 +549,215 @@ where
         self.set_web_forms_mode(next_forms)
     }
 
+    /// Attach a platform-native local wall clock for Say Time / Say Date.
+    pub fn set_clock(&mut self, clock: Box<dyn Clock>) {
+        self.clock = Some(clock);
+    }
+
+    /// Synchronize the active web `VirtualCursor` to a verified non-protected
+    /// native focus change (for example after `Tab` / `Shift+Tab` or exiting
+    /// Forms mode) so subsequent arrow/quick-key Browse navigation continues
+    /// from the focused element rather than jumping to an unrelated line.
+    pub fn sync_virtual_cursor_to_native_focus(
+        &mut self,
+        macos_element_hash: Option<u64>,
+        runtime_id: Option<&str>,
+        role: &Role,
+        name: Option<&str>,
+    ) -> bool {
+        if self.engine.app_mode != allaloud_core::engine::AppMode::VirtualBuffer {
+            return false;
+        }
+        let is_protected_node =
+            |n: &AomNode| n.attributes.get("password").is_some_and(|v| v == "true");
+        let mut matched_id: Option<usize> = None;
+        if let Some(hash) = macos_element_hash {
+            let needle = hash.to_string();
+            matched_id = self
+                .engine
+                .cursor
+                .buffer
+                .nodes()
+                .find(|n| {
+                    !is_protected_node(n)
+                        && n.attributes
+                            .get("macos_element_hash")
+                            .is_some_and(|v| v == &needle)
+                })
+                .map(|n| n.id);
+        }
+        if matched_id.is_none() {
+            if let Some(rid) = runtime_id.map(str::trim).filter(|s| !s.is_empty()) {
+                matched_id = self
+                    .engine
+                    .cursor
+                    .buffer
+                    .nodes()
+                    .find(|n| {
+                        !is_protected_node(n)
+                            && n.attributes
+                                .get("uia_runtime_id")
+                                .or_else(|| n.attributes.get("runtime_id"))
+                                .is_some_and(|v| v == rid)
+                    })
+                    .map(|n| n.id);
+            }
+        }
+        if matched_id.is_none() {
+            if let Some(trimmed) = name.map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(id) = self
+                    .engine
+                    .cursor
+                    .buffer
+                    .node_with_role_and_name(role, trimmed)
+                {
+                    if self
+                        .engine
+                        .cursor
+                        .buffer
+                        .node(id)
+                        .is_some_and(|n| !is_protected_node(n))
+                    {
+                        matched_id = Some(id);
+                    }
+                }
+            }
+        }
+        let Some(node_id) = matched_id else {
+            return false;
+        };
+        let Some(offset) = self.engine.cursor.buffer.start_of(node_id) else {
+            return false;
+        };
+        self.engine.cursor.offset = offset;
+        true
+    }
+
+    /// Adjust live speech rate by `delta_step` (on AllAloud's `-10..=10` scale),
+    /// reload the single speech pipeline immediately, and speak a concise
+    /// confirmation without ending the session.
+    pub fn adjust_speech_rate(&mut self, delta_step: i32) -> EventDisposition {
+        if self.active_attachment().is_none() {
+            return EventDisposition::DroppedInactiveState;
+        }
+        self.say_all.cancel();
+        let mut voice = self.lifecycle.speech().settings().clone();
+        let next = voice.rate.saturating_add(delta_step).clamp(-10, 10);
+        if next == voice.rate {
+            let msg = if next >= 10 {
+                "Maximum speech rate."
+            } else {
+                "Minimum speech rate."
+            };
+            return self.announce_session_status(msg);
+        }
+        voice.rate = next;
+        let _ = self.reload_settings(voice);
+        let percent = (50 + next * 5).clamp(5, 100);
+        self.announce_session_status(&format!("Speech rate {percent} percent."))
+    }
+
+    /// Speak current local time on single press, or local long date when
+    /// pressed a second time within 1,500 ms.
+    pub fn announce_time_or_date(&mut self, now_ms: u64) -> EventDisposition {
+        if self.active_attachment().is_none() {
+            return EventDisposition::DroppedInactiveState;
+        }
+        self.say_all.cancel();
+        let double_press = self
+            .last_time_announce_ms
+            .is_some_and(|prev| now_ms.saturating_sub(prev) <= 1_500);
+        self.last_time_announce_ms = if double_press { None } else { Some(now_ms) };
+        let spoken = if let Some(ref clock) = self.clock {
+            if double_press {
+                say_date(clock.as_ref(), false)
+            } else {
+                say_time(clock.as_ref(), false)
+            }
+        } else {
+            let unix_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .ok()
+                .and_then(|d| i64::try_from(d.as_millis()).ok())
+                .unwrap_or(0);
+            let fallback = FixedClock::new(
+                LocalDateTime::from_unix_ms(unix_ms, 0),
+                LocaleFormats::en_us(),
+            );
+            if double_press {
+                say_date(&fallback, false)
+            } else {
+                say_time(&fallback, false)
+            }
+        };
+        self.announce_session_status(&spoken)
+    }
+
+    /// Speak a concise, non-sensitive structural summary of the active web
+    /// document (title, headings, links, landmarks, form controls, tables).
+    pub fn announce_page_summary(&mut self) -> EventDisposition {
+        if self.active_attachment().is_none() {
+            return EventDisposition::DroppedInactiveState;
+        }
+        if self.engine.app_mode != allaloud_core::engine::AppMode::VirtualBuffer {
+            return self.announce_unsupported_guidance("Not in a web document.");
+        }
+        self.say_all.cancel();
+        let mut title: Option<String> = None;
+        let mut headings = 0usize;
+        let mut links = 0usize;
+        let mut landmarks = 0usize;
+        let mut controls = 0usize;
+        let mut tables = 0usize;
+        for node in self.engine.cursor.buffer.nodes() {
+            if node.attributes.get("password").is_some_and(|v| v == "true") {
+                controls = controls.saturating_add(1);
+                continue;
+            }
+            match node.role {
+                Role::Document if title.is_none() => {
+                    title = node
+                        .name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                }
+                Role::Heading { .. } => headings = headings.saturating_add(1),
+                Role::Link { .. } => links = links.saturating_add(1),
+                Role::Landmark { .. } => landmarks = landmarks.saturating_add(1),
+                Role::Edit
+                | Role::CheckBox
+                | Role::RadioButton
+                | Role::ComboBox
+                | Role::Button
+                | Role::Slider => controls = controls.saturating_add(1),
+                Role::Table => tables = tables.saturating_add(1),
+                _ => {}
+            }
+        }
+        let plural = |n: usize, one: &str, many: &str| {
+            if n == 1 {
+                format!("1 {one}")
+            } else {
+                format!("{n} {many}")
+            }
+        };
+        let header = match title {
+            Some(t) => format!("Page summary: {t}. "),
+            None => "Page summary: ".to_owned(),
+        };
+        let summary = format!(
+            "{header}{}, {}, {}, {}, {}.",
+            plural(headings, "heading", "headings"),
+            plural(links, "link", "links"),
+            plural(landmarks, "landmark", "landmarks"),
+            plural(controls, "form control", "form controls"),
+            plural(tables, "table", "tables"),
+        );
+        self.announce_session_status(&summary)
+    }
+
     /// Return from web virtual-buffer mode to native control mode (for example
     /// when focus moves from a web page into the browser toolbar or menus).
     pub fn exit_web_document_mode(&mut self) {
@@ -660,12 +879,26 @@ where
         }
     }
 
-    /// Poll global foreground discovery, permissions, and secure-input state.
-    /// When the foreground app changes or suspends, clears stale engine state,
-    /// invalidates Say All, and retires old virtual buffers immediately.
+    /// Poll global foreground discovery, permissions, secure-input state, and
+    /// default audio-output device epochs. When the foreground app changes or
+    /// suspends, clears stale engine state, invalidates Say All, and retires
+    /// old virtual buffers immediately. When the OS audio output device changes
+    /// mid-session, triggers bounded speech-output recovery automatically.
     pub fn poll_environment(&mut self) {
         self.lifecycle.poll_foreground_and_environment();
         self.sync_app_epoch();
+        if matches!(
+            self.lifecycle.state(),
+            LifecycleState::Active { .. } | LifecycleState::Suspended { .. }
+        ) {
+            let current_dev = self.lifecycle.speech().sink().device_epoch();
+            if current_dev != self.last_audio_device_epoch {
+                self.last_audio_device_epoch = current_dev;
+                self.metrics.audio_device_changes_handled =
+                    self.metrics.audio_device_changes_handled.saturating_add(1);
+                let _ = self.on_audio_device_change();
+            }
+        }
     }
 
     fn sync_app_epoch(&mut self) {
@@ -1473,9 +1706,18 @@ where
             };
         }
 
-        // Screen-reader Say All chord (Insert/SR + Down) routes through the
-        // bounded epoch-fenced SayAllCursor.
-        if key.is_down && key.modifiers.insert && key.key == allaloud_core::input::Key::DownArrow {
+        // Screen-reader Say All chord (unmodified Insert/SR + Down) routes
+        // through the bounded epoch-fenced SayAllCursor. Modified chords such
+        // as Insert+Shift+Down (SaySelectedText) MUST fall through to the
+        // semantic engine instead of starting Say All.
+        if key.is_down
+            && key.modifiers.insert
+            && !key.modifiers.shift
+            && !key.modifiers.ctrl
+            && !key.modifiers.alt
+            && !key.modifiers.win
+            && key.key == allaloud_core::input::Key::DownArrow
+        {
             let disp = self.start_say_all(app_epoch, None);
             self.metrics.keys_handled = self.metrics.keys_handled.saturating_add(1);
             return KeyCommandOutcome {
@@ -1549,18 +1791,23 @@ where
         let lines: Vec<String> = match explicit_lines {
             Some(l) => l,
             None => {
-                let offset = self.engine.cursor.offset;
-                let start_idx = self
-                    .engine
-                    .cursor
-                    .buffer
-                    .lines
-                    .partition_point(|l| l.end_offset < offset);
-                let total = self.engine.cursor.buffer.lines.len();
-                let mut buf_lines: Vec<String> = (start_idx..total)
-                    .filter_map(|i| self.engine.cursor.line_text(i))
-                    .filter(|t| !t.trim().is_empty())
-                    .collect();
+                let mut buf_lines =
+                    if self.engine.app_mode == allaloud_core::engine::AppMode::VirtualBuffer {
+                        let offset = self.engine.cursor.offset;
+                        let start_idx = self
+                            .engine
+                            .cursor
+                            .buffer
+                            .lines
+                            .partition_point(|l| l.end_offset < offset);
+                        let total = self.engine.cursor.buffer.lines.len();
+                        (start_idx..total)
+                            .filter_map(|i| self.engine.cursor.line_text(i))
+                            .filter(|t| !t.trim().is_empty())
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                 if buf_lines.is_empty() {
                     if let Some(ref tc) = self.last_native_text {
                         buf_lines = native_text_lines_from_caret(tc);
@@ -2001,6 +2248,7 @@ mod tests {
         cancels: u64,
         fail_next_submits: u32,
         recoveries: u64,
+        dev_epoch: u64,
         next_utt: u64,
     }
 
@@ -2012,6 +2260,7 @@ mod tests {
                 cancels: 0,
                 fail_next_submits: 0,
                 recoveries: 0,
+                dev_epoch: 1,
                 next_utt: 0,
             }
         }
@@ -2073,6 +2322,9 @@ mod tests {
         fn recover(&mut self) -> Result<(), SinkError> {
             self.recoveries = self.recoveries.saturating_add(1);
             Ok(())
+        }
+        fn device_epoch(&self) -> u64 {
+            self.dev_epoch
         }
     }
 
@@ -2748,6 +3000,274 @@ mod tests {
             .spoken
             .last()
             .is_some_and(|s| s.contains("Second Tab")));
+        Ok(())
+    }
+
+    #[test]
+    fn say_selection_never_triggers_say_all_and_native_say_all_ignores_stale_web_buffer(
+    ) -> Result<(), LifecycleError> {
+        let mut rt = make_runtime(Some(sample_app()))?;
+        let Some(att) = rt.active_attachment().cloned() else {
+            return Ok(());
+        };
+
+        // 1. Browse a web document so engine.cursor.buffer holds web lines.
+        let mut web = AomNode::new(1, Role::Document).with_name("News Site");
+        web.children
+            .push(AomNode::new(2, Role::Heading { level: 1 }).with_name("Stale Web Headline"));
+        let _ = rt.handle_document_tree(&att.app, att.app_epoch, 55, 100, &web, true);
+        assert!(rt.is_web_browse_mode());
+
+        // 2. Exit web mode into a native editor (TextEdit/Notepad) with selected text.
+        rt.exit_web_document_mode();
+        assert!(!rt.is_web_browse_mode());
+        let tc = TextContext {
+            text: "Alpha selected phrase omega\nSecond line of native editor".into(),
+            caret: 14,
+            selection: Some((6, 21)),
+            font: None,
+            word: None,
+            misspelled: Vec::new(),
+            structure: None,
+            line: None,
+        };
+        let mut focus = FocusEvent::new(Role::Edit).with_name("Document");
+        focus.text = Some(tc.clone());
+        let _ = rt.handle_native_focus(
+            &att.app,
+            att.app_epoch,
+            att.subscription_id,
+            777,
+            1,
+            110,
+            Admission::Ordinary,
+            focus,
+        );
+        let _ = rt.handle_native_text_context(
+            &att.app,
+            att.app_epoch,
+            att.subscription_id,
+            777,
+            2,
+            120,
+            Admission::Ordinary,
+            tc,
+            false,
+        );
+        rt.speech_mut().sink_mut().spoken.clear();
+
+        // 3. Press Insert+Shift+Down (SaySelectedText): MUST speak selection, NOT start SayAll!
+        let sel_key = KeyEvent::new(
+            allaloud_core::input::Key::DownArrow,
+            allaloud_core::input::Modifiers {
+                insert: true,
+                shift: true,
+                ..allaloud_core::input::Modifiers::none()
+            },
+            true,
+        );
+        let outcome = rt.handle_key_command_with_decision(
+            att.app_epoch,
+            att.target_generation,
+            777,
+            3,
+            &sel_key,
+        );
+        assert_eq!(outcome.disposition, EventDisposition::ProcessedSpoken);
+        assert!(
+            !rt.say_all().is_active(),
+            "Insert+Shift+Down must NOT start Say All"
+        );
+        assert!(
+            rt.speech()
+                .sink()
+                .spoken
+                .iter()
+                .any(|s| s.contains("selected phrase")),
+            "expected selection speech, got {:?}",
+            rt.speech().sink().spoken
+        );
+
+        // 4. Press unmodified Insert+Down (SayAll) in NativeControl: MUST read native text,
+        // NEVER the stale "Stale Web Headline" from the previously visited web buffer!
+        rt.speech_mut().sink_mut().spoken.clear();
+        let say_all_key = KeyEvent::new(
+            allaloud_core::input::Key::DownArrow,
+            allaloud_core::input::Modifiers {
+                insert: true,
+                ..allaloud_core::input::Modifiers::none()
+            },
+            true,
+        );
+        let out = rt.handle_key_command_with_decision(
+            att.app_epoch,
+            att.target_generation,
+            777,
+            4,
+            &say_all_key,
+        );
+        assert_eq!(out.disposition, EventDisposition::ProcessedSpoken);
+        assert!(rt.say_all().is_active());
+        assert!(
+            rt.speech()
+                .sink()
+                .spoken
+                .iter()
+                .all(|s| !s.contains("Stale Web Headline")),
+            "Native Say All leaked stale web buffer: {:?}",
+            rt.speech().sink().spoken
+        );
+        assert!(
+            rt.speech()
+                .sink()
+                .spoken
+                .iter()
+                .any(|s| s.contains("phrase omega") || s.contains("Alpha selected")),
+            "expected native editor text in Say All, got {:?}",
+            rt.speech().sink().spoken
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn web_cursor_sync_audio_device_recovery_rate_clock_and_page_summary(
+    ) -> Result<(), LifecycleError> {
+        let mut rt = make_runtime(Some(sample_app()))?;
+        let Some(att) = rt.active_attachment().cloned() else {
+            return Ok(());
+        };
+
+        // 1. Build web page with ordinary button + protected password field + table + landmark.
+        let mut page = AomNode::new(1, Role::Document).with_name("Portal Home");
+        page.children
+            .push(AomNode::new(2, Role::Heading { level: 1 }).with_name("Welcome"));
+        let mut nav = AomNode::new(
+            3,
+            Role::Landmark {
+                landmark_type: "navigation".into(),
+            },
+        );
+        nav.children.push(
+            AomNode::new(
+                4,
+                Role::Link {
+                    href: Some("https://example.local".into()),
+                },
+            )
+            .with_name("Docs"),
+        );
+        page.children.push(nav);
+        let mut btn = AomNode::new(5, Role::Button).with_name("Submit Report");
+        btn.attributes
+            .insert("macos_element_hash".into(), "424242".into());
+        btn.attributes
+            .insert("uia_runtime_id".into(), "42,7,99".into());
+        page.children.push(btn);
+        let mut pwd = AomNode::new(6, Role::Edit).with_name("SecretPasswordCanary");
+        pwd.attributes.insert("password".into(), "true".into());
+        pwd.attributes
+            .insert("macos_element_hash".into(), "999999".into());
+        page.children.push(pwd);
+        page.children.push(AomNode::new(7, Role::Table));
+
+        let _ = rt.handle_document_tree(&att.app, att.app_epoch, 901, 100, &page, true);
+        assert_eq!(rt.engine().cursor.current_line_index(), 0);
+
+        // Sync via macOS element hash moves cursor onto "Submit Report".
+        assert!(rt.sync_virtual_cursor_to_native_focus(Some(424242), None, &Role::Button, None));
+        assert!(rt
+            .current_virtual_node_info()
+            .is_some_and(|n| n.name.as_deref() == Some("Submit Report")));
+
+        // Sync MUST refuse protected password nodes.
+        assert!(!rt.sync_virtual_cursor_to_native_focus(
+            Some(999999),
+            None,
+            &Role::Edit,
+            Some("SecretPasswordCanary")
+        ));
+
+        // Page summary announces exact non-sensitive counts and NEVER leaks password canary.
+        rt.speech_mut().sink_mut().spoken.clear();
+        assert_eq!(
+            rt.announce_page_summary(),
+            EventDisposition::ProcessedSpoken
+        );
+        let summary = rt
+            .speech()
+            .sink()
+            .spoken
+            .last()
+            .cloned()
+            .unwrap_or_default();
+        assert!(summary.contains("Portal Home"), "{summary}");
+        assert!(summary.contains("1 heading"), "{summary}");
+        assert!(summary.contains("1 link"), "{summary}");
+        assert!(summary.contains("1 landmark"), "{summary}");
+        assert!(summary.contains("2 form controls"), "{summary}");
+        assert!(summary.contains("1 table"), "{summary}");
+        assert!(!summary.contains("SecretPasswordCanary"), "{summary}");
+
+        // 2. Live speech rate adjustment clamps cleanly and reloads pipeline settings.
+        rt.speech_mut().sink_mut().spoken.clear();
+        let before_rate = rt.speech().settings().rate;
+        assert_eq!(rt.adjust_speech_rate(2), EventDisposition::ProcessedSpoken);
+        assert_eq!(
+            rt.speech().settings().rate,
+            (before_rate + 2).clamp(-10, 10)
+        );
+        assert_eq!(
+            rt.adjust_speech_rate(100),
+            EventDisposition::ProcessedSpoken
+        );
+        assert_eq!(rt.speech().settings().rate, 10);
+        assert_eq!(rt.adjust_speech_rate(1), EventDisposition::ProcessedSpoken);
+        assert!(rt
+            .speech()
+            .sink()
+            .spoken
+            .last()
+            .is_some_and(|s| s.contains("Maximum speech rate")));
+
+        // 3. Single press announces time; double press within 1500ms announces date.
+        let fixed = FixedClock::new(
+            LocalDateTime {
+                year: 2026,
+                month: 12,
+                day: 30,
+                hour: 20,
+                minute: 45,
+                second: 0,
+            },
+            LocaleFormats::en_us(),
+        );
+        rt.set_clock(Box::new(fixed));
+        rt.speech_mut().sink_mut().spoken.clear();
+        assert_eq!(
+            rt.announce_time_or_date(10_000),
+            EventDisposition::ProcessedSpoken
+        );
+        assert_eq!(
+            rt.speech().sink().spoken.last().map(String::as_str),
+            Some("8:45 PM")
+        );
+        assert_eq!(
+            rt.announce_time_or_date(10_500),
+            EventDisposition::ProcessedSpoken
+        );
+        assert_eq!(
+            rt.speech().sink().spoken.last().map(String::as_str),
+            Some("Wednesday, December 30, 2026")
+        );
+
+        // 4. Audio-device epoch change detected automatically in poll_environment().
+        let before_dev = rt.runtime_metrics().audio_device_changes_handled;
+        rt.speech_mut().sink_mut().dev_epoch = rt.speech().sink().dev_epoch.saturating_add(1);
+        rt.poll_environment();
+        assert_eq!(
+            rt.runtime_metrics().audio_device_changes_handled,
+            before_dev + 1
+        );
         Ok(())
     }
 }

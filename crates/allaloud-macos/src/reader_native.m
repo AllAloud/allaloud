@@ -18,6 +18,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/sysctl.h>
+#include <time.h>
 #include <sys/time.h>
 
 enum {
@@ -2670,6 +2671,7 @@ int aa_macos_scoped_web_tree(
     }
 }
 
+
 bool aa_macos_scoped_focus_element(pid_t pid, uint64_t expected_launch_ms, uint64_t target_element_hash) {
     if (pid <= 0 || expected_launch_ms == 0 || target_element_hash == 0) return false;
     @autoreleasepool {
@@ -2729,6 +2731,7 @@ bool aa_macos_scoped_focus_element(pid_t pid, uint64_t expected_launch_ms, uint6
         }
     }
 }
+
 
 // ---------------------------------------------------------------------------
 // Bounded single-step AX Object Review (separate from system keyboard focus)
@@ -3238,4 +3241,24 @@ bool aa_macos_scoped_press(pid_t pid, uint64_t expected_launch_ms, uint64_t targ
             if (app_el) CFRelease(app_el);
         }
     }
+}
+
+bool aa_macos_local_time(
+    int32_t *year_out,
+    uint32_t *month_out,
+    uint32_t *day_out,
+    uint32_t *hour_out,
+    uint32_t *minute_out,
+    uint32_t *second_out
+) {
+    time_t now = time(NULL);
+    struct tm local_tm;
+    if (!localtime_r(&now, &local_tm)) return false;
+    if (year_out) *year_out = (int32_t)(local_tm.tm_year + 1900);
+    if (month_out) *month_out = (uint32_t)(local_tm.tm_mon + 1);
+    if (day_out) *day_out = (uint32_t)local_tm.tm_mday;
+    if (hour_out) *hour_out = (uint32_t)local_tm.tm_hour;
+    if (minute_out) *minute_out = (uint32_t)local_tm.tm_min;
+    if (second_out) *second_out = (uint32_t)local_tm.tm_sec;
+    return true;
 }

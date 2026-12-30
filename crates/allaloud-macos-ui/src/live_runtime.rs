@@ -21,7 +21,7 @@ use allaloud_macos::catalog::enumerate_native_catalog;
 use allaloud_macos::commands::{passive_edit, passive_typed_key, BrowseCommand, Command};
 use allaloud_macos::reader_native::{
     enable_browser_ax, scoped_focus_element, scoped_press, scoped_read, scoped_web_tree,
-    AxEventKind, AxNotification, ReaderError, ScopedEventTap, TapAuthority, TapSignal,
+    AxEventKind, AxNotification, MacClock, ReaderError, ScopedEventTap, TapAuthority, TapSignal,
     TapSignalKind, WakeSignal,
 };
 use allaloud_macos::runtime_adapter::{
@@ -544,6 +544,7 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                         return;
                     }
                 };
+                rt.set_clock(Box::new(MacClock));
                 rt.set_typing_echo(initial_settings.typing_echo);
                 if rt.start().is_err() {
                     let _ = ready_tx.send(Err("NativeReaderRuntime failed to start.".into()));
@@ -663,8 +664,24 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                             }
                             TapSignalKind::Command(Command::CommandHelp) => {
                                 let _ = rt.announce_session_status(
-                                    "AllAloud commands: Control stops speech. Control Shift Command with T title, Tab focus, I line, A say all, arrows or N and V review objects, Return activate, Z browse mode, Escape emergency stop.",
+                                    "AllAloud commands: Control stops speech. Control Shift Command with T title, Tab focus, I line, S selection, A say all, right or left bracket faster or slower rate, D time or date, G page summary, arrows or N and V review objects, Return activate, Z browse mode, Escape emergency stop.",
                                 );
+                                ev_clone.fetch_add(1, Ordering::AcqRel);
+                            }
+                            TapSignalKind::Command(Command::RateFaster) => {
+                                let _ = rt.adjust_speech_rate(2);
+                                ev_clone.fetch_add(1, Ordering::AcqRel);
+                            }
+                            TapSignalKind::Command(Command::RateSlower) => {
+                                let _ = rt.adjust_speech_rate(-2);
+                                ev_clone.fetch_add(1, Ordering::AcqRel);
+                            }
+                            TapSignalKind::Command(Command::TimeOrDate) => {
+                                let _ = rt.announce_time_or_date(now_ms);
+                                ev_clone.fetch_add(1, Ordering::AcqRel);
+                            }
+                            TapSignalKind::Command(Command::PageSummary) => {
+                                let _ = rt.announce_page_summary();
                                 ev_clone.fetch_add(1, Ordering::AcqRel);
                             }
                             TapSignalKind::Command(Command::ToggleBrowseMode) => {
@@ -991,6 +1008,7 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                                             suppress_next_passive_echo = false;
                                             seq = seq.saturating_add(1);
                                             let focus = snap.to_focus_event(seq);
+                                            let focus_role = focus.role.clone();
                                             let adm = if snap.is_protected {
                                                 Admission::Protected
                                             } else {
@@ -1006,6 +1024,14 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                                                 adm,
                                                 focus,
                                             );
+                                            if !snap.is_protected && (snap.in_web_area || snap.role == "AXWebArea") {
+                                                let _ = rt.sync_virtual_cursor_to_native_focus(
+                                                    Some(snap.element_hash),
+                                                    None,
+                                                    &focus_role,
+                                                    snap.name.as_deref(),
+                                                );
+                                            }
                                             ev_clone.fetch_add(1, Ordering::AcqRel);
                                         } else if !snap.is_protected {
                                             if let Some(ref tc) = snap.text {
@@ -1188,7 +1214,7 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
 
                     let wait_ms = if pending_key_read_deadline.is_some() {
                         12
-                    } else if in_menu_mode || web_refresh_requested {
+                    } else if in_menu_mode || web_refresh_requested || rt.speech().is_busy() {
                         40
                     } else {
                         250

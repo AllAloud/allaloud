@@ -128,6 +128,9 @@ You can also open "Command Reference" inside AllAloud Control Center anytime.
 - Ctrl+Shift+Cmd + I           Read current line
 - Ctrl+Shift+Cmd + S           Read current selection
 - Ctrl+Shift+Cmd + A           Say All (continuous reading from cursor)
+- Ctrl+Shift+Cmd + ] / [       Faster / Slower speech rate (live)
+- Ctrl+Shift+Cmd + D           Local time (press twice quickly for date)
+- Ctrl+Shift+Cmd + G           Web page summary (headings/links/tables)
 - Ctrl+Shift+Cmd + Up / Down   Object Review: Parent / First child
 - Ctrl+Shift+Cmd + Left/Right  Object Review: Previous / Next sibling
 - Ctrl+Shift+Cmd + N / V / O   Object Review: Next / Previous / Current object
@@ -144,6 +147,9 @@ You can also open "Command Reference" inside AllAloud Control Center anytime.
 - SR + Up                      Read current line
 - SR + Shift + Down            Read current selection
 - SR + Down                    Say All (continuous reading from cursor)
+- Ctrl+Alt + PageUp / PageDown Faster / Slower speech rate (live)
+- SR + F12                     Local time (press twice quickly for date)
+- SR + Ctrl + I                Web page summary (headings/links/tables)
 - SR + Alt + Up / Down         Object Review: Parent / First child
 - SR + Alt + Left / Right      Object Review: Previous / Next sibling
 - SR + Alt + N / P / Space     Object Review: Next / Previous / Current object
