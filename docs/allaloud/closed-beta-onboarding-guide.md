@@ -100,6 +100,7 @@ Press **Command Reference** inside AllAloud Control Center anytime to review sho
 | Object Review: Activate / Sync to Focus | `Ctrl+Shift+Cmd + Return / Delete` | `SR + Alt + Enter / Backspace` |
 | Toggle Web Browse / Forms mode | `Ctrl+Shift+Cmd + Z` | `SR + Z` |
 | Spoken command help | `Ctrl+Shift+Cmd + H` | `SR + F1` (or `SR + H`) |
+| Pause / Resume reading (fail-open) | `Ctrl+Shift+Cmd + M` | `SR + Shift + P` |
 | Emergency Stop (fail-open) | `Ctrl+Shift+Cmd + Escape` | `Ctrl+Alt+Shift+Esc` (or `SR+Shift+Esc`) |
 
 **Web Browse Mode (Chrome/WebKit & Edge/Chromium):** `Up`/`Down` lines; `H`/`Shift+H`/`1–6` headings; `U`/`V` unvisited/visited links; `R`/`Q` landmarks/main; `B` button; `F` form field; `E` edit; `X` checkbox; `C` combo box; `A` radio; `T` table; `L`/`I` list/item; `Enter`/`Space` activate or enter Forms mode; `Escape` return to Browse mode. Native browser `Cmd+F` (macOS) and `Ctrl+F` (Windows) always pass through untouched.

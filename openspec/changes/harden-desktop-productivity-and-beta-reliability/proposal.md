@@ -1,0 +1,31 @@
+# Proposal: Desktop Productivity and Closed-Beta Reliability Hardening
+
+## Why
+Candidate `4fb19771c35a4c6fba4cbcc6f32c93863b10fe7e` established productive everyday web navigation (Elements List, Unicode/RTL Virtual Find, semantic table navigation, and localized EN/HE/RU runtime feedback) on macOS Apple Silicon and Windows x64/ARM64. Auditing real everyday desktop tasks across native AppKit and Win32/WinForms applications reveals concrete remaining usability and reliability gaps that block a dependable first daily-use closed beta:
+
+1. **Native control semantics on macOS & Windows**: Standard AppKit `AXComboBox` (`NSComboBox`) was falsely classified as `Protected` when `AXSubrole` is absent; macOS `AXRadioButton` with `AXSubrole="AXTabButton"` was announced as a radio button rather than a tab; `AXCheckBox` collapsed indeterminate/mixed (`2`/`-1`) into `checked`; `AXOutline` rows omitted tree disclosure level (`AXDisclosureLevel`), set position (`pos_in_set`/`size_of_set`), and modal sheet/dialog context; and `AXPopUpButton` was mapped to `Button` instead of `ComboBox`.
+2. **Everyday editing, clipboard, and IME composition boundaries**: Users need privacy-safe, localized (`EN`/`HE`/`RU`) spoken confirmation for clipboard and edit shortcuts (`Copied`, `Cut`, `Pasted`, `Selected all`, `Undone`) on ordinary non-protected targets without ever reading or logging clipboard contents or announcing on password fields, plus IME/marked-text composition suppression (`AXMarkedTextRange` on macOS and runtime composition boundary guard) so pre-edit keystrokes do not produce garbled speech.
+3. **Predictable pause/resume, stuck-modifier safety, and hung-provider recovery**: Users need an immediate Pause/Resume Reading toggle (`Ctrl+Shift+Cmd+P` on macOS, `Insert+Shift+P` on Windows) that fails keyboard interception open while keeping the session alive, automatic modifier/latch clearing on focus/app/protected transitions, and bounded recovery when an app or provider stalls or elements disappear mid-interaction.
+4. **End-to-end native desktop qualification & isolated upgrade/recovery rehearsal**: Automated `--release` verification must exercise rich owned AppKit and WinForms desktop productivity fixtures (multi-window switching, file/item list & search, tree levels, combo boxes, tabs, checkboxes/mixed, radio buttons, disabled controls, context menus, modal sheets/dialogs with focus restoration, multiline EN/HE/RU editing, rapid focus churn, disappearing elements, protected fields), narrow disposable real-app smoke checks (TextEdit/Notepad/Explorer where safely automatable), and isolated install/upgrade-from-`6c11e3d4`/recovery/uninstall rehearsals without modifying the owner's real TCC, system settings, or personal data.
+
+## What Changes
+- **Shared Runtime & Localization (`allaloud-runtime`)**:
+  - Add `pause_reading()` / `resume_reading()` / `toggle_pause_reading()` (`is_paused()`) to `NativeReaderRuntime` with localized EN/HE/RU cues and fail-open keyboard revocation while paused.
+  - Add privacy-safe `announce_clipboard_action(ClipboardAction, Admission, timestamp_ms)` (never reads clipboard bytes; strictly silent on `Admission::Protected` or when paused) with EN/HE/RU messages in `l10n.rs`.
+  - Add IME composition state tracking (`set_ime_composing(bool)`) in `NativeReaderRuntime` to suppress garbled pre-edit typing/caret echo during active IME composition and resume cleanly once composition commits.
+- **macOS Native Control & Desktop Hardening (`allaloud-macos`, `allaloud-macos-ui`)**:
+  - Fix `aar_element_is_protected` to admit standard non-secure `AXComboBox` while keeping `AXSecureTextField` / `Secure` / `Password` / `AXUnknown` strictly fail-closed.
+  - Extract `AXSubrole="AXTabButton"` -> `Tab`, `AXPopUpButton` -> `ComboBox`, tri-state `checked` (`0`/`1`/`2` mixed), `AXDisclosureLevel`, `pos_in_set`/`size_of_set`, `in_dialog`/`AXSheet`, and `AXMarkedTextRange` (`ime_composing`) in `reader_native.m` / `reader_native.rs`.
+  - Wire Pause/Resume (`Ctrl+Shift+Cmd+P`), non-consuming pass-through clipboard action announcements (`Cmd+C/X/V/A/Z`), IME composition suppression, and stale/modifier cleanup on focus/app transitions in `live_runtime.rs` & `commands.rs`.
+- **Windows Native Control & Desktop Hardening (`allaloud`, `allaloud-windows`)**:
+  - Wire Pause/Resume (`Insert/CapsLock+Shift+P`), non-consuming pass-through clipboard action announcements (`Ctrl+C/X/V/A/Z` on ordinary non-protected targets only), and stale/modifier cleanup on focus/app/protected transitions in `crates/allaloud/src/settings_preview.rs`.
+  - Ensure Windows UIA focus observation preserves disabled, mixed checkbox, expanded/collapsed, tree level, set position, combo box, tab, radio button, context menu, and modal dialog semantics cleanly.
+- **End-to-End Native Desktop Fixtures, Disposable Real-App Smoke & Isolated Upgrade/Recovery Rehearsal**:
+  - Expand owned AppKit (`tests/macos/BetaLabFixture.m`, `macos-lab`) and WinForms (`crates/allaloud-windows/src/native_lab_tests.rs`) `--release` labs with full desktop productivity scenarios, rapid focus churn, disappearing elements, and latency/memory receipts.
+  - Add narrow disposable real-app smoke checks (Windows Notepad/Explorer in the dedicated VM; safe macOS assessment respecting active user sessions) and automated isolated install/upgrade-from-`6c11e3d4`/relaunch/uninstall rehearsals on both platforms.
+  - Keep unmodified published crates.io `xa11y* = 0.17.2` per ADR 001 (verified crates.io max version is still `0.17.2`), exact structural ratchets, zero `corpus/` changes, and >= 10 GiB free Mac disk headroom.
+
+## Impact
+- Affected crates: `allaloud-runtime`, `allaloud-macos`, `allaloud-macos-ui`, `allaloud-windows`, `allaloud`.
+- Affected tests/docs: `tests/macos/BetaLabFixture.m`, `tests/packaging/*`, `docs/allaloud/closed-beta-onboarding-guide.{md,txt,html}`, `docs/allaloud/closed-beta-invitation-email.md`, `docs/allaloud/handoff.md`, `docs/allaloud/roadmap.md`.
+- Preserves all existing safety invariants, `xa11y* = 0.17.2` registry pinning, zero `corpus/` diff, and unresolved owner/human acceptance gates (audible listening, physical Windows x64, real frontmost Safari, incumbent reader coexistence, signing/notarization, private hosting/publication).

@@ -53,6 +53,7 @@ Keep Narrator, NVDA, or JAWS available independently at all times.
        SR + Alt + N / P / Space       Next object / Previous object / Current
        SR + Alt + Enter / Backspace   Activate reviewed object / Sync to focus
        SR + Z / F1                    Toggle Browse/Forms mode / Spoken help
+       SR + Shift + P                        Pause / Resume reading (fail-open)
        Ctrl+Alt+Shift+Esc (or SR+Shift+Esc)  Emergency Stop (fail-open)
      Passwords and UAC/secure desktops stay strictly silent and fail-open.
    - Press "Stop Session" or "Emergency Stop (Fail-Open)" at any time to release

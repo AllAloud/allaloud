@@ -44,13 +44,18 @@ typedef struct {
     bool has_text;
     bool enabled;
     bool focused;
-    int8_t checked;  // -1 none, 0 off, 1 on
+    int8_t checked;  // -1 none, 0 off, 1 on, 2 mixed
     int8_t selected; // -1 none, 0 false, 1 true
     int8_t expanded; // -1 none, 0 collapsed, 1 expanded
     bool in_menu_bar;
     bool in_menu;
     bool has_submenu;
     bool in_web_area;
+    bool in_dialog;
+    bool ime_composing;
+    uint8_t level;
+    uint32_t pos_in_set;
+    uint32_t size_of_set;
     uint16_t app_name[AAR_MAX_META];
     size_t app_name_len;
     uint16_t window_title[AAR_MAX_META];
@@ -229,12 +234,14 @@ static bool aar_element_is_protected(AXUIElementRef focus, CFTypeRef role, CFTyp
     }
     if (subrole) CFRelease(subrole);
     if (substatus == kAXErrorNoValue || substatus == kAXErrorAttributeUnsupported) {
-        // Standard AppKit NSTextView (AXTextArea) and ordinary NSTextField (AXTextField)
-        // omit AXSubrole when non-secure; NSSecureTextField always sets AXSecureTextField.
+        // Standard AppKit NSTextView (AXTextArea), ordinary NSTextField (AXTextField),
+        // NSSearchField (AXSearchField), and NSComboBox (AXComboBox) omit AXSubrole
+        // when non-secure; NSSecureTextField always sets AXSecureTextField.
         if (aar_is_text_bearing_role(role)) {
             return !(aar_cfstr_eq(role, CFSTR("AXTextArea")) ||
                      aar_cfstr_eq(role, CFSTR("AXTextField")) ||
-                     aar_cfstr_eq(role, CFSTR("AXSearchField")));
+                     aar_cfstr_eq(role, CFSTR("AXSearchField")) ||
+                     aar_cfstr_eq(role, CFSTR("AXComboBox")));
         }
         return false;
     }
@@ -745,6 +752,16 @@ int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_fo
                 if (title && CFGetTypeID(title) == CFStringGetTypeID()) {
                     out->window_title_len = aar_copy_cfstring((CFStringRef)title, out->window_title, AAR_MAX_META);
                 }
+                CFTypeRef win_role = aar_attr(win_el, kAXRoleAttribute);
+                CFTypeRef win_subrole = aar_attr(win_el, kAXSubroleAttribute);
+                if (aar_cfstr_eq(win_role, CFSTR("AXSheet")) ||
+                    aar_cfstr_eq(win_subrole, CFSTR("AXDialog")) ||
+                    aar_cfstr_eq(win_subrole, CFSTR("AXSystemDialog")) ||
+                    aar_cfstr_eq(win_subrole, CFSTR("AXSheet"))) {
+                    out->in_dialog = true;
+                }
+                if (win_subrole) CFRelease(win_subrole);
+                if (win_role) CFRelease(win_role);
             }
 
             enabled_val = aar_attr(focus_el, kAXEnabledAttribute);
@@ -757,12 +774,63 @@ int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_fo
             expanded_val = aar_attr(focus_el, kAXExpandedAttribute);
             out->expanded = aar_cfbool_tri(expanded_val);
 
+            // Tree/outline disclosure level (1-based when present).
+            CFTypeRef disc_level = aar_attr(focus_el, CFSTR("AXDisclosureLevel"));
+            if (disc_level && CFGetTypeID(disc_level) == CFNumberGetTypeID()) {
+                int32_t lv = 0;
+                if (CFNumberGetValue((CFNumberRef)disc_level, kCFNumberSInt32Type, &lv) && lv >= 0 && lv < 32) {
+                    out->level = (uint8_t)(lv + 1);
+                }
+            }
+            if (disc_level) CFRelease(disc_level);
+
+            // Bounded set position/size among owned same-role siblings (capped at 64).
+            if (aar_cfstr_eq(role, CFSTR("AXRow")) ||
+                aar_cfstr_eq(role, CFSTR("AXOutlineRow")) ||
+                aar_cfstr_eq(role, CFSTR("AXRadioButton")) ||
+                aar_cfstr_eq(role, CFSTR("AXMenuItem"))) {
+                AXUIElementRef parent_el = (AXUIElementRef)aar_attr(focus_el, kAXParentAttribute);
+                if (parent_el && aar_owner(parent_el, pid)) {
+                    CFTypeRef sibs = aar_attr(parent_el, kAXChildrenAttribute);
+                    if (sibs && CFGetTypeID(sibs) == CFArrayGetTypeID()) {
+                        CFIndex total = CFArrayGetCount((CFArrayRef)sibs);
+                        if (total > 0 && total <= 64) {
+                            uint32_t same_count = 0;
+                            uint32_t found_pos = 0;
+                            for (CFIndex i = 0; i < total; i++) {
+                                AXUIElementRef s = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)sibs, i);
+                                if (!aar_owner(s, pid)) continue;
+                                CFTypeRef sr = aar_attr(s, kAXRoleAttribute);
+                                bool same = (sr && role && CFEqual(sr, role));
+                                if (sr) CFRelease(sr);
+                                if (same) {
+                                    same_count++;
+                                    if (CFEqual(s, focus_el)) {
+                                        found_pos = same_count;
+                                    }
+                                }
+                            }
+                            if (found_pos > 0 && same_count > 1) {
+                                out->pos_in_set = found_pos;
+                                out->size_of_set = same_count;
+                            }
+                        }
+                    }
+                    if (sibs) CFRelease(sibs);
+                }
+                if (parent_el) CFRelease(parent_el);
+            }
+
             if (aar_cfstr_eq(role, CFSTR("AXCheckBox")) || aar_cfstr_eq(role, CFSTR("AXRadioButton"))) {
                 value_bool = aar_attr(focus_el, kAXValueAttribute);
                 if (value_bool && CFGetTypeID(value_bool) == CFNumberGetTypeID()) {
                     int32_t num = 0;
                     if (CFNumberGetValue((CFNumberRef)value_bool, kCFNumberSInt32Type, &num)) {
-                        out->checked = num != 0 ? 1 : 0;
+                        if (aar_cfstr_eq(role, CFSTR("AXCheckBox")) && (num == 2 || num < 0)) {
+                            out->checked = 2; // mixed / indeterminate
+                        } else {
+                            out->checked = num != 0 ? 1 : 0;
+                        }
                     }
                 }
             } else if (aar_cfstr_eq(role, CFSTR("AXMenuItem"))) {
@@ -877,6 +945,18 @@ int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_fo
             }
 
             if (aar_is_text_bearing_role(role)) {
+                // Detect active IME marked-text composition so runtime can
+                // suppress garbled pre-edit echo until composition commits.
+                CFTypeRef marked_val = aar_attr(focus_el, CFSTR("AXMarkedTextRange"));
+                if (marked_val && CFGetTypeID(marked_val) == AXValueGetTypeID() &&
+                    AXValueGetType((AXValueRef)marked_val) == kAXValueCFRangeType) {
+                    CFRange mr = {0, 0};
+                    if (AXValueGetValue((AXValueRef)marked_val, kAXValueCFRangeType, &mr) && mr.length > 0) {
+                        out->ime_composing = true;
+                    }
+                }
+                if (marked_val) CFRelease(marked_val);
+
                 int64_t count = 0;
                 CFRange selected = {0, 0};
                 if (aar_count(focus_el, &count) && aar_range(focus_el, &selected)) {

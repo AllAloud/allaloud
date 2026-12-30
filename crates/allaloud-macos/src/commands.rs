@@ -1,6 +1,7 @@
 //! Explicit macOS AllAloud bindings, object-review chords, web browse commands,
 //! and strictly always-pass-through editing/typing observations.
 use allaloud_core::input::{Key, KeyEvent, Modifiers};
+use allaloud_runtime::l10n::ClipboardAction;
 use allaloud_runtime::object_review::ReviewMove;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -36,6 +37,7 @@ pub enum Command {
     VirtualFind = 27,
     FindNext = 28,
     FindPrev = 29,
+    TogglePause = 30,
 }
 
 impl Command {
@@ -81,6 +83,7 @@ impl Command {
             3 => Some(Self::VirtualFind),         // F
             38 => Some(Self::FindNext),           // J
             32 => Some(Self::FindPrev),           // U
+            46 => Some(Self::TogglePause),        // M
             _ => None,
         }
     }
@@ -146,7 +149,8 @@ impl Command {
             | Self::ElementsList
             | Self::VirtualFind
             | Self::FindNext
-            | Self::FindPrev => return None,
+            | Self::FindPrev
+            | Self::TogglePause => return None,
             Self::Character => {
                 m = Modifiers::none();
                 Key::Numpad5
@@ -217,6 +221,27 @@ pub fn is_control_interrupt(code: u16, flags: u64) -> bool {
 /// (`Ctrl+Shift+Cmd+Escape`, always fails open).
 pub fn is_emergency_stop(code: u16, flags: u64) -> bool {
     Command::from_native(code, flags) == Some(Command::Exit)
+}
+
+/// Map an unmodified `Command+{C,X,V,A,Z}` shortcut to a privacy-safe
+/// clipboard/edit cue. Always pass-through (NEVER consumed by the tap).
+pub fn passive_clipboard_action(code: u16, flags: u64) -> Option<ClipboardAction> {
+    const SHIFT: u64 = 1 << 17;
+    const CTRL: u64 = 1 << 18;
+    const ALT: u64 = 1 << 19;
+    const CMD: u64 = 1 << 20;
+    const MODS: u64 = SHIFT | CTRL | ALT | CMD;
+    if flags & MODS != CMD {
+        return None;
+    }
+    match code {
+        8 => Some(ClipboardAction::Copy),      // C
+        7 => Some(ClipboardAction::Cut),       // X
+        9 => Some(ClipboardAction::Paste),     // V
+        0 => Some(ClipboardAction::SelectAll), // A
+        6 => Some(ClipboardAction::Undo),      // Z
+        _ => None,
+    }
 }
 
 /// Build an always-pass-through `KeyEvent` carrying an already-verified

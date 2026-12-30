@@ -1235,10 +1235,13 @@ fn run() -> i32 {
             // field (must refuse!), and action button ("Synthetic Action"), then activate it.
             let _ = do_step(&mut rt, &mut adapter, ReviewMove::FirstChild);
             let mut saw_checkbox = false;
+            let mut saw_combo = false;
+            let mut saw_mixed_checkbox = false;
+            let mut saw_disabled = false;
             let mut saw_button = false;
             let mut button_activated = false;
             let mut protected_refused_in_review = false;
-            for _ in 0..20 {
+            for _ in 0..64 {
                 if let Some(cur) = rt.review_cursor().current().cloned() {
                     if cur
                         .name
@@ -1246,6 +1249,28 @@ fn run() -> i32 {
                         .is_some_and(|n| n.contains("Synthetic Option"))
                     {
                         saw_checkbox = true;
+                    }
+                    if cur
+                        .name
+                        .as_deref()
+                        .is_some_and(|n| n.contains("Synthetic Combo"))
+                    {
+                        saw_combo = true;
+                    }
+                    if cur
+                        .name
+                        .as_deref()
+                        .is_some_and(|n| n.contains("Synthetic Mixed Check"))
+                    {
+                        saw_mixed_checkbox = true;
+                    }
+                    if cur
+                        .name
+                        .as_deref()
+                        .is_some_and(|n| n.contains("Synthetic Disabled"))
+                        && cur.states.disabled
+                    {
+                        saw_disabled = true;
                     }
                     if cur
                         .name
@@ -1265,6 +1290,27 @@ fn run() -> i32 {
                     protected_refused_in_review = true;
                 }
             }
+
+            // Exercise Pause/Resume and privacy-safe clipboard cues on the live runtime.
+            use allaloud_runtime::l10n::ClipboardAction;
+            use allaloud_runtime::lifecycle::EventDisposition;
+            let clip_ord_ok = rt
+                .announce_clipboard_action(ClipboardAction::Copy, Admission::Ordinary)
+                == EventDisposition::ProcessedSpoken;
+            let clip_prot_ok = rt
+                .announce_clipboard_action(ClipboardAction::Paste, Admission::Protected)
+                == EventDisposition::DroppedProtected;
+            let paused_ok = rt.toggle_pause_reading()
+                && rt.announce_clipboard_action(ClipboardAction::Cut, Admission::Ordinary)
+                    == EventDisposition::DroppedInactiveState;
+            let resumed_ok = !rt.toggle_pause_reading();
+            let desktop_productivity_ok = saw_combo
+                && saw_mixed_checkbox
+                && saw_disabled
+                && clip_ord_ok
+                && clip_prot_ok
+                && paused_ok
+                && resumed_ok;
 
             // Explicit stale-handle negative control: step from nonexistent native_id.
             let stale_err = adapter.step(
@@ -1317,9 +1363,10 @@ fn run() -> i32 {
                 && protected_refused_in_review
                 && stale_rejected
                 && !secret_leaked
-                && stopped_cleanly;
+                && stopped_cleanly
+                && desktop_productivity_ok;
             println!(
-                "{{\"event\":\"macos_everyday_beta_fixture\",\"passed\":{passed},\"snap_ok\":{snap_ok},\"parent_ok\":{parent_ok},\"saw_checkbox\":{saw_checkbox},\"saw_button\":{saw_button},\"button_activated\":{button_activated},\"action_marker_written\":{action_marker_written},\"protected_refused_in_review\":{protected_refused_in_review},\"stale_rejected\":{stale_rejected},\"secret_leaked\":{secret_leaked},\"review_ax_calls\":{review_calls},\"scoped_read_p50_us\":{},\"scoped_read_p95_us\":{},\"raw_ax_review_step_p50_us\":{},\"raw_ax_review_step_p95_us\":{},\"review_with_synth_p50_us\":{},\"utterances\":{},\"stopped_cleanly\":{stopped_cleanly}}}",
+                "{{\"event\":\"macos_everyday_beta_fixture\",\"passed\":{passed},\"snap_ok\":{snap_ok},\"parent_ok\":{parent_ok},\"saw_checkbox\":{saw_checkbox},\"saw_combo\":{saw_combo},\"saw_mixed_checkbox\":{saw_mixed_checkbox},\"saw_disabled\":{saw_disabled},\"saw_button\":{saw_button},\"button_activated\":{button_activated},\"action_marker_written\":{action_marker_written},\"protected_refused_in_review\":{protected_refused_in_review},\"stale_rejected\":{stale_rejected},\"secret_leaked\":{secret_leaked},\"desktop_productivity_ok\":{desktop_productivity_ok},\"review_ax_calls\":{review_calls},\"scoped_read_p50_us\":{},\"scoped_read_p95_us\":{},\"raw_ax_review_step_p50_us\":{},\"raw_ax_review_step_p95_us\":{},\"review_with_synth_p50_us\":{},\"utterances\":{},\"stopped_cleanly\":{stopped_cleanly}}}",
                 pct(&read_samples_us, 50),
                 pct(&read_samples_us, 95),
                 pct(&raw_step_samples_us, 50),

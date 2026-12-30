@@ -798,6 +798,7 @@ mod native_session {
                             engine.handle_key_event(&key);
                         }
                     }
+                    TapSignalKind::PassiveClipboard(_) => {}
                     TapSignalKind::ControlInterrupt => {
                         let mut key = allaloud_core::input::KeyEvent::new(
                             allaloud_core::input::Key::Control,

@@ -59,6 +59,7 @@ Keep VoiceOver available independently at all times.
        Ctrl+Shift+Cmd + Return        Activate reviewed object semantically
        Ctrl+Shift+Cmd + Delete        Sync review cursor to system focus
        Ctrl+Shift+Cmd + Z / H         Toggle Browse/Forms mode / Spoken help
+       Ctrl+Shift+Cmd + M             Pause / Resume reading (fail-open)
        Ctrl+Shift+Cmd + Escape        Emergency Stop (immediate fail-open)
    - Press "Stop Session" or "Emergency Stop (Fail-Open)" at any time; press
      Command-Q to quit. Passwords and Secure Input remain strictly silent.

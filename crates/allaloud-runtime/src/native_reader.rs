@@ -37,7 +37,7 @@ use crate::document_sync::{
     FullSyncAction, LiveRegionCausality, LiveRegionDecision, ModalDialogDescriptor,
     ModalDialogStack, ModalTransition, SubtreePatchOutcome,
 };
-use crate::l10n::UiLocale;
+use crate::l10n::{ClipboardAction, UiLocale};
 use crate::web_dialogs::{ElementCategory, WebToolAction, WebToolDialogHost};
 
 use crate::lifecycle::{
@@ -381,6 +381,9 @@ where
     last_native_text: Option<TextContext>,
     clock: Option<Box<dyn Clock>>,
     last_time_announce_ms: Option<u64>,
+    reading_paused: bool,
+    ime_composing: bool,
+    ime_commit_pending: bool,
     metrics: NativeRuntimeMetrics,
 }
 
@@ -442,6 +445,9 @@ where
                 last_native_text: None,
                 clock: None,
                 last_time_announce_ms: None,
+                reading_paused: false,
+                ime_composing: false,
+                ime_commit_pending: false,
                 metrics: NativeRuntimeMetrics::default(),
             },
             notices,
@@ -532,11 +538,83 @@ where
         self.engine.clear_cached_text();
     }
 
+    /// Whether reading is currently paused (keyboard interception fail-open,
+    /// announcements silenced, session still alive for instant resume).
+    pub fn is_paused(&self) -> bool {
+        self.reading_paused
+    }
+
+    /// Toggle reading pause/resume without tearing down the active session.
+    ///
+    /// Pausing immediately stops active speech and Say All, revokes keyboard
+    /// interception to fail-open, and speaks a localized pause cue. Resuming
+    /// restores reading and speaks a localized resume cue. Returns the new
+    /// paused state (`true` = paused, `false` = active).
+    pub fn toggle_pause_reading(&mut self) -> bool {
+        self.sync_app_epoch();
+        if self.reading_paused {
+            self.reading_paused = false;
+            self.ime_composing = false;
+            let msg = self.ui_locale().resumed();
+            let _ = self.enqueue_with_recovery(SpeechKind::Ordinary, msg, &[], &[], true);
+            false
+        } else {
+            self.reading_paused = true;
+            self.ime_composing = false;
+            self.say_all.cancel();
+            self.lifecycle.input_safety_mut().revoke_focus_fail_open();
+            let _ = self.lifecycle.speech_mut().cancel_all();
+            let msg = self.ui_locale().paused();
+            let _ = self.enqueue_with_recovery(SpeechKind::Ordinary, msg, &[], &[], true);
+            true
+        }
+    }
+
+    /// Record whether the focused editable control is currently inside an
+    /// active IME composition session (e.g. macOS `AXMarkedTextRange`).
+    /// While `true`, intermediate pre-edit text diffs are cached silently
+    /// instead of emitting garbled speech.
+    pub fn set_ime_composing(&mut self, composing: bool) {
+        if self.ime_composing && !composing {
+            self.ime_commit_pending = true;
+        }
+        self.ime_composing = composing;
+    }
+
+    /// Whether an active IME composition is currently suppressing pre-edit echo.
+    pub fn is_ime_composing(&self) -> bool {
+        self.ime_composing
+    }
+
+    /// Announce an ordinary pass-through clipboard/edit shortcut (`Copy`,
+    /// `Cut`, `Paste`, `SelectAll`, `Undo`) without ever reading clipboard
+    /// contents. Strictly silent on protected/password controls or when paused.
+    pub fn announce_clipboard_action(
+        &mut self,
+        action: ClipboardAction,
+        admission: Admission,
+    ) -> EventDisposition {
+        self.sync_app_epoch();
+        if self.reading_paused {
+            return EventDisposition::DroppedInactiveState;
+        }
+        if admission != Admission::Ordinary {
+            self.metrics.protected_refusals = self.metrics.protected_refusals.saturating_add(1);
+            return EventDisposition::DroppedProtected;
+        }
+        if self.active_attachment().is_none() {
+            return EventDisposition::DroppedInactiveState;
+        }
+        let cue = self.ui_locale().clipboard_action(action);
+        self.enqueue_with_recovery(SpeechKind::KeyboardFeedback, cue, &[], &[], true)
+    }
+
     /// Immediately fail closed when a live native observation detects a
     /// protected/password control or secure desktop: revokes focus authority,
     /// clears all cached text/context, cancels speech, and suspends lifecycle.
     pub fn on_protected_observation(&mut self) {
         self.metrics.protected_refusals = self.metrics.protected_refusals.saturating_add(1);
+        self.ime_composing = false;
         self.lifecycle.input_safety_mut().revoke_focus_fail_open();
         self.clear_reading_context();
         let _ = self.lifecycle.speech_mut().cancel_all();
@@ -1306,6 +1384,10 @@ where
         event: FocusEvent,
     ) -> EventDisposition {
         self.sync_app_epoch();
+        if self.reading_paused {
+            return EventDisposition::DroppedInactiveState;
+        }
+        self.ime_composing = false;
         let Some(att) = self.active_attachment().cloned() else {
             self.metrics.stale_inputs_rejected =
                 self.metrics.stale_inputs_rejected.saturating_add(1);
@@ -1643,6 +1725,9 @@ where
         menu: MenuEvent,
     ) -> EventDisposition {
         self.sync_app_epoch();
+        if self.reading_paused {
+            return EventDisposition::DroppedInactiveState;
+        }
         let Some(att) = self.active_attachment().cloned() else {
             self.metrics.stale_inputs_rejected =
                 self.metrics.stale_inputs_rejected.saturating_add(1);
@@ -1692,6 +1777,9 @@ where
         after_key: bool,
     ) -> EventDisposition {
         self.sync_app_epoch();
+        if self.reading_paused {
+            return EventDisposition::DroppedInactiveState;
+        }
         let Some(att) = self.active_attachment().cloned() else {
             self.metrics.stale_inputs_rejected =
                 self.metrics.stale_inputs_rejected.saturating_add(1);
@@ -1710,7 +1798,34 @@ where
             return EventDisposition::DroppedProtected;
         }
 
+        if self.ime_composing {
+            self.engine
+                .handle_accessibility_event(&AccessibilityEvent::FieldText(context));
+            return EventDisposition::ProcessedMetadataOnly;
+        }
         let prev = self.last_native_text.replace(context.clone());
+        if self.ime_commit_pending {
+            self.ime_commit_pending = false;
+            self.engine
+                .handle_accessibility_event(&AccessibilityEvent::FieldText(context.clone()));
+            let committed = match prev.as_ref() {
+                Some(old) if context.text.starts_with(&old.text) => {
+                    context.text.get(old.text.len()..).unwrap_or(&context.text)
+                }
+                _ => context.text.as_str(),
+            }
+            .trim();
+            if !committed.is_empty() {
+                return self.enqueue_with_recovery(
+                    SpeechKind::KeyboardFeedback,
+                    committed,
+                    &[],
+                    &[],
+                    true,
+                );
+            }
+            return EventDisposition::ProcessedMetadataOnly;
+        }
         if after_key {
             self.engine
                 .handle_accessibility_event(&AccessibilityEvent::TextContext(context.clone()));
@@ -2046,6 +2161,12 @@ where
         key: &KeyEvent,
     ) -> KeyCommandOutcome {
         self.sync_app_epoch();
+        if self.reading_paused {
+            return KeyCommandOutcome {
+                disposition: EventDisposition::DroppedInactiveState,
+                consumed: false,
+            };
+        }
         let Some(att) = self.active_attachment().cloned() else {
             self.metrics.stale_inputs_rejected =
                 self.metrics.stale_inputs_rejected.saturating_add(1);
@@ -2305,11 +2426,15 @@ where
     }
 
     pub fn stop_normal(&mut self) -> Result<(), LifecycleError> {
+        self.reading_paused = false;
+        self.ime_composing = false;
         self.clear_reading_context();
         self.lifecycle.stop_normal()
     }
 
     pub fn emergency_retire(&mut self, reason: EmergencyReason) {
+        self.reading_paused = false;
+        self.ime_composing = false;
         self.clear_reading_context();
         self.lifecycle.emergency_retire(reason);
     }
@@ -3946,6 +4071,156 @@ mod tests {
             rt.announce_session_status("Audio recovered"),
             EventDisposition::ProcessedSpoken
         );
+        Ok(())
+    }
+
+    #[test]
+    fn pause_resume_clipboard_privacy_and_ime_composition_boundaries() -> Result<(), String> {
+        let mut rt = make_runtime(Some(AppIdentity {
+            pid: 10,
+            launch_epoch_ms: 1,
+            app_id: "TextEdit".into(),
+        }))
+        .map_err(|e| format!("{e:?}"))?;
+        let att = rt.active_attachment().cloned().ok_or("missing att")?;
+
+        // 1. Clipboard cues speak localized EN/HE/RU on ordinary controls and stay strictly silent on protected.
+        rt.speech_mut().sink_mut().spoken.clear();
+        assert_eq!(
+            rt.announce_clipboard_action(ClipboardAction::Copy, Admission::Ordinary),
+            EventDisposition::ProcessedSpoken
+        );
+        assert!(rt.speech().sink().spoken.iter().any(|s| s == "Copied"));
+        rt.speech_mut().sink_mut().spoken.clear();
+        assert_eq!(
+            rt.announce_clipboard_action(ClipboardAction::Paste, Admission::Protected),
+            EventDisposition::DroppedProtected
+        );
+        assert!(rt.speech().sink().spoken.is_empty());
+
+        rt.set_ui_locale(Some(UiLocale::He));
+        assert_eq!(
+            rt.announce_clipboard_action(ClipboardAction::Cut, Admission::Ordinary),
+            EventDisposition::ProcessedSpoken
+        );
+        assert!(rt.speech().sink().spoken.iter().any(|s| s == "נגזר"));
+        rt.set_ui_locale(Some(UiLocale::Ru));
+        assert_eq!(
+            rt.announce_clipboard_action(ClipboardAction::Undo, Admission::Ordinary),
+            EventDisposition::ProcessedSpoken
+        );
+        assert!(rt.speech().sink().spoken.iter().any(|s| s == "Отменено"));
+        rt.set_ui_locale(None);
+
+        // 2. IME composition suppresses intermediate pre-edit echo and announces committed text cleanly.
+        rt.speech_mut().sink_mut().spoken.clear();
+        let mut edit_ev = FocusEvent::new(Role::Edit);
+        edit_ev.name = Some("Notes".into());
+        let _ = rt.handle_native_focus(
+            &att.app,
+            att.app_epoch,
+            att.subscription_id,
+            701,
+            1,
+            100,
+            Admission::Ordinary,
+            edit_ev,
+        );
+        rt.speech_mut().sink_mut().spoken.clear();
+        rt.set_ime_composing(true);
+        assert!(rt.is_ime_composing());
+        let pre_edit = TextContext {
+            text: "ש".into(),
+            caret: 1,
+            selection: None,
+            font: None,
+            word: None,
+            misspelled: Vec::new(),
+            structure: None,
+            line: Some((0, 1)),
+        };
+        assert_eq!(
+            rt.handle_native_text_context(
+                &att.app,
+                att.app_epoch,
+                att.subscription_id,
+                701,
+                2,
+                120,
+                Admission::Ordinary,
+                pre_edit,
+                false,
+            ),
+            EventDisposition::ProcessedMetadataOnly
+        );
+        assert!(rt.speech().sink().spoken.is_empty());
+
+        rt.set_ime_composing(false);
+        let committed = TextContext {
+            text: "שלום".into(),
+            caret: 4,
+            selection: None,
+            font: None,
+            word: None,
+            misspelled: Vec::new(),
+            structure: None,
+            line: Some((0, 4)),
+        };
+        let _ = rt.handle_native_text_context(
+            &att.app,
+            att.app_epoch,
+            att.subscription_id,
+            701,
+            3,
+            140,
+            Admission::Ordinary,
+            committed,
+            false,
+        );
+        assert!(!rt.speech().sink().spoken.is_empty());
+
+        // 3. Pause revokes keyboard authority fail-open and silences focus/keys until Resume.
+        rt.speech_mut().sink_mut().spoken.clear();
+        assert!(rt.toggle_pause_reading());
+        assert!(rt.is_paused());
+        assert!(rt.lifecycle().input_safety().is_fail_open());
+        assert!(rt
+            .speech()
+            .sink()
+            .spoken
+            .iter()
+            .any(|s| s.contains("paused")));
+        rt.speech_mut().sink_mut().spoken.clear();
+        let mut paused_ev = FocusEvent::new(Role::Button);
+        paused_ev.name = Some("Ignored While Paused".into());
+        assert_eq!(
+            rt.handle_native_focus(
+                &att.app,
+                att.app_epoch,
+                att.subscription_id,
+                702,
+                4,
+                200,
+                Admission::Ordinary,
+                paused_ev,
+            ),
+            EventDisposition::DroppedInactiveState
+        );
+        assert_eq!(
+            rt.announce_clipboard_action(ClipboardAction::Copy, Admission::Ordinary),
+            EventDisposition::DroppedInactiveState
+        );
+        assert!(rt.speech().sink().spoken.is_empty());
+
+        // Resume restores normal reading.
+        assert!(!rt.toggle_pause_reading());
+        assert!(!rt.is_paused());
+        assert!(rt
+            .speech()
+            .sink()
+            .spoken
+            .iter()
+            .any(|s| s.contains("resumed")));
         Ok(())
     }
 }

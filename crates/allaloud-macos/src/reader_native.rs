@@ -152,32 +152,43 @@ pub struct AppSnapshot {
     pub description: Option<String>,
     pub enabled: bool,
     pub focused: bool,
-    pub checked: Option<bool>,
+    pub checked: Option<Toggled>,
     pub selected: Option<bool>,
     pub expanded: Option<bool>,
     pub in_menu_bar: bool,
     pub in_menu: bool,
     pub has_submenu: bool,
     pub in_web_area: bool,
+    pub in_dialog: bool,
+    pub ime_composing: bool,
+    pub level: Option<u8>,
+    pub pos_in_set: Option<usize>,
+    pub size_of_set: Option<usize>,
     pub text: Option<TextContext>,
 }
 
 impl AppSnapshot {
+    /// Numeric tri-state checked code (`0` off, `1` on, `2` mixed) for
+    /// platform-neutral focus-signature change detection.
+    pub fn checked_code(&self) -> Option<u8> {
+        self.checked.map(|c| match c {
+            Toggled::Off => 0,
+            Toggled::On => 1,
+            Toggled::Mixed => 2,
+        })
+    }
+
     /// Convert this native snapshot into a shared engine [`FocusEvent`] while
     /// enforcing defense-in-depth redaction for protected controls.
     pub fn to_focus_event(&self, window_generation: u64) -> FocusEvent {
-        let xa_role = map_ax_role(&self.role);
+        let xa_role = map_ax_role_with_subrole(&self.role, self.subrole.as_deref());
         let mut data = ElementData::for_role(xa_role);
         data.states.enabled = self.enabled;
         data.states.focused = self.focused;
         data.states.visible = true;
         data.states.password = self.is_protected;
         data.states.selected = self.selected.unwrap_or(false);
-        data.states.checked = match self.checked {
-            Some(true) => Some(Toggled::On),
-            Some(false) => Some(Toggled::Off),
-            None => None,
-        };
+        data.states.checked = self.checked;
         if !self.is_protected {
             data.name = self.name.clone();
             data.description = self.description.clone();
@@ -195,6 +206,18 @@ impl AppSnapshot {
             self.pid, window_generation, self.element_hash
         ));
         focus.states.expanded = self.expanded;
+        if let (Some(pos), Some(size)) = (self.pos_in_set, self.size_of_set) {
+            focus.item_index = Some(pos);
+            focus.item_count = Some(size);
+        }
+        if let Some(lv) = self.level {
+            focus.tree_level = Some(usize::from(lv));
+        }
+        if self.role == "AXOutline" {
+            focus.role = allaloud_core::aom::Role::Tree;
+        } else if self.role == "AXOutlineRow" {
+            focus.role = allaloud_core::aom::Role::TreeItem;
+        }
         focus.in_menu_bar = self.in_menu_bar || self.role == "AXMenuBarItem";
         focus.in_menu = self.in_menu || self.role == "AXMenuItem";
         focus.opens_menu = self.has_submenu;
@@ -215,20 +238,27 @@ impl AppSnapshot {
     }
 }
 
+pub fn map_ax_role_with_subrole(role: &str, subrole: Option<&str>) -> Role {
+    if role == "AXRadioButton" && subrole == Some("AXTabButton") {
+        return Role::Tab;
+    }
+    map_ax_role(role)
+}
+
 pub fn map_ax_role(role: &str) -> Role {
     match role {
         "AXApplication" => Role::Application,
         "AXWindow" => Role::Window,
         "AXSheet" | "AXDialog" => Role::Dialog,
-        "AXButton" | "AXPopUpButton" | "AXMenuButton" | "AXDisclosureTriangle" => Role::Button,
+        "AXPopUpButton" | "AXComboBox" => Role::ComboBox,
+        "AXButton" | "AXMenuButton" | "AXDisclosureTriangle" => Role::Button,
         "AXCheckBox" => Role::CheckBox,
         "AXRadioButton" => Role::RadioButton,
         "AXTextField" | "AXSearchField" => Role::TextField,
         "AXTextArea" => Role::TextArea,
         "AXStaticText" => Role::StaticText,
-        "AXComboBox" => Role::ComboBox,
-        "AXList" => Role::List,
-        "AXRow" | "AXOutlineRow" | "AXCell" => Role::ListItem,
+        "AXList" | "AXOutline" => Role::List,
+        "AXOutlineRow" | "AXRow" | "AXCell" => Role::ListItem,
         "AXLink" => Role::Link,
         "AXMenu" => Role::Menu,
         "AXMenuBar" => Role::MenuBar,
@@ -237,7 +267,6 @@ pub fn map_ax_role(role: &str) -> Role {
         "AXTable" => Role::Table,
         "AXSlider" => Role::Slider,
         "AXProgressIndicator" => Role::ProgressBar,
-        "AXOutline" => Role::List,
         "AXHeading" => Role::Heading,
         "AXWebArea" => Role::WebArea,
         "AXToolbar" => Role::Toolbar,
@@ -263,6 +292,11 @@ struct NativeReaderSnapshot {
     in_menu: bool,
     has_submenu: bool,
     in_web_area: bool,
+    in_dialog: bool,
+    ime_composing: bool,
+    level: u8,
+    pos_in_set: u32,
+    size_of_set: u32,
     app_name: [u16; MAX_META],
     app_name_len: usize,
     window_title: [u16; MAX_META],
@@ -997,6 +1031,11 @@ pub fn scoped_read(
         in_menu: false,
         has_submenu: false,
         in_web_area: false,
+        in_dialog: false,
+        ime_composing: false,
+        level: 0,
+        pos_in_set: 0,
+        size_of_set: 0,
         app_name: [0; MAX_META],
         app_name_len: 0,
         window_title: [0; MAX_META],
@@ -1059,8 +1098,9 @@ pub fn scoped_read(
         enabled: raw.enabled,
         focused: raw.focused,
         checked: match raw.checked {
-            0 => Some(false),
-            1 => Some(true),
+            0 => Some(Toggled::Off),
+            1 => Some(Toggled::On),
+            2 => Some(Toggled::Mixed),
             _ => None,
         },
         selected: match raw.selected {
@@ -1077,6 +1117,11 @@ pub fn scoped_read(
         in_menu: raw.in_menu,
         has_submenu: raw.has_submenu,
         in_web_area: raw.in_web_area,
+        in_dialog: raw.in_dialog,
+        ime_composing: raw.ime_composing,
+        level: (raw.level > 0).then_some(raw.level),
+        pos_in_set: (raw.pos_in_set > 0).then_some(raw.pos_in_set as usize),
+        size_of_set: (raw.size_of_set > 0).then_some(raw.size_of_set as usize),
         text,
     })
 }
@@ -2196,6 +2241,7 @@ pub enum TapSignalKind {
     Browse(crate::commands::BrowseCommand),
     PassiveEdit(u16, u64),
     PassiveTypedChar(u16, u64, char),
+    PassiveClipboard(allaloud_runtime::l10n::ClipboardAction),
     ControlInterrupt,
     EmergencyStop,
 }
@@ -2381,8 +2427,24 @@ impl ScopedEventTap {
                 }
             }
 
-            // 6. Ordinary pass-through editing & typing echo (ZERO synchronous AX Mach IPC;
-            // NEVER consumes any ordinary key; IsSecureEventInputEnabled() already gated in C).
+            // 6. Ordinary pass-through clipboard cues, editing & typing echo (ZERO synchronous
+            // AX Mach IPC; NEVER consumes any ordinary key; IsSecureEventInputEnabled() already gated in C).
+            if let Some(action) = crate::commands::passive_clipboard_action(keycode, flags) {
+                if state
+                    .tx
+                    .try_send(TapSignal {
+                        generation: snap.generation,
+                        element_hash: snap.element_hash,
+                        kind: TapSignalKind::PassiveClipboard(action),
+                    })
+                    .is_ok()
+                {
+                    if let Some(ref w) = state.wake {
+                        w.notify();
+                    }
+                }
+                return false;
+            }
             if crate::commands::passive_edit(keycode, flags).is_some() {
                 if state
                     .tx
@@ -2567,6 +2629,11 @@ mod tests {
             in_menu: false,
             has_submenu: false,
             in_web_area: false,
+            in_dialog: false,
+            ime_composing: false,
+            level: None,
+            pos_in_set: None,
+            size_of_set: None,
             text: crate::text::context("should-not-leak".into(), 0, 0),
         };
         let focus = snap.to_focus_event(1);

@@ -141,6 +141,7 @@ You can also open "Command Reference" inside AllAloud Control Center anytime.
 - Ctrl+Shift+Cmd + Delete      Object Review: Sync review cursor to focus
 - Ctrl+Shift+Cmd + Z           Toggle Web Browse mode / Forms mode
 - Ctrl+Shift+Cmd + H           Spoken command help
+- Ctrl+Shift+Cmd + M           Pause / Resume reading (fail-open)
 - Ctrl+Shift+Cmd + Escape      Emergency Stop (immediate fail-open)
 
 --- Windows (SR = Insert or CapsLock) ---
@@ -163,6 +164,7 @@ You can also open "Command Reference" inside AllAloud Control Center anytime.
 - SR + Alt + Backspace         Object Review: Sync review cursor to focus
 - SR + Z                       Toggle Web Browse mode / Forms mode
 - SR + F1 (or SR + H)          Spoken command help
+- SR + Shift + P                       Pause / Resume reading (fail-open)
 - Ctrl+Alt+Shift+Esc (or SR+Shift+Esc)  Emergency Stop (immediate fail-open)
 
 --- Web Browse Mode (macOS Chrome/WebKit & Windows Edge/Chromium) ---

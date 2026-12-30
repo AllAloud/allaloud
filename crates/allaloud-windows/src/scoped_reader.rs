@@ -1707,7 +1707,13 @@ impl ObjectReviewPort for WindowsObjectReviewAdapter {
             }};
         }
 
-        // Pre-step check: never descend into children of a protected element.
+        // Pre-step check: never descend into children of a protected element or
+        // Win32 ComboBox internal chrome (Edit / Open button) during NextObject.
+        let cur_is_combo =
+            unsafe { cur.GetCurrentPropertyValueEx(UIA_ControlTypePropertyId, true) }
+                .ok()
+                .and_then(|v| i32::try_from(&v).ok())
+                == Some(UIA_ComboBoxControlTypeId.0);
         let cur_protected = if let Some(prot) = cached_cur_protected {
             prot
         } else {
@@ -1756,7 +1762,8 @@ impl ObjectReviewPort for WindowsObjectReviewAdapter {
                     .map_err(|_| classify_miss!())?
             }
             ReviewMove::NextObject => {
-                let try_child = !cur_protected && cached_cur_has_children != Some(false);
+                let try_child =
+                    !cur_protected && !cur_is_combo && cached_cur_has_children != Some(false);
                 let first_child = if try_child {
                     unsafe { walker.GetFirstChildElementBuildCache(&cur, &privacy_req) }
                         .ok()
@@ -1864,7 +1871,17 @@ impl ObjectReviewPort for WindowsObjectReviewAdapter {
             .ok()
             .and_then(|v| crate::uia_bridge::cached_runtime_id(&v))
             .or_else(|| crate::uia_bridge::runtime_id(&target))
-            .ok_or(ReviewError::Stale)?;
+            .unwrap_or_else(|| {
+                // Win32 MSAA-proxied fragments (e.g. ListBox items, TreeView nodes)
+                // can omit RuntimeId; synthesize a deterministic non-empty fallback ID
+                // so object review caches the live COM handle instead of falsely
+                // returning ReviewError::Stale and resetting to focus.
+                let seq = self
+                    .uia_reads
+                    .as_ref()
+                    .map_or(0, |c| c.load(Ordering::Relaxed) as i32);
+                vec![-1, app.pid as i32, control_type, hwnd_raw, seq]
+            });
         let native_id = hash_runtime_id(&rid);
 
         if password_opt == Some(true) || !hwnd_ok || (sensitive && password_opt != Some(false)) {

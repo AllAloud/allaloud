@@ -15,6 +15,19 @@ use allaloud_core::settings::VoiceSettings;
 const FSI: char = '\u{2068}';
 const PDI: char = '\u{2069}';
 
+/// Ordinary clipboard/edit shortcut intent observed as pass-through.
+///
+/// AllAloud NEVER reads OS clipboard contents; only the user's explicit
+/// non-protected shortcut intent is confirmed via concise localized speech.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipboardAction {
+    Copy,
+    Cut,
+    Paste,
+    SelectAll,
+    Undo,
+}
+
 /// Active UI and spoken feedback locale for runtime-generated messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UiLocale {
@@ -94,6 +107,42 @@ impl UiLocale {
             Self::En => "No text available to read continuously.",
             Self::He => "אין טקסט זמין לקריאה רציפה.",
             Self::Ru => "Нет текста для непрерывного чтения.",
+        }
+    }
+
+    pub fn paused(self) -> &'static str {
+        match self {
+            Self::En => "AllAloud paused.",
+            Self::He => "AllAloud מושהה.",
+            Self::Ru => "AllAloud приостановлен.",
+        }
+    }
+
+    pub fn resumed(self) -> &'static str {
+        match self {
+            Self::En => "AllAloud resumed.",
+            Self::He => "AllAloud חודש.",
+            Self::Ru => "AllAloud возобновлён.",
+        }
+    }
+
+    pub fn clipboard_action(self, action: ClipboardAction) -> &'static str {
+        match (self, action) {
+            (Self::En, ClipboardAction::Copy) => "Copied",
+            (Self::En, ClipboardAction::Cut) => "Cut",
+            (Self::En, ClipboardAction::Paste) => "Pasted",
+            (Self::En, ClipboardAction::SelectAll) => "Selected all",
+            (Self::En, ClipboardAction::Undo) => "Undone",
+            (Self::He, ClipboardAction::Copy) => "הועתק",
+            (Self::He, ClipboardAction::Cut) => "נגזר",
+            (Self::He, ClipboardAction::Paste) => "הודבק",
+            (Self::He, ClipboardAction::SelectAll) => "הכל נבחר",
+            (Self::He, ClipboardAction::Undo) => "בוטל",
+            (Self::Ru, ClipboardAction::Copy) => "Скопировано",
+            (Self::Ru, ClipboardAction::Cut) => "Вырезано",
+            (Self::Ru, ClipboardAction::Paste) => "Вставлено",
+            (Self::Ru, ClipboardAction::SelectAll) => "Выделено всё",
+            (Self::Ru, ClipboardAction::Undo) => "Отменено",
         }
     }
 
@@ -538,11 +587,11 @@ impl UiLocale {
     pub fn command_reference(self, provider: Provider) -> String {
         match (self, provider) {
             (Self::En, Provider::MacAvSpeech) => {
-                "macOS Commands: Control stops speech & Say All. Ctrl+Shift+Cmd + T Title, Tab Focus, B Window, I Line, K Word, Comma Char, S Selection, A Say All, ]/[ Faster/Slower rate, D Time/Date (2x), G Page Summary, E Elements List, F Virtual Find, J/U Find Next/Prev. Object Review: Ctrl+Shift+Cmd + Up Parent, Down Child, Left/Right Siblings, N/V Next/Prev Object, O Current, Return Activate, Delete Sync Focus. Web (Chrome/WKWebView): H/1-6 Headings, U/V Links, R/Q Landmarks, F/E/B/X/C Forms, T Tables (Ctrl+Opt+Arrows Cells, Ctrl+Opt+Shift+Arrows Edges, Ctrl+Opt+Home/End First/Last, Ctrl+Opt+C Current Cell), L/I Lists, Enter/Space Activate or Forms mode, Esc Browse mode, Ctrl+Shift+Cmd+Z Toggle mode, Ctrl+Shift+Cmd+Esc Emergency Stop. Browser Cmd+F passes through."
+                "macOS Commands: Control stops speech & Say All. Ctrl+Shift+Cmd + M Pause/Resume, T Title, Tab Focus, B Window, I Line, K Word, Comma Char, P Paragraph, S Selection, A Say All, ]/[ Faster/Slower rate, D Time/Date (2x), G Page Summary, E Elements List, F Virtual Find, J/U Find Next/Prev. Object Review: Ctrl+Shift+Cmd + Up Parent, Down Child, Left/Right Siblings, N/V Next/Prev Object, O Current, Return Activate, Delete Sync Focus. Web (Chrome/WKWebView): H/1-6 Headings, U/V Links, R/Q Landmarks, F/E/B/X/C Forms, T Tables (Ctrl+Opt+Arrows Cells, Ctrl+Opt+Shift+Arrows Edges, Ctrl+Opt+Home/End First/Last, Ctrl+Opt+C Current Cell), L/I Lists, Enter/Space Activate or Forms mode, Esc Browse mode, Ctrl+Shift+Cmd+Z Toggle mode, Ctrl+Shift+Cmd+Esc Emergency Stop. Browser Cmd+F and clipboard shortcuts pass through."
                     .into()
             }
             (Self::En, Provider::WindowsOneCore | Provider::WindowsSapi5) => {
-                "Windows Commands (SR = Insert or CapsLock): Control stops speech & Say All. SR + T Title, Tab Focus, B Window, Up Line, Down Say All, Shift+Down Selection, Numpad5 Word, F12 Time/Date (2x), Ctrl+I Page Summary, F7 Elements List (F6 Headings, F5 Form Controls), Ctrl+F Virtual Find, F3/Shift+F3 Find Next/Prev, Ctrl+Alt+PageUp/PageDown Faster/Slower rate. Object Review: SR+Alt + Up Parent, Down Child, Left/Right Siblings, N/P Next/Prev Object, Space Current, Enter Activate, Backspace Sync Focus. Web (Edge): H/1-6 Headings, U/V Links, R/Q Landmarks, F/E/B/X/C Forms, T Tables (Ctrl+Alt+Arrows Cells, Ctrl+Alt+Shift+Arrows Edges, Ctrl+Alt+Home/End First/Last, Ctrl+Alt+Numpad5 Current Cell), L/I Lists, Enter/Space Activate or Forms mode, Esc Browse mode, SR+Z Toggle mode, Ctrl+Alt+Shift+Esc Emergency Stop. Browser Ctrl+F passes through."
+                "Windows Commands (SR = Insert or CapsLock): Control stops speech & Say All. SR + Shift+P Pause/Resume, T Title, Tab Focus, B Window, Up Line, Down Say All, Shift+Down Selection, Numpad5 Word, F12 Time/Date (2x), Ctrl+I Page Summary, F7 Elements List (F6 Headings, F5 Form Controls), Ctrl+F Virtual Find, F3/Shift+F3 Find Next/Prev, Ctrl+Alt+PageUp/PageDown Faster/Slower rate. Object Review: SR+Alt + Up Parent, Down Child, Left/Right Siblings, N/P Next/Prev Object, Space Current, Enter Activate, Backspace Sync Focus. Web (Edge): H/1-6 Headings, U/V Links, R/Q Landmarks, F/E/B/X/C Forms, T Tables (Ctrl+Alt+Arrows Cells, Ctrl+Alt+Shift+Arrows Edges, Ctrl+Alt+Home/End First/Last, Ctrl+Alt+Numpad5 Current Cell), L/I Lists, Enter/Space Activate or Forms mode, Esc Browse mode, SR+Z Toggle mode, Ctrl+Alt+Shift+Esc Emergency Stop. Browser Ctrl+F and clipboard shortcuts pass through."
                     .into()
             }
             (Self::En, Provider::LinuxSpeechDispatcher) => {

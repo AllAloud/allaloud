@@ -139,6 +139,32 @@ fn is_windows_rate_chord(ev: &KeyEvent) -> bool {
         && matches!(ev.key, Key::PageUp | Key::PageDown)
 }
 
+/// Observe unmodified pass-through `Ctrl+{C,X,V,A,Z}` clipboard/edit intent
+/// without ever consuming the key or reading OS clipboard bytes.
+fn windows_passive_clipboard_action(
+    ev: &KeyEvent,
+) -> Option<allaloud_runtime::l10n::ClipboardAction> {
+    use allaloud_runtime::l10n::ClipboardAction;
+    let sr = ev.modifiers.insert || ev.modifiers.caps_lock || ev.modifiers.scroll_lock;
+    if !ev.is_down
+        || sr
+        || !ev.modifiers.ctrl
+        || ev.modifiers.alt
+        || ev.modifiers.shift
+        || ev.modifiers.win
+    {
+        return None;
+    }
+    match ev.key {
+        Key::Alpha('C') => Some(ClipboardAction::Copy),
+        Key::Alpha('X') => Some(ClipboardAction::Cut),
+        Key::Alpha('V') => Some(ClipboardAction::Paste),
+        Key::Alpha('A') => Some(ClipboardAction::SelectAll),
+        Key::Alpha('Z') => Some(ClipboardAction::Undo),
+        _ => None,
+    }
+}
+
 fn sr_chord_needs_text(ev: &KeyEvent) -> bool {
     let sr = ev.modifiers.insert || ev.modifiers.caps_lock || ev.modifiers.scroll_lock;
     if !ev.is_down || !sr || ev.modifiers.ctrl || ev.modifiers.alt || ev.modifiers.win {
@@ -993,11 +1019,27 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                                 continue;
                             }
                             if !ev.modifiers.ctrl
+                                && ev.modifiers.shift
+                                && ev.key == Key::Alpha('P')
+                            {
+                                let paused = rt.toggle_pause_reading();
+                                if paused {
+                                    let _ =
+                                        target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
+                                    target_gate::set_web_mode(false, false);
+                                    last_focus_sig = None;
+                                    last_text_sig = None;
+                                    pending_key_read_deadline = None;
+                                    suppress_next_passive_echo = false;
+                                }
+                                continue;
+                            }
+                            if !ev.modifiers.ctrl
                                 && !ev.modifiers.shift
                                 && (ev.key == Key::F(1) || ev.key == Key::Alpha('H'))
                             {
                                 let _ = rt.announce_session_status(
-                                    "AllAloud commands: Control stops speech. Insert or CapsLock with T title, Tab focus, Up line, Shift Down selection, Down say all, F7 elements list, F6 headings, F5 forms, Control F virtual find, F3 or Shift F3 find next or previous, F12 time or date, Control I page summary, Control Alt PageUp or PageDown faster or slower rate, Alt plus arrows or N and P review objects, Alt Enter activate, Z browse mode, Control Alt Shift Escape emergency stop.",
+                                    "AllAloud commands: Control stops speech. Insert or CapsLock with Shift P pause or resume, T title, Tab focus, Up line, Shift Down selection, Down say all, F7 elements list, F6 headings, F5 forms, Control F virtual find, F3 or Shift F3 find next or previous, F12 time or date, Control I page summary, Control Alt PageUp or PageDown faster or slower rate, Alt plus arrows or N and P review objects, Alt Enter activate, Z browse mode, Control Alt Shift Escape emergency stop.",
                                 );
                                 continue;
                             }
@@ -1074,6 +1116,17 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                             continue;
                         }
                         if matches!(ev.key, Key::Insert | Key::CapsLock | Key::ScrollLock) {
+                            continue;
+                        }
+                        if let Some(clip_action) = windows_passive_clipboard_action(&ev) {
+                            let adm = if protected_flag.load(Ordering::Acquire) {
+                                Admission::Protected
+                            } else {
+                                Admission::Ordinary
+                            };
+                            let _ = rt.announce_clipboard_action(clip_action, adm);
+                            pending_key_read_deadline =
+                                Some(Instant::now() + Duration::from_millis(160));
                             continue;
                         }
                         if is_sr_reading_chord(&ev) {

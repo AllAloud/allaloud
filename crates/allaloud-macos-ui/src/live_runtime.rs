@@ -62,7 +62,7 @@ struct FocusSignature {
     element_hash: u64,
     role: String,
     name: Option<String>,
-    checked: Option<bool>,
+    checked: Option<u8>,
     selected: Option<bool>,
     expanded: Option<bool>,
     in_menu_bar: bool,
@@ -742,8 +742,20 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                             }
                             TapSignalKind::Command(Command::CommandHelp) => {
                                 let _ = rt.announce_session_status(
-                                    "AllAloud commands: Control stops speech. Control Shift Command with T title, Tab focus, I line, S selection, A say all, E elements list, F virtual find, J and U find next or previous, right or left bracket faster or slower rate, D time or date, G page summary, arrows or N and V review objects, Return activate, Z browse mode, Escape emergency stop.",
+                                    "AllAloud commands: Control stops speech. Control Shift Command with M pause or resume, T title, Tab focus, I line, S selection, A say all, E elements list, F virtual find, J and U find next or previous, right or left bracket faster or slower rate, D time or date, G page summary, arrows or N and V review objects, Return activate, Z browse mode, Escape emergency stop.",
                                 );
+                                ev_clone.fetch_add(1, Ordering::AcqRel);
+                            }
+                            TapSignalKind::Command(Command::TogglePause) => {
+                                let paused = rt.toggle_pause_reading();
+                                if paused {
+                                    let _ = auth_clone.revoke();
+                                    auth_clone.set_web_mode(false, false);
+                                    last_focus_sig = None;
+                                    last_text_sig = None;
+                                    pending_key_read_deadline = None;
+                                    suppress_next_passive_echo = false;
+                                }
                                 ev_clone.fetch_add(1, Ordering::AcqRel);
                             }
                             TapSignalKind::Command(Command::RateFaster) => {
@@ -980,6 +992,12 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                                     ev_clone.fetch_add(1, Ordering::AcqRel);
                                 }
                             }
+                            TapSignalKind::PassiveClipboard(action) => {
+                                let _ = rt.announce_clipboard_action(action, Admission::Ordinary);
+                                pending_key_read_deadline =
+                                    Some(Instant::now() + Duration::from_millis(160));
+                                ev_clone.fetch_add(1, Ordering::AcqRel);
+                            }
                             TapSignalKind::PassiveTypedChar(code, flags, ch) => {
                                 if let (Some(att), Some(mut key)) = (
                                     rt.active_attachment().cloned(),
@@ -1134,7 +1152,7 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                                             element_hash: snap.element_hash,
                                             role: snap.role.clone(),
                                             name: snap.name.clone(),
-                                            checked: snap.checked,
+                                            checked: snap.checked_code(),
                                             selected: snap.selected,
                                             expanded: snap.expanded,
                                             in_menu_bar: snap.in_menu_bar,
@@ -1184,6 +1202,7 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                                             }
                                             ev_clone.fetch_add(1, Ordering::AcqRel);
                                         } else if !snap.is_protected {
+                                            rt.set_ime_composing(snap.ime_composing);
                                             if let Some(ref tc) = snap.text {
                                                 let tsig = text_signature(
                                                     att.app_epoch,

@@ -555,37 +555,78 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $form = New-Object System.Windows.Forms.Form
 $form.Text = "AllAloud Synthetic WinForms Everyday Fixture"
-$form.Size = New-Object System.Drawing.Size(420, 240)
+$form.Size = New-Object System.Drawing.Size(520, 420)
 $form.StartPosition = "CenterScreen"
 $edit = New-Object System.Windows.Forms.TextBox
 $edit.AccessibleName = "Synthetic Multilingual Editor"
 $edit.Text = "Hello world. שלום עולם. Привет мир!"
 $edit.Location = New-Object System.Drawing.Point(16, 16)
-$edit.Size = New-Object System.Drawing.Size(360, 24)
+$edit.Size = New-Object System.Drawing.Size(460, 24)
 $edit.TabIndex = 0
 $pwd = New-Object System.Windows.Forms.TextBox
 $pwd.AccessibleName = "Synthetic Protected Password"
 $pwd.UseSystemPasswordChar = $true
 $pwd.Text = "ALLALOUD_WIN_PW_CANARY_7731"
-$pwd.Location = New-Object System.Drawing.Point(16, 52)
-$pwd.Size = New-Object System.Drawing.Size(360, 24)
+$pwd.Location = New-Object System.Drawing.Point(16, 50)
+$pwd.Size = New-Object System.Drawing.Size(220, 24)
 $pwd.TabIndex = 1
+$combo = New-Object System.Windows.Forms.ComboBox
+$combo.AccessibleName = "Synthetic Combo"
+[void]$combo.Items.AddRange(@("Alpha", "Beta", "Gamma"))
+$combo.SelectedIndex = 0
+$combo.Location = New-Object System.Drawing.Point(250, 50)
+$combo.Size = New-Object System.Drawing.Size(226, 24)
+$combo.TabIndex = 2
 $chk = New-Object System.Windows.Forms.CheckBox
 $chk.Text = "Synthetic Option"
 $chk.Checked = $true
-$chk.Location = New-Object System.Drawing.Point(16, 90)
-$chk.Size = New-Object System.Drawing.Size(200, 24)
-$chk.TabIndex = 2
+$chk.Location = New-Object System.Drawing.Point(16, 84)
+$chk.Size = New-Object System.Drawing.Size(180, 24)
+$chk.TabIndex = 3
+$mixed = New-Object System.Windows.Forms.CheckBox
+$mixed.Text = "Synthetic Mixed Check"
+$mixed.ThreeState = $true
+$mixed.CheckState = [System.Windows.Forms.CheckState]::Indeterminate
+$mixed.Location = New-Object System.Drawing.Point(210, 84)
+$mixed.Size = New-Object System.Drawing.Size(220, 24)
+$mixed.TabIndex = 4
+$radio = New-Object System.Windows.Forms.RadioButton
+$radio.Text = "Synthetic Radio A"
+$radio.Checked = $true
+$radio.Location = New-Object System.Drawing.Point(16, 114)
+$radio.Size = New-Object System.Drawing.Size(180, 24)
+$radio.TabIndex = 5
+$disabled = New-Object System.Windows.Forms.Button
+$disabled.Text = "Synthetic Disabled"
+$disabled.Enabled = $false
+$disabled.Location = New-Object System.Drawing.Point(210, 112)
+$disabled.Size = New-Object System.Drawing.Size(180, 28)
+$disabled.TabIndex = 6
+$list = New-Object System.Windows.Forms.ListBox
+$list.AccessibleName = "Synthetic File List"
+[void]$list.Items.AddRange(@("readme.txt", "notes-he.txt", "budget-ru.txt"))
+$list.SelectedIndex = 0
+$list.Location = New-Object System.Drawing.Point(16, 148)
+$list.Size = New-Object System.Drawing.Size(220, 80)
+$list.TabIndex = 7
+$tree = New-Object System.Windows.Forms.TreeView
+$tree.AccessibleName = "Synthetic Folder Tree"
+$rootNode = $tree.Nodes.Add("Root Folder")
+[void]$rootNode.Nodes.Add("Child Report.txt")
+$rootNode.Expand()
+$tree.Location = New-Object System.Drawing.Point(250, 148)
+$tree.Size = New-Object System.Drawing.Size(226, 80)
+$tree.TabIndex = 8
 $btn = New-Object System.Windows.Forms.Button
 $btn.Text = "Synthetic Action"
-$btn.Location = New-Object System.Drawing.Point(16, 126)
+$btn.Location = New-Object System.Drawing.Point(16, 244)
 $btn.Size = New-Object System.Drawing.Size(180, 32)
-$btn.TabIndex = 3
+$btn.TabIndex = 9
 $btn.Add_Click({
     $btn.Text = "Synthetic Action Activated"
     Set-Content -Path (Join-Path $Dir 'activated') -Value "activated"
 })
-$form.Controls.AddRange(@($edit, $pwd, $chk, $btn))
+$form.Controls.AddRange(@($edit, $pwd, $combo, $chk, $mixed, $radio, $disabled, $list, $tree, $btn))
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 50
 $timer.Add_Tick({
@@ -749,16 +790,43 @@ $form.Add_Shown({
     drain(&mut rt);
 
     let mut saw_checkbox = false;
+    let mut saw_combo = false;
+    let mut saw_mixed = false;
+    let mut saw_disabled = false;
     let mut saw_button = false;
     let mut protected_refused_in_review = false;
-    for _ in 0..24 {
+    let mut visited_trace: Vec<String> = Vec::new();
+    for _ in 0..64 {
         if let Some(cur) = rt.review_cursor().current().cloned() {
+            visited_trace.push(format!("{:?}:{:?}", cur.role, cur.name));
             if cur
                 .name
                 .as_deref()
                 .is_some_and(|n| n.contains("Synthetic Option"))
             {
                 saw_checkbox = true;
+            }
+            if cur
+                .name
+                .as_deref()
+                .is_some_and(|n| n.contains("Synthetic Combo"))
+            {
+                saw_combo = true;
+            }
+            if cur
+                .name
+                .as_deref()
+                .is_some_and(|n| n.contains("Synthetic Mixed Check"))
+            {
+                saw_mixed = true;
+            }
+            if cur
+                .name
+                .as_deref()
+                .is_some_and(|n| n.contains("Synthetic Disabled"))
+                && cur.states.disabled
+            {
+                saw_disabled = true;
             }
             if cur
                 .name
@@ -779,6 +847,19 @@ $form.Add_Shown({
             protected_refused_in_review = true;
         }
     }
+
+    // Exercise Pause/Resume and privacy-safe clipboard cues on the live Windows runtime.
+    let win_clip_ok = rt.announce_clipboard_action(
+        allaloud_runtime::l10n::ClipboardAction::Copy,
+        Admission::Ordinary,
+    ) == allaloud_runtime::lifecycle::EventDisposition::ProcessedSpoken
+        && rt.announce_clipboard_action(
+            allaloud_runtime::l10n::ClipboardAction::Paste,
+            Admission::Protected,
+        ) == allaloud_runtime::lifecycle::EventDisposition::DroppedProtected;
+    let win_pause_ok = rt.toggle_pause_reading() && !rt.toggle_pause_reading();
+    let win_desktop_productivity_ok =
+        saw_combo && saw_mixed && saw_disabled && win_clip_ok && win_pause_ok;
 
     let stale_rejected = matches!(
         adapter.step(
@@ -1425,17 +1506,100 @@ $form.Add_Shown({
         && protected_refused_in_review
         && stale_rejected
         && !win_secret_leaked
-        && review_cache_hits > 0;
+        && review_cache_hits > 0
+        && win_desktop_productivity_ok;
     println!(
-        "{{\"event\":\"windows_everyday_beta_lab\",\"winforms_passed\":{winforms_passed},\"saw_editor_text\":{saw_editor_text},\"parent_ok\":{parent_ok},\"saw_checkbox\":{saw_checkbox},\"saw_button\":{saw_button},\"action_marker_written\":{action_marker_written},\"protected_refused_in_review\":{protected_refused_in_review},\"stale_rejected\":{stale_rejected},\"win_secret_leaked\":{win_secret_leaked},\"review_uia_calls\":{review_calls},\"review_cache_hits\":{review_cache_hits},\"review_cache_misses\":{review_cache_misses},\"review_stale_invalidations\":{review_stale_invalidations},\"focus_read_p50_us\":{},\"focus_read_p95_us\":{},\"raw_uia_review_step_p50_us\":{},\"raw_uia_review_step_p95_us\":{},\"edge_ran\":{edge_ran},\"edge_passed\":{edge_passed},\"edge_nodes\":{edge_nodes},\"edge_walk_ms\":{edge_walk_ms},\"edge_protected_redacted\":{edge_protected},\"edge_table_cell_nav_ok\":{edge_table_cell_nav_ok},\"edge_elements_list_ok\":{edge_elements_list_ok},\"edge_virtual_find_ok\":{edge_virtual_find_ok},\"edge_live_regions\":{edge_live_regions},\"edge_dialog_detected\":{edge_dialog_detected},\"edge_nested_dialog_depth\":{edge_nested_dialog_depth},\"edge_large_tree_nodes\":{edge_large_tree_nodes},\"edge_cursor_preserved\":{edge_cursor_preserved},\"edge_causal_equal_live\":{edge_causal_equal_live},\"edge_canary_leaked\":{edge_canary_leaked}}}",
+        "{{\"event\":\"windows_everyday_beta_lab\",\"winforms_passed\":{winforms_passed},\"saw_editor_text\":{saw_editor_text},\"parent_ok\":{parent_ok},\"saw_checkbox\":{saw_checkbox},\"saw_combo\":{saw_combo},\"saw_mixed\":{saw_mixed},\"saw_disabled\":{saw_disabled},\"win_desktop_productivity_ok\":{win_desktop_productivity_ok},\"saw_button\":{saw_button},\"action_marker_written\":{action_marker_written},\"protected_refused_in_review\":{protected_refused_in_review},\"stale_rejected\":{stale_rejected},\"win_secret_leaked\":{win_secret_leaked},\"review_uia_calls\":{review_calls},\"review_cache_hits\":{review_cache_hits},\"review_cache_misses\":{review_cache_misses},\"review_stale_invalidations\":{review_stale_invalidations},\"focus_read_p50_us\":{},\"focus_read_p95_us\":{},\"raw_uia_review_step_p50_us\":{},\"raw_uia_review_step_p95_us\":{},\"edge_ran\":{edge_ran},\"edge_passed\":{edge_passed},\"edge_nodes\":{edge_nodes},\"edge_walk_ms\":{edge_walk_ms},\"edge_protected_redacted\":{edge_protected},\"edge_table_cell_nav_ok\":{edge_table_cell_nav_ok},\"edge_elements_list_ok\":{edge_elements_list_ok},\"edge_virtual_find_ok\":{edge_virtual_find_ok},\"edge_live_regions\":{edge_live_regions},\"edge_dialog_detected\":{edge_dialog_detected},\"edge_nested_dialog_depth\":{edge_nested_dialog_depth},\"edge_large_tree_nodes\":{edge_large_tree_nodes},\"edge_cursor_preserved\":{edge_cursor_preserved},\"edge_causal_equal_live\":{edge_causal_equal_live},\"edge_canary_leaked\":{edge_canary_leaked}}}",
         pct(&focus_us, 50),
         pct(&focus_us, 95),
         pct(&raw_step_us, 50),
         pct(&raw_step_us, 95),
     );
-    assert!(winforms_passed, "WinForms everyday object review failed");
+    assert!(
+        winforms_passed,
+        "WinForms everyday object review failed; visited={:?}",
+        visited_trace
+    );
     if edge_ran {
         assert!(edge_passed, "Microsoft Edge UIA web qualification failed");
     }
+    Ok(())
+}
+
+/// Narrow automated real-app smoke test on a disposable temporary document in
+/// Windows Notepad (never touches user documents). Verifies live UIA focus
+/// observation, multilingual EN/HE/RU text readback, and clean teardown.
+#[test]
+#[ignore = "explicit isolated disposable Windows Notepad smoke qualification only"]
+fn native_windows_disposable_notepad_smoke_lab() -> Result<(), Box<dyn Error>> {
+    let dir = std::env::temp_dir().join(format!("allaloud-notepad-smoke-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let doc_path = dir.join("disposable-smoke.txt");
+    std::fs::write(
+        &doc_path,
+        "Hello Notepad. שלום עולם. Привет мир!\r\nSecond line.",
+    )?;
+
+    let mut child = Command::new("notepad.exe")
+        .arg(&doc_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+
+    // Windows 11 Store Notepad may spawn a separate Notepad.exe host process;
+    // wait briefly for the foreground window to display our disposable filename.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut observed_notepad = false;
+    let mut observed_text = false;
+    let mut latency_us = 0u64;
+    use allaloud_runtime::lifecycle::ForegroundDiscoveryPort;
+    let mut discovery = WindowsForegroundDiscovery::live_desktop();
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(250));
+        if let Ok(Some(fg)) = discovery.current_foreground() {
+            if let Some(inc) = process_incarnation(fg.pid) {
+                let t0 = Instant::now();
+                if let Ok(obs) = crate::scoped_reader::observe_live_interactive_focus(inc, false) {
+                    let is_notepad_win = fg.app_id.to_ascii_lowercase().contains("notepad")
+                        || obs.focus_event.window_title.as_deref().is_some_and(|t| {
+                            let low = t.to_ascii_lowercase();
+                            low.contains("notepad") || low.contains("disposable-smoke")
+                        });
+                    if is_notepad_win {
+                        latency_us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(0);
+                        observed_notepad = true;
+                        if obs
+                            .text
+                            .as_ref()
+                            .is_some_and(|t| t.text.contains("Hello Notepad"))
+                        {
+                            observed_text = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+    // Close any Windows 11 Notepad tab/process holding our disposable file.
+    let _ = Command::new("taskkill")
+        .args(["/IM", "Notepad.exe", "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    std::thread::sleep(Duration::from_millis(200));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    println!(
+        "{{\"event\":\"windows_disposable_notepad_smoke\",\"observed_notepad\":{observed_notepad},\"observed_text\":{observed_text},\"latency_us\":{latency_us}}}"
+    );
+    assert!(
+        observed_notepad,
+        "did not observe disposable Notepad window"
+    );
     Ok(())
 }

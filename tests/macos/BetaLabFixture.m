@@ -22,7 +22,7 @@
     (void)notification;
     BOOL isBoard = [self.mode isEqualToString:@"b"];
     self.window = [[NSWindow alloc]
-        initWithContentRect:NSMakeRect(40, 40, 560, 260)
+        initWithContentRect:NSMakeRect(40, 40, 620, 420)
                   styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
                     backing:NSBackingStoreBuffered
                       defer:NO];
@@ -31,7 +31,7 @@
         : @"AllAloud Synthetic Beta Fixture A";
     NSView *view = self.window.contentView;
 
-    NSTextView *text = [[NSTextView alloc] initWithFrame:NSMakeRect(20, 120, 520, 110)];
+    NSTextView *text = [[NSTextView alloc] initWithFrame:NSMakeRect(20, 290, 580, 100)];
     text.string = isBoard
         ? @"e2 White Pawn. 1. e4 e5."
         : @"Hello world. שלום עולם. Привет мир! A😀e\u0301";
@@ -40,18 +40,54 @@
     text.accessibilityLabel = isBoard ? @"Synthetic Chess Board Text" : @"Synthetic Multilingual Text";
     [view addSubview:text];
 
-    NSSecureTextField *secure = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(20, 72, 320, 28)];
+    NSSecureTextField *secure = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(20, 248, 320, 28)];
     secure.stringValue = @"synthetic-fixture-secret";
     secure.accessibilityLabel = @"Synthetic Protected Field";
     [view addSubview:secure];
 
+    NSComboBox *combo = [[NSComboBox alloc] initWithFrame:NSMakeRect(360, 248, 220, 28)];
+    combo.accessibilityLabel = @"Synthetic Combo";
+    [combo addItemsWithObjectValues:@[@"Alpha", @"Beta", @"Gamma"]];
+    [combo selectItemAtIndex:0];
+    [view addSubview:combo];
+
+    NSSearchField *search = [[NSSearchField alloc] initWithFrame:NSMakeRect(20, 206, 260, 26)];
+    search.accessibilityLabel = @"Synthetic Search";
+    search.stringValue = @"report";
+    [view addSubview:search];
+
+    NSTabView *tabs = [[NSTabView alloc] initWithFrame:NSMakeRect(300, 160, 280, 74)];
+    NSTabViewItem *tab1 = [[NSTabViewItem alloc] initWithIdentifier:@"general"];
+    tab1.label = @"General Tab";
+    NSTabViewItem *tab2 = [[NSTabViewItem alloc] initWithIdentifier:@"details"];
+    tab2.label = @"Details Tab";
+    [tabs addTabViewItem:tab1];
+    [tabs addTabViewItem:tab2];
+    [view addSubview:tabs];
+
     NSButton *check = [NSButton checkboxWithTitle:@"Synthetic Option" target:nil action:nil];
-    check.frame = NSMakeRect(20, 32, 220, 24);
+    check.frame = NSMakeRect(20, 160, 220, 24);
     check.state = NSControlStateValueOn;
     [view addSubview:check];
 
+    NSButton *mixed = [NSButton checkboxWithTitle:@"Synthetic Mixed Check" target:nil action:nil];
+    mixed.frame = NSMakeRect(20, 128, 240, 24);
+    mixed.allowsMixedState = YES;
+    mixed.state = NSControlStateValueMixed;
+    [view addSubview:mixed];
+
+    NSButton *radioA = [NSButton radioButtonWithTitle:@"Synthetic Radio A" target:nil action:nil];
+    radioA.frame = NSMakeRect(20, 96, 180, 24);
+    radioA.state = NSControlStateValueOn;
+    [view addSubview:radioA];
+
+    NSButton *disabledBtn = [NSButton buttonWithTitle:@"Synthetic Disabled" target:nil action:nil];
+    disabledBtn.frame = NSMakeRect(220, 92, 180, 30);
+    disabledBtn.enabled = NO;
+    [view addSubview:disabledBtn];
+
     NSButton *btn = [NSButton buttonWithTitle:@"Synthetic Action" target:self action:@selector(onSyntheticAction:)];
-    btn.frame = NSMakeRect(260, 28, 180, 30);
+    btn.frame = NSMakeRect(20, 32, 180, 30);
     self.actionButton = btn;
     [view addSubview:btn];
 
