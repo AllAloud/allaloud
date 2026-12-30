@@ -537,7 +537,11 @@ where
             role: node.role.clone(),
             name: node.name.clone(),
             macos_element_hash: node.attributes.get("macos_element_hash").cloned(),
-            runtime_id: node.attributes.get("runtime_id").cloned(),
+            runtime_id: node
+                .attributes
+                .get("uia_runtime_id")
+                .or_else(|| node.attributes.get("runtime_id"))
+                .cloned(),
         })
     }
 
@@ -1019,6 +1023,13 @@ where
         self.say_all.cancel();
         let _ = self.lifecycle.gate().advance_document_epoch();
         let _ = self.lifecycle.speech_mut().on_target_or_app_switch();
+        // Reset any sticky `protected_input` flag left by `clear_reading_context()`
+        // on app switch via a benign non-protected Document focus event, discarding
+        // its generic bridge cue so only the verified page title announces below.
+        let doc_focus = FocusEvent::new(Role::Document);
+        self.engine
+            .handle_accessibility_event(&AccessibilityEvent::Focus(doc_focus));
+        self.bridge.clear();
         self.engine.cursor = VirtualCursor::new(VirtualBuffer::from_aom(root));
         self.engine.app_mode = okur_core::engine::AppMode::VirtualBuffer;
         self.engine.forms_mode = false;

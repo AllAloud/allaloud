@@ -119,7 +119,7 @@ fn create() -> Option<(HWND, HWND)> {
         let window = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             CLASS,
-            w!("Okur"),
+            w!("AllAloud"),
             WS_OVERLAPPEDWINDOW,
             0,
             0,

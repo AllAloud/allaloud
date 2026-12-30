@@ -600,6 +600,7 @@ impl NativeSpeechSink for MacAvSpeechSink {
             .driver
             .cancel_ack_us()
             .map_err(|_| SinkError::CancelFailed)?;
+        self.pending_callbacks.clear();
         self.cancel_ack_samples_us.push(ack_us);
         self.cancel_calls = self.cancel_calls.saturating_add(1);
         Ok(())

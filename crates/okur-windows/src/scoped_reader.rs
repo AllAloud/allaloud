@@ -6,16 +6,35 @@
 //! no fabricated caret zero on malformed UTF-16 selections).
 use crate::hook::target_gate::{self, TargetAuthority};
 use crate::uia_bridge::native_window_text_allowed;
-use okur_core::event::{AccessibilityEvent, FocusEvent, Role, TextContext};
+use okur_core::aom::NodeStates;
+use okur_core::event::{
+    AccessibilityEvent, FocusEvent, LiveRegionEvent, Politeness, Role, TextContext,
+};
+use okur_runtime::lifecycle::AppIdentity;
+use okur_runtime::object_review::{
+    ObjectReviewPort, ReviewError, ReviewMove, ReviewObject, ReviewObjectId,
+};
 use okur_runtime::{
     bounded_event_channel, BoundedEventIngress, BoundedEventReceiver, IngressOutcome, LatencyRing,
     LatencySummary, SessionGate, DEFAULT_EVENT_CAPACITY,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
+use windows::core::BSTR;
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Accessibility::{
+    UIA_AriaRolePropertyId, UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId,
+    UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+    UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_FullDescriptionPropertyId,
+    UIA_HasKeyboardFocusPropertyId, UIA_HeadingLevelPropertyId, UIA_HelpTextPropertyId,
+    UIA_IsEnabledPropertyId, UIA_IsInvokePatternAvailablePropertyId, UIA_IsPasswordPropertyId,
+    UIA_IsSelectionItemPatternAvailablePropertyId, UIA_IsTogglePatternAvailablePropertyId,
+    UIA_NamePropertyId, UIA_PositionInSetPropertyId, UIA_SelectionItemIsSelectedPropertyId,
+    UIA_SizeOfSetPropertyId, UIA_ToggleToggleStatePropertyId, UIA_ValueValuePropertyId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowTextW, GetWindowThreadProcessId,
@@ -70,6 +89,7 @@ pub struct InteractiveFocusObservation {
     pub window_title: String,
     pub is_protected: bool,
     pub is_menu: bool,
+    pub in_document: bool,
     pub focus_event: FocusEvent,
     pub text: Option<TextContext>,
 }
@@ -83,6 +103,8 @@ pub struct ScopedWebSnapshot {
     pub root: okur_core::AomNode,
     pub node_count: usize,
     pub protected_redacted: usize,
+    pub live_regions: Vec<LiveRegionEvent>,
+    pub active_dialog: Option<String>,
     pub walk_ms: u64,
 }
 
@@ -122,6 +144,105 @@ fn sanitize_web_aom(node: &mut okur_core::AomNode) -> (usize, usize) {
     (nodes, redacted)
 }
 
+fn collect_uia_text(node: &okur_windows_model::uia_snapshot::UiaNode, out: &mut Vec<String>) {
+    if node.is_password || node.content_denied {
+        return;
+    }
+    if let Some(ref name) = node.name {
+        let t = name.trim();
+        if !t.is_empty() && !out.iter().any(|p| p == t) {
+            out.push(t.to_owned());
+        }
+    }
+    for child in &node.children {
+        collect_uia_text(child, out);
+    }
+}
+
+/// Extract non-protected ARIA live regions (`live_setting` 1 = Polite, 2 = Assertive)
+/// from a captured `UiaNode` tree. Password/denied subtrees are never inspected.
+pub fn extract_uia_live_regions(
+    root: &okur_windows_model::uia_snapshot::UiaNode,
+) -> Vec<LiveRegionEvent> {
+    fn walk(
+        node: &okur_windows_model::uia_snapshot::UiaNode,
+        depth: usize,
+        out: &mut Vec<LiveRegionEvent>,
+    ) {
+        if depth > 48 || node.is_password || node.content_denied {
+            return;
+        }
+        if let Some(setting) = node.live_setting.filter(|&v| v == 1 || v == 2) {
+            let politeness = if setting == 2 {
+                Politeness::Assertive
+            } else {
+                Politeness::Polite
+            };
+            let mut parts = Vec::new();
+            collect_uia_text(node, &mut parts);
+            let text = parts.join(" ");
+            if !text.trim().is_empty() {
+                let region_id = node
+                    .automation_id
+                    .clone()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        node.runtime_id.as_ref().map(|rid| {
+                            let joined: Vec<String> = rid.iter().map(i32::to_string).collect();
+                            format!("uia-live-{}", joined.join(","))
+                        })
+                    });
+                let mut ev = LiveRegionEvent::new(text, politeness);
+                ev.region_id = region_id;
+                out.push(ev);
+            }
+        }
+        for child in &node.children {
+            walk(child, depth + 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, 0, &mut out);
+    out
+}
+
+/// Locate the title of an open non-protected web modal dialog inside a `UiaNode` tree.
+pub fn find_uia_active_dialog(root: &okur_windows_model::uia_snapshot::UiaNode) -> Option<String> {
+    fn walk(node: &okur_windows_model::uia_snapshot::UiaNode, depth: usize) -> Option<String> {
+        if depth > 48 || node.is_password || node.content_denied {
+            return None;
+        }
+        let is_dlg = node.is_dialog == Some(true)
+            || node.aria_role.as_deref().is_some_and(|r| {
+                r.eq_ignore_ascii_case("dialog") || r.eq_ignore_ascii_case("alertdialog")
+            });
+        if is_dlg {
+            if let Some(ref name) = node.name {
+                if !name.trim().is_empty() {
+                    return Some(name.trim().to_owned());
+                }
+            }
+            for child in &node.children {
+                if child.heading_level.is_some() && !child.is_password && !child.content_denied {
+                    if let Some(ref name) = child.name {
+                        if !name.trim().is_empty() {
+                            return Some(name.trim().to_owned());
+                        }
+                    }
+                }
+            }
+            return Some("Dialog".to_owned());
+        }
+        for child in &node.children {
+            if let Some(found) = walk(child, depth + 1) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    walk(root, 0)
+}
+
 /// Acquire a bounded, password-redacted UIA document tree (e.g. Microsoft Edge)
 /// scoped strictly to `expected` process incarnation and live foreground window.
 pub fn observe_scoped_web_document(
@@ -158,6 +279,8 @@ pub fn observe_scoped_web_document(
         return Err(ScopedError::WrongTarget);
     }
 
+    let live_regions = extract_uia_live_regions(&snap.root);
+    let active_dialog = find_uia_active_dialog(&snap.root);
     let mut root = okur_windows_model::uia_snapshot::to_aom(&snap.root);
     let (node_count, protected_redacted) = sanitize_web_aom(&mut root);
     let mut doc_hash: u64 = 14_695_981_039_346_656_037u64 ^ (fg.0 as usize as u64);
@@ -169,8 +292,56 @@ pub fn observe_scoped_web_document(
         root,
         node_count,
         protected_redacted,
+        live_regions,
+        active_dialog,
         walk_ms: t0.elapsed().as_millis() as u64,
     })
+}
+
+/// Move keyboard focus semantically (`SetFocus`) onto a verified, non-protected
+/// UIA web control (such as an `<input>` when entering Forms mode from Browse mode).
+pub fn focus_scoped_web_node(
+    expected: ProcessIncarnation,
+    require_foreground: bool,
+    runtime_id: &[i32],
+) -> bool {
+    if runtime_id.is_empty() || process_incarnation(expected.pid) != Some(expected) {
+        return false;
+    }
+    crate::com::init_mta();
+    // SAFETY: read-only foreground window & owner check.
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_invalid() {
+        return false;
+    }
+    let mut fg_pid = 0u32;
+    // SAFETY: read-only window owner query.
+    unsafe { GetWindowThreadProcessId(fg, Some(&mut fg_pid)) };
+    if require_foreground && fg_pid != expected.pid {
+        return false;
+    }
+    let Ok(uia) = crate::uia_capture::automation() else {
+        return false;
+    };
+    // SAFETY: fg is a valid live HWND owned by expected.pid.
+    let Ok(root_el) = (unsafe { uia.ElementFromHandle(fg) }) else {
+        return false;
+    };
+    let Some(el) = crate::uia_bridge::find_by_runtime_id(&uia, &root_el, runtime_id) else {
+        return false;
+    };
+    if !crate::uia_bridge::text_acquisition_allowed(&el) {
+        return false;
+    }
+    if process_incarnation(expected.pid) != Some(expected) {
+        return false;
+    }
+    // SAFETY: read-only foreground check + semantic SetFocus on verified element.
+    if require_foreground && unsafe { GetForegroundWindow() } != fg {
+        return false;
+    }
+    // SAFETY: verified non-protected live element.
+    unsafe { el.SetFocus() }.is_ok()
 }
 
 /// Activate a verified, non-protected UIA web element by RuntimeId inside the
@@ -376,6 +547,9 @@ pub fn observe_live_interactive_focus(
 
             let is_menu =
                 fe.in_menu || fe.in_menu_bar || matches!(fe.role, Role::MenuItem | Role::MenuBar);
+            let in_document = chain
+                .iter()
+                .any(|n| n.control_type == UIA_DocumentControlTypeId.0);
             let is_text_target = matches!(fe.role, Role::Edit | Role::Document | Role::ComboBox)
                 || is_admitted_native_edit_class(&focus_class);
 
@@ -410,6 +584,7 @@ pub fn observe_live_interactive_focus(
                 window_title,
                 is_protected: false,
                 is_menu,
+                in_document,
                 focus_event: fe,
                 text,
             });
@@ -438,6 +613,7 @@ pub fn observe_live_interactive_focus(
         window_title: obs.window_title,
         is_protected: false,
         is_menu,
+        in_document: false,
         focus_event: fe,
         text: obs.text,
     })
@@ -945,6 +1121,500 @@ impl ScopedSessionHarness {
 
     pub fn latency_summary(&self) -> LatencySummary {
         self.latencies.summary()
+    }
+}
+
+/// Bounded, single-step, pre-read-private Windows UIA object-review adapter
+/// implementing [`ObjectReviewPort`]. Steps one tree relationship at a time
+/// via the ControlView walker without scanning the entire tree and refuses
+/// password or protected controls before reading `Name`, `Value`, or `Description`.
+pub struct WindowsObjectReviewAdapter {
+    require_foreground: bool,
+    uia_reads: Option<Arc<AtomicU64>>,
+}
+
+impl WindowsObjectReviewAdapter {
+    pub fn new(require_foreground: bool, uia_reads: Option<Arc<AtomicU64>>) -> Self {
+        Self {
+            require_foreground,
+            uia_reads,
+        }
+    }
+
+    fn count_call(&self) {
+        if let Some(ref c) = self.uia_reads {
+            c.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn verify_app_and_fg(&self, app: &AppIdentity) -> Result<HWND, ReviewError> {
+        let inc = process_incarnation(app.pid).ok_or(ReviewError::Stale)?;
+        if inc.creation_time_100ns != app.launch_epoch_ms {
+            return Err(ReviewError::Stale);
+        }
+        // SAFETY: read-only foreground window query.
+        let fg = unsafe { GetForegroundWindow() };
+        if fg.is_invalid() || fg.0.is_null() {
+            return Err(ReviewError::NoTarget);
+        }
+        if self.require_foreground {
+            let mut fg_pid = 0u32;
+            // SAFETY: valid out-pointer for PID.
+            unsafe { GetWindowThreadProcessId(fg, Some(&mut fg_pid)) };
+            if fg_pid != app.pid {
+                return Err(ReviewError::Stale);
+            }
+        }
+        Ok(fg)
+    }
+}
+
+fn hash_runtime_id(rid: &[i32]) -> u64 {
+    let mut h: u64 = 14_695_981_039_346_656_037u64;
+    for &part in rid {
+        fnv1a_mix(&mut h, &part.to_le_bytes());
+    }
+    if h == 0 {
+        1
+    } else {
+        h
+    }
+}
+
+impl ObjectReviewPort for WindowsObjectReviewAdapter {
+    fn focused_object(&mut self, app: &AppIdentity) -> Result<ReviewObject, ReviewError> {
+        crate::com::init_mta();
+        let _fg = self.verify_app_and_fg(app)?;
+        self.count_call();
+        let uia = crate::uia_capture::automation().map_err(|_| ReviewError::Unavailable)?;
+        // SAFETY: valid COM automation client.
+        let walker = unsafe { uia.ControlViewWalker() }.map_err(|_| ReviewError::Unavailable)?;
+        // SAFETY: read-only focused element query.
+        let el = unsafe { uia.GetFocusedElement() }.map_err(|_| ReviewError::NoTarget)?;
+        // SAFETY: read-only process ID check.
+        let el_pid = unsafe { el.CurrentProcessId() }
+            .ok()
+            .and_then(|p| u32::try_from(p).ok())
+            .unwrap_or(0);
+        if el_pid != app.pid {
+            return Err(ReviewError::Stale);
+        }
+
+        // Pre-read privacy check BEFORE reading Name, Value, or FullDescription.
+        // SAFETY: read-only property checks on verified live element.
+        let control_type = unsafe { el.GetCurrentPropertyValueEx(UIA_ControlTypePropertyId, true) }
+            .ok()
+            .and_then(|v| i32::try_from(&v).ok())
+            .unwrap_or(0);
+        let password_opt = unsafe { el.GetCurrentPropertyValueEx(UIA_IsPasswordPropertyId, true) }
+            .ok()
+            .and_then(|v| crate::uia_bridge::password_property(&v));
+        let hwnd_ok = unsafe { el.CurrentNativeWindowHandle() }
+            .ok()
+            .is_some_and(|h| h.0.is_null() || native_window_text_allowed(h));
+        let sensitive = control_type == UIA_EditControlTypeId.0
+            || control_type == UIA_ComboBoxControlTypeId.0
+            || control_type == UIA_DocumentControlTypeId.0;
+        if password_opt == Some(true) || !hwnd_ok || (sensitive && password_opt != Some(false)) {
+            return Err(ReviewError::Protected);
+        }
+
+        let rid = crate::uia_bridge::runtime_id(&el).ok_or(ReviewError::Stale)?;
+        let native_id = hash_runtime_id(&rid);
+        let prop_str = |id| -> Option<String> {
+            // SAFETY: non-protected element property query.
+            unsafe { el.GetCurrentPropertyValueEx(id, true) }
+                .ok()
+                .and_then(|v| BSTR::try_from(&v).ok())
+                .map(|b| b.to_string())
+                .filter(|s| !s.trim().is_empty())
+        };
+        let prop_int = |id| -> Option<i32> {
+            // SAFETY: non-protected element property query.
+            unsafe { el.GetCurrentPropertyValueEx(id, true) }
+                .ok()
+                .and_then(|v| i32::try_from(&v).ok())
+        };
+        let prop_bool = |id| -> Option<bool> {
+            // SAFETY: non-protected element property query.
+            unsafe { el.GetCurrentPropertyValueEx(id, true) }
+                .ok()
+                .and_then(|v| bool::try_from(&v).ok())
+        };
+
+        let name = prop_str(UIA_NamePropertyId);
+        let value = if crate::uia_bridge::text_acquisition_allowed(&el) {
+            prop_str(UIA_ValueValuePropertyId)
+        } else {
+            None
+        };
+        let description =
+            prop_str(UIA_FullDescriptionPropertyId).or_else(|| prop_str(UIA_HelpTextPropertyId));
+        let uia_node = okur_windows_model::uia_snapshot::UiaNode {
+            control_type,
+            aria_role: prop_str(UIA_AriaRolePropertyId),
+            heading_level: prop_int(UIA_HeadingLevelPropertyId),
+            is_enabled: prop_bool(UIA_IsEnabledPropertyId).unwrap_or(true),
+            ..Default::default()
+        };
+        let role = okur_windows_model::uia_snapshot::to_aom(&uia_node).role;
+        let checked = match prop_int(UIA_ToggleToggleStatePropertyId) {
+            Some(0) => Some(false),
+            Some(1) => Some(true),
+            _ => None,
+        };
+        let expanded = match prop_int(UIA_ExpandCollapseExpandCollapseStatePropertyId) {
+            Some(0) => Some(false),
+            Some(1) | Some(2) => Some(true),
+            _ => None,
+        };
+        let selected = prop_bool(UIA_SelectionItemIsSelectedPropertyId);
+        let pos = match (
+            prop_int(UIA_PositionInSetPropertyId).filter(|&v| v > 0),
+            prop_int(UIA_SizeOfSetPropertyId).filter(|&v| v > 0),
+        ) {
+            (Some(p), Some(s)) => Some((p as usize, s as usize)),
+            _ => None,
+        };
+        let actionable = prop_bool(UIA_IsInvokePatternAvailablePropertyId) == Some(true)
+            || prop_bool(UIA_IsTogglePatternAvailablePropertyId) == Some(true)
+            || prop_bool(UIA_IsSelectionItemPatternAvailablePropertyId) == Some(true);
+        // SAFETY: read-only walker probe.
+        let has_children = unsafe { walker.GetFirstChildElement(&el) }.is_ok();
+        let states = NodeStates {
+            focused: prop_bool(UIA_HasKeyboardFocusPropertyId).unwrap_or(false),
+            disabled: !uia_node.is_enabled,
+            checked,
+            selected,
+            expanded,
+            ..NodeStates::default()
+        };
+        Ok(ReviewObject {
+            id: ReviewObjectId {
+                app_pid: app.pid,
+                launch_epoch_ms: app.launch_epoch_ms,
+                native_id,
+                runtime_id: rid,
+            },
+            role,
+            name,
+            value,
+            description,
+            states,
+            position_in_set: pos,
+            is_protected: false,
+            actionable,
+            has_children,
+        }
+        .sanitized())
+    }
+
+    fn step(
+        &mut self,
+        app: &AppIdentity,
+        from: &ReviewObjectId,
+        direction: ReviewMove,
+    ) -> Result<ReviewObject, ReviewError> {
+        crate::com::init_mta();
+        let fg = self.verify_app_and_fg(app)?;
+        if from.app_pid != app.pid
+            || from.launch_epoch_ms != app.launch_epoch_ms
+            || from.runtime_id.is_empty()
+        {
+            return Err(ReviewError::Stale);
+        }
+        self.count_call();
+        let uia = crate::uia_capture::automation().map_err(|_| ReviewError::Unavailable)?;
+        // SAFETY: valid live HWND owned by app.pid.
+        let root_el = unsafe { uia.ElementFromHandle(fg) }.map_err(|_| ReviewError::Stale)?;
+        let cur = crate::uia_bridge::find_by_runtime_id(&uia, &root_el, &from.runtime_id)
+            .ok_or(ReviewError::Stale)?;
+        // SAFETY: valid automation object.
+        let walker = unsafe { uia.ControlViewWalker() }.map_err(|_| ReviewError::Unavailable)?;
+
+        macro_rules! in_app {
+            ($cand:expr) => {{
+                // SAFETY: read-only process ID check.
+                unsafe { ($cand).CurrentProcessId() }
+                    .ok()
+                    .and_then(|p| u32::try_from(p).ok())
+                    == Some(app.pid)
+            }};
+        }
+
+        // Pre-step check: never descend into children of a protected element.
+        let cur_password = unsafe { cur.GetCurrentPropertyValueEx(UIA_IsPasswordPropertyId, true) }
+            .ok()
+            .and_then(|v| crate::uia_bridge::password_property(&v));
+        let cur_hwnd_ok = unsafe { cur.CurrentNativeWindowHandle() }
+            .ok()
+            .is_some_and(|h| h.0.is_null() || native_window_text_allowed(h));
+        let cur_protected = cur_password == Some(true) || !cur_hwnd_ok;
+
+        let target = match direction {
+            ReviewMove::Current | ReviewMove::SyncToFocus | ReviewMove::Activate => cur,
+            ReviewMove::Parent => {
+                // SAFETY: bounded single parent step.
+                let p =
+                    unsafe { walker.GetParentElement(&cur) }.map_err(|_| ReviewError::Boundary)?;
+                if !in_app!(p) {
+                    return Err(ReviewError::Boundary);
+                }
+                p
+            }
+            ReviewMove::FirstChild => {
+                if cur_protected {
+                    return Err(ReviewError::Protected);
+                }
+                // SAFETY: bounded single child step.
+                let c = unsafe { walker.GetFirstChildElement(&cur) }
+                    .map_err(|_| ReviewError::Boundary)?;
+                if !in_app!(c) {
+                    return Err(ReviewError::Boundary);
+                }
+                c
+            }
+            ReviewMove::NextSibling => {
+                // SAFETY: bounded single sibling step.
+                let s = unsafe { walker.GetNextSiblingElement(&cur) }
+                    .map_err(|_| ReviewError::Boundary)?;
+                if !in_app!(s) {
+                    return Err(ReviewError::Boundary);
+                }
+                s
+            }
+            ReviewMove::PrevSibling => {
+                // SAFETY: bounded single sibling step.
+                let s = unsafe { walker.GetPreviousSiblingElement(&cur) }
+                    .map_err(|_| ReviewError::Boundary)?;
+                if !in_app!(s) {
+                    return Err(ReviewError::Boundary);
+                }
+                s
+            }
+            ReviewMove::NextObject => {
+                // Bounded pre-order next: FirstChild (never into protected) -> NextSibling -> climb ancestors.
+                let first_child = if !cur_protected {
+                    unsafe { walker.GetFirstChildElement(&cur) }
+                        .ok()
+                        .filter(|c| in_app!(c))
+                } else {
+                    None
+                };
+                if let Some(c) = first_child {
+                    c
+                } else if let Ok(s) = unsafe { walker.GetNextSiblingElement(&cur) } {
+                    if in_app!(s) {
+                        s
+                    } else {
+                        return Err(ReviewError::Boundary);
+                    }
+                } else {
+                    let mut anc = cur;
+                    let mut found = None;
+                    for _ in 0..24 {
+                        let Ok(p) = (unsafe { walker.GetParentElement(&anc) }) else {
+                            break;
+                        };
+                        if !in_app!(p) {
+                            break;
+                        }
+                        if let Ok(ns) = unsafe { walker.GetNextSiblingElement(&p) } {
+                            if in_app!(ns) {
+                                found = Some(ns);
+                                break;
+                            }
+                        }
+                        anc = p;
+                    }
+                    found.ok_or(ReviewError::Boundary)?
+                }
+            }
+            ReviewMove::PrevObject => {
+                // Bounded reverse pre-order: PrevSibling's deepest LastChild (max 24), else Parent.
+                if let Ok(mut prev) = unsafe { walker.GetPreviousSiblingElement(&cur) } {
+                    if !in_app!(prev) {
+                        return Err(ReviewError::Boundary);
+                    }
+                    for _ in 0..24 {
+                        let pw = unsafe {
+                            prev.GetCurrentPropertyValueEx(UIA_IsPasswordPropertyId, true)
+                        }
+                        .ok()
+                        .and_then(|v| crate::uia_bridge::password_property(&v));
+                        if pw == Some(true) {
+                            break;
+                        }
+                        match unsafe { walker.GetLastChildElement(&prev) } {
+                            Ok(last) if in_app!(last) => prev = last,
+                            _ => break,
+                        }
+                    }
+                    prev
+                } else {
+                    let p = unsafe { walker.GetParentElement(&cur) }
+                        .map_err(|_| ReviewError::Boundary)?;
+                    if !in_app!(p) {
+                        return Err(ReviewError::Boundary);
+                    }
+                    p
+                }
+            }
+        };
+
+        // Pre-read privacy check BEFORE reading Name/Value/Description.
+        let control_type =
+            unsafe { target.GetCurrentPropertyValueEx(UIA_ControlTypePropertyId, true) }
+                .ok()
+                .and_then(|v| i32::try_from(&v).ok())
+                .unwrap_or(0);
+        let password_opt =
+            unsafe { target.GetCurrentPropertyValueEx(UIA_IsPasswordPropertyId, true) }
+                .ok()
+                .and_then(|v| crate::uia_bridge::password_property(&v));
+        let hwnd_ok = unsafe { target.CurrentNativeWindowHandle() }
+            .ok()
+            .is_some_and(|h| h.0.is_null() || native_window_text_allowed(h));
+        let sensitive = control_type == UIA_EditControlTypeId.0
+            || control_type == UIA_ComboBoxControlTypeId.0
+            || control_type == UIA_DocumentControlTypeId.0;
+        let rid = crate::uia_bridge::runtime_id(&target).ok_or(ReviewError::Stale)?;
+        let native_id = hash_runtime_id(&rid);
+        if password_opt == Some(true) || !hwnd_ok || (sensitive && password_opt != Some(false)) {
+            return Ok(ReviewObject {
+                id: ReviewObjectId {
+                    app_pid: app.pid,
+                    launch_epoch_ms: app.launch_epoch_ms,
+                    native_id,
+                    runtime_id: rid,
+                },
+                role: Role::Edit,
+                name: None,
+                value: None,
+                description: None,
+                states: NodeStates::default(),
+                position_in_set: None,
+                is_protected: true,
+                actionable: false,
+                has_children: false,
+            }
+            .sanitized());
+        }
+        let prop_str = |id| -> Option<String> {
+            unsafe { target.GetCurrentPropertyValueEx(id, true) }
+                .ok()
+                .and_then(|v| BSTR::try_from(&v).ok())
+                .map(|b| b.to_string())
+                .filter(|s| !s.trim().is_empty())
+        };
+        let prop_int = |id| -> Option<i32> {
+            unsafe { target.GetCurrentPropertyValueEx(id, true) }
+                .ok()
+                .and_then(|v| i32::try_from(&v).ok())
+        };
+        let prop_bool = |id| -> Option<bool> {
+            unsafe { target.GetCurrentPropertyValueEx(id, true) }
+                .ok()
+                .and_then(|v| bool::try_from(&v).ok())
+        };
+
+        let name = prop_str(UIA_NamePropertyId);
+        let value = if crate::uia_bridge::text_acquisition_allowed(&target) {
+            prop_str(UIA_ValueValuePropertyId)
+        } else {
+            None
+        };
+        let description =
+            prop_str(UIA_FullDescriptionPropertyId).or_else(|| prop_str(UIA_HelpTextPropertyId));
+        let uia_node = okur_windows_model::uia_snapshot::UiaNode {
+            control_type,
+            aria_role: prop_str(UIA_AriaRolePropertyId),
+            heading_level: prop_int(UIA_HeadingLevelPropertyId),
+            is_enabled: prop_bool(UIA_IsEnabledPropertyId).unwrap_or(true),
+            ..Default::default()
+        };
+        let role = okur_windows_model::uia_snapshot::to_aom(&uia_node).role;
+        let checked = match prop_int(UIA_ToggleToggleStatePropertyId) {
+            Some(0) => Some(false),
+            Some(1) => Some(true),
+            _ => None,
+        };
+        let expanded = match prop_int(UIA_ExpandCollapseExpandCollapseStatePropertyId) {
+            Some(0) => Some(false),
+            Some(1) | Some(2) => Some(true),
+            _ => None,
+        };
+        let selected = prop_bool(UIA_SelectionItemIsSelectedPropertyId);
+        let pos = match (
+            prop_int(UIA_PositionInSetPropertyId).filter(|&v| v > 0),
+            prop_int(UIA_SizeOfSetPropertyId).filter(|&v| v > 0),
+        ) {
+            (Some(p), Some(s)) => Some((p as usize, s as usize)),
+            _ => None,
+        };
+        let actionable = prop_bool(UIA_IsInvokePatternAvailablePropertyId) == Some(true)
+            || prop_bool(UIA_IsTogglePatternAvailablePropertyId) == Some(true)
+            || prop_bool(UIA_IsSelectionItemPatternAvailablePropertyId) == Some(true);
+        let has_children = unsafe { walker.GetFirstChildElement(&target) }.is_ok();
+        let states = NodeStates {
+            focused: prop_bool(UIA_HasKeyboardFocusPropertyId).unwrap_or(false),
+            disabled: !uia_node.is_enabled,
+            checked,
+            selected,
+            expanded,
+            ..NodeStates::default()
+        };
+        Ok(ReviewObject {
+            id: ReviewObjectId {
+                app_pid: app.pid,
+                launch_epoch_ms: app.launch_epoch_ms,
+                native_id,
+                runtime_id: rid,
+            },
+            role,
+            name,
+            value,
+            description,
+            states,
+            position_in_set: pos,
+            is_protected: false,
+            actionable,
+            has_children,
+        }
+        .sanitized())
+    }
+
+    fn activate(
+        &mut self,
+        app: &AppIdentity,
+        target: &ReviewObjectId,
+    ) -> Result<bool, ReviewError> {
+        crate::com::init_mta();
+        let fg = self.verify_app_and_fg(app)?;
+        if target.app_pid != app.pid
+            || target.launch_epoch_ms != app.launch_epoch_ms
+            || target.runtime_id.is_empty()
+        {
+            return Err(ReviewError::Stale);
+        }
+        self.count_call();
+        let uia = crate::uia_capture::automation().map_err(|_| ReviewError::Unavailable)?;
+        // SAFETY: valid live HWND owned by app.pid.
+        let root_el = unsafe { uia.ElementFromHandle(fg) }.map_err(|_| ReviewError::Stale)?;
+        let el = crate::uia_bridge::find_by_runtime_id(&uia, &root_el, &target.runtime_id)
+            .ok_or(ReviewError::Stale)?;
+        // Pre-action privacy check.
+        let password_opt = unsafe { el.GetCurrentPropertyValueEx(UIA_IsPasswordPropertyId, true) }
+            .ok()
+            .and_then(|v| crate::uia_bridge::password_property(&v));
+        let hwnd_ok = unsafe { el.CurrentNativeWindowHandle() }
+            .ok()
+            .is_some_and(|h| h.0.is_null() || native_window_text_allowed(h));
+        if password_opt == Some(true) || !hwnd_ok {
+            return Err(ReviewError::Protected);
+        }
+        let _ = self.verify_app_and_fg(app)?;
+        Ok(crate::uia_bridge::do_default_action(&el).is_ok())
     }
 }
 

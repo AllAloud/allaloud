@@ -263,7 +263,8 @@ fn push_plain_radios(
     y + i16::try_from(options.len()).unwrap_or(0) * 12
 }
 
-/// A note: its label above it, then the read-only text the user can Tab to, a few lines high.
+/// A note: its label above it, then the read-only text the user can Tab to, compactly sized
+/// with vertical scroll so rich dialogs remain comfortably on screen.
 /// Returns where the next control goes.
 fn push_note(items: &mut Vec<Item>, id: u16, label: &str, (x, y, cx): (i16, i16, i16)) -> i16 {
     items.push(Item {
@@ -290,11 +291,11 @@ fn push_note(items: &mut Vec<Item>, id: u16, label: &str, (x, y, cx): (i16, i16,
         x,
         y: y + 10,
         cx,
-        cy: 36,
+        cy: 26,
         id,
         text: String::new(),
     });
-    y + 10 + 36 + ROW_GAP
+    y + 10 + 26 + ROW_GAP
 }
 
 fn read_only_text(x: i16, y: i16, cx: i16, id: u16) -> Item {
@@ -738,16 +739,58 @@ fn push_labelled(
     y + height + ROW_GAP
 }
 
+fn is_footer_button_id(id: &str) -> bool {
+    matches!(id, "ok" | "cancel" | "apply" | "reset_defaults" | "close")
+}
+
+fn button_sized(
+    id: u16,
+    text: &str,
+    default: bool,
+    first: bool,
+    (x, y, cx): (i16, i16, i16),
+) -> Item {
+    let mut item = button(id, text, default, first, (x, y));
+    item.cx = cx;
+    item
+}
+
 fn form_layout(dialog: &DialogSpec) -> Layout {
     let mut items = Vec::new();
     let mut ids = Vec::new();
-    let mut buttons = Vec::new();
+    let mut footer_buttons = Vec::new();
+    let mut inline_buttons: Vec<(u16, String, bool)> = Vec::new();
     let mut y = MARGIN;
     // The open group: its item's index, and where it starts.
     let mut group: Option<(usize, i16)> = None;
     let inner_left = MARGIN + 6;
     let inner_right = WIDTH - MARGIN - 6;
-    let close = |items: &mut Vec<Item>, group: &mut Option<(usize, i16)>, y: &mut i16| {
+
+    let flush_inline_buttons = |items: &mut Vec<Item>,
+                                inline: &mut Vec<(u16, String, bool)>,
+                                left: i16,
+                                right: i16,
+                                y: &mut i16| {
+        if inline.is_empty() {
+            return;
+        }
+        let col_gap: i16 = 4;
+        let col_w = ((right - left - col_gap) / 2).max(BUTTON_WIDTH);
+        for chunk in inline.chunks(2) {
+            for (col, (id, text, default)) in chunk.iter().enumerate() {
+                let x = left + i16::try_from(col).unwrap_or(0) * (col_w + col_gap);
+                items.push(button_sized(*id, text, *default, col == 0, (x, *y, col_w)));
+            }
+            *y += BUTTON_HEIGHT + ROW_GAP;
+        }
+        inline.clear();
+    };
+
+    let close = |items: &mut Vec<Item>,
+                 inline: &mut Vec<(u16, String, bool)>,
+                 group: &mut Option<(usize, i16)>,
+                 y: &mut i16| {
+        flush_inline_buttons(items, inline, inner_left, inner_right, y);
         if let Some((index, top)) = group.take() {
             *y += 2;
             if let Some(item) = items.get_mut(index) {
@@ -764,9 +807,12 @@ fn form_layout(dialog: &DialogSpec) -> Layout {
         } else {
             (MARGIN, WIDTH - MARGIN)
         };
+        if !matches!(control.kind, ControlKind::Button { .. }) {
+            flush_inline_buttons(&mut items, &mut inline_buttons, left, right, &mut y);
+        }
         match &control.kind {
             ControlKind::Group => {
-                close(&mut items, &mut group, &mut y);
+                close(&mut items, &mut inline_buttons, &mut group, &mut y);
                 group = Some((items.len(), y));
                 items.push(Item {
                     class: Class::Button,
@@ -826,7 +872,7 @@ fn form_layout(dialog: &DialogSpec) -> Layout {
                     + ROW_GAP;
             }
             ControlKind::Radios { options, .. } => {
-                close(&mut items, &mut group, &mut y);
+                close(&mut items, &mut inline_buttons, &mut group, &mut y);
                 y = push_radios(
                     &mut items,
                     index,
@@ -843,20 +889,51 @@ fn form_layout(dialog: &DialogSpec) -> Layout {
             | ControlKind::Tree { .. }
             | ControlKind::Table { .. } => {}
             ControlKind::Button { default } => {
-                buttons.push((id, control.label.clone(), *default));
+                if group.is_some() && !is_footer_button_id(&control.id) {
+                    inline_buttons.push((id, control.label.clone(), *default));
+                } else {
+                    footer_buttons.push((id, control.label.clone(), *default));
+                }
             }
         }
     }
-    close(&mut items, &mut group, &mut y);
-    if !buttons.is_empty() {
+    close(&mut items, &mut inline_buttons, &mut group, &mut y);
+    if !footer_buttons.is_empty() {
         y += 3;
-        let count = i16::try_from(buttons.len()).unwrap_or(1);
-        let mut x = WIDTH - MARGIN - count * BUTTON_WIDTH - (count - 1) * 4;
-        for (n, (id, text, default)) in buttons.into_iter().enumerate() {
-            items.push(button(id, &text, default, n == 0, (x, y)));
-            x += BUTTON_WIDTH + 4;
+        let max_row_w = WIDTH - 2 * MARGIN;
+        let gap: i16 = 4;
+        // Partition footer buttons into right-aligned rows that NEVER overflow left of MARGIN.
+        let mut rows: Vec<Vec<(u16, String, bool, i16)>> = Vec::new();
+        let mut cur_row: Vec<(u16, String, bool, i16)> = Vec::new();
+        let mut cur_w: i16 = 0;
+        for (id, text, default) in footer_buttons {
+            let visible_chars = text.chars().filter(|&c| c != '&').count();
+            let needed = i16::try_from(visible_chars * 4 + 14).unwrap_or(BUTTON_WIDTH);
+            let w = BUTTON_WIDTH.max(needed).min(max_row_w);
+            let add_w = if cur_row.is_empty() { w } else { gap + w };
+            if !cur_row.is_empty() && cur_w + add_w > max_row_w {
+                rows.push(cur_row);
+                cur_row = vec![(id, text, default, w)];
+                cur_w = w;
+            } else {
+                cur_row.push((id, text, default, w));
+                cur_w += add_w;
+            }
         }
-        y += BUTTON_HEIGHT;
+        if !cur_row.is_empty() {
+            rows.push(cur_row);
+        }
+        for row in rows {
+            let row_w: i16 = row.iter().map(|b| b.3).sum::<i16>()
+                + gap * i16::try_from(row.len().saturating_sub(1)).unwrap_or(0);
+            let mut x = (WIDTH - MARGIN - row_w).max(MARGIN);
+            for (n, (id, text, default, w)) in row.into_iter().enumerate() {
+                items.push(button_sized(id, &text, default, n == 0, (x, y, w)));
+                x += w + gap;
+            }
+            y += BUTTON_HEIGHT + ROW_GAP;
+        }
+        y -= ROW_GAP;
     }
     Layout {
         width: WIDTH,
@@ -1491,5 +1568,101 @@ mod tests {
             words.get(first + 10..first + 14),
             Some(&[100u16, 0, 0xFFFF, 0x0080][..])
         );
+    }
+
+    #[test]
+    fn control_center_inline_and_footer_buttons_stay_onscreen_and_non_overlapping() {
+        let spec = DialogSpec {
+            id: 42,
+            title: "AllAloud Control Center".into(),
+            controls: vec![
+                control("runtime.group", "Session", ControlKind::Group),
+                control(
+                    "runtime.status",
+                    "Status:",
+                    ControlKind::Text {
+                        text: "Off (Inactive)".into(),
+                    },
+                ),
+                control(
+                    "runtime.recheck_readiness",
+                    "Re-check Permissions & Voices",
+                    ControlKind::Button { default: false },
+                ),
+                control(
+                    "runtime.test_voice",
+                    "Test Voice",
+                    ControlKind::Button { default: false },
+                ),
+                control(
+                    "runtime.start_session",
+                    "Start AllAloud Session",
+                    ControlKind::Button { default: false },
+                ),
+                control(
+                    "runtime.stop_session",
+                    "Stop Session",
+                    ControlKind::Button { default: false },
+                ),
+                control(
+                    "runtime.emergency_stop",
+                    "Emergency Stop (Fail-Open)",
+                    ControlKind::Button { default: false },
+                ),
+                control(
+                    "runtime.command_reference",
+                    "Command Reference",
+                    ControlKind::Button { default: false },
+                ),
+                control(
+                    "reset_defaults",
+                    "Reset to Defaults",
+                    ControlKind::Button { default: false },
+                ),
+                control("apply", "&Apply", ControlKind::Button { default: false }),
+                control("cancel", "Cancel", ControlKind::Button { default: false }),
+                control("ok", "OK", ControlKind::Button { default: true }),
+            ],
+            keys: Vec::new(),
+        };
+        let layout = layout(&spec);
+        let push_buttons: Vec<&Item> = layout
+            .items
+            .iter()
+            .filter(|i| {
+                i.class == Class::Button
+                    && matches!(i.style & 0xF, BS_PUSHBUTTON | BS_DEFPUSHBUTTON)
+            })
+            .collect();
+        assert_eq!(push_buttons.len(), 10);
+        for btn in &push_buttons {
+            assert!(
+                btn.x >= MARGIN,
+                "button {:?} placed off-screen left at x={}",
+                btn.text,
+                btn.x
+            );
+            assert!(
+                btn.x + btn.cx <= WIDTH - MARGIN,
+                "button {:?} overflows right edge: x={} cx={}",
+                btn.text,
+                btn.x,
+                btn.cx
+            );
+            assert!(btn.y >= MARGIN && btn.y + btn.cy <= layout.height);
+        }
+        // Verify zero overlap among all push buttons.
+        for (i, a) in push_buttons.iter().enumerate() {
+            for b in push_buttons.iter().skip(i + 1) {
+                let overlap_x = a.x < b.x + b.cx && b.x < a.x + a.cx;
+                let overlap_y = a.y < b.y + b.cy && b.y < a.y + a.cy;
+                assert!(
+                    !(overlap_x && overlap_y),
+                    "buttons {:?} and {:?} overlap",
+                    a.text,
+                    b.text
+                );
+            }
+        }
     }
 }

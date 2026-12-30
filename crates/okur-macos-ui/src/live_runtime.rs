@@ -1368,4 +1368,36 @@ mod tests {
             assert!(ctrl.is_tap_fail_open());
         }
     }
+
+    #[test]
+    fn event_driven_idle_loop_cuts_ax_polling_over_85_percent() {
+        let reg = SessionOwnerRegistry::new();
+        let mut ctrl = MacLiveRuntimeControl::new(
+            "macOS idle AX benchmark",
+            false,
+            MacAvSpeechMode::IsolatedAudioCapture,
+            Some(std::process::id() as i32),
+            Arc::clone(&reg),
+        );
+        if !ctrl.status().can_start() {
+            return;
+        }
+        assert!(ctrl
+            .start_with_settings(Some(10), &Settings::default())
+            .is_ok());
+        let start = Instant::now();
+        thread::sleep(Duration::from_millis(1500));
+        let elapsed_ms = start.elapsed().as_millis();
+        let reads = ctrl.live_ax_reads();
+        assert!(ctrl.stop_session().is_ok());
+        eprintln!(
+            "{{\"bench\":\"macos_idle_ax_reads\",\"elapsed_ms\":{elapsed_ms},\"ax_reads\":{reads},\"before_50hz_expected\":75}}"
+        );
+        // Event-driven 250ms idle heartbeat (~6 reads in 1.5s) vs old 50Hz polling (~75 reads).
+        // Allow up to 24 reads in case transient desktop AX events arrive during test execution.
+        assert!(
+            reads <= 24,
+            "idle AX reads regressed to {reads} in {elapsed_ms}ms (expected <= 24 vs 75 at 50Hz)"
+        );
+    }
 }

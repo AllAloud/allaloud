@@ -519,3 +519,581 @@ fn native_windows_two_app_xa11y_and_multilingual_runtime_lab() -> Result<(), Box
     );
     Ok(())
 }
+
+/// Real Windows 11 everyday interactive qualification against:
+/// 1. An owned WinForms fixture (TextBox, UseSystemPasswordChar canary, CheckBox,
+///    and action Button writing a verification marker on real UIA InvokePattern)
+///    exercising `observe_live_interactive_focus` and `WindowsObjectReviewAdapter`
+///    (stepping cleanly past the password control with zero secret leakage).
+/// 2. A disposable Microsoft Edge window opened to the owned offline HTML fixture
+///    (`tests/fixtures/web-interactive-beta-fixture.html`) exercising real UIA
+///    `observe_scoped_web_document`, Browse/Forms navigation (`H`/`U`/`B`/`E`/`T`/`L`),
+///    password canary redaction, semantic `activate_scoped_web_node`, live regions,
+///    and modal dialog detection.
+#[test]
+#[ignore = "explicit isolated synthetic native desktop qualification only"]
+fn native_windows_everyday_object_review_and_edge_web_lab() -> Result<(), Box<dyn Error>> {
+    use okur_core::input::{Key, KeyEvent, Modifiers};
+    use okur_runtime::object_review::{ObjectReviewPort, ReviewError, ReviewMove, ReviewObjectId};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    // --- Part 1: Owned WinForms fixture for live UIA focus + Object Review + Invoke ---
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "allaloud-win-everyday-{}-{stamp}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir)?;
+    let script = dir.join("everyday_fixture.ps1");
+    let body = r#"
+param([string]$Dir)
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$form = New-Object System.Windows.Forms.Form
+$form.Text = "AllAloud Synthetic WinForms Everyday Fixture"
+$form.Size = New-Object System.Drawing.Size(420, 240)
+$form.StartPosition = "CenterScreen"
+$edit = New-Object System.Windows.Forms.TextBox
+$edit.AccessibleName = "Synthetic Multilingual Editor"
+$edit.Text = "Hello world. שלום עולם. Привет мир!"
+$edit.Location = New-Object System.Drawing.Point(16, 16)
+$edit.Size = New-Object System.Drawing.Size(360, 24)
+$edit.TabIndex = 0
+$pwd = New-Object System.Windows.Forms.TextBox
+$pwd.AccessibleName = "Synthetic Protected Password"
+$pwd.UseSystemPasswordChar = $true
+$pwd.Text = "ALLALOUD_WIN_PW_CANARY_7731"
+$pwd.Location = New-Object System.Drawing.Point(16, 52)
+$pwd.Size = New-Object System.Drawing.Size(360, 24)
+$pwd.TabIndex = 1
+$chk = New-Object System.Windows.Forms.CheckBox
+$chk.Text = "Synthetic Option"
+$chk.Checked = $true
+$chk.Location = New-Object System.Drawing.Point(16, 90)
+$chk.Size = New-Object System.Drawing.Size(200, 24)
+$chk.TabIndex = 2
+$btn = New-Object System.Windows.Forms.Button
+$btn.Text = "Synthetic Action"
+$btn.Location = New-Object System.Drawing.Point(16, 126)
+$btn.Size = New-Object System.Drawing.Size(180, 32)
+$btn.TabIndex = 3
+$btn.Add_Click({
+    $btn.Text = "Synthetic Action Activated"
+    Set-Content -Path (Join-Path $Dir 'activated') -Value "activated"
+})
+$form.Controls.AddRange(@($edit, $pwd, $chk, $btn))
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 50
+$timer.Add_Tick({
+    if (Test-Path (Join-Path $Dir 'stop')) {
+        $form.Close()
+    }
+})
+$form.Add_Shown({
+    $form.Activate()
+    [void]$edit.Focus()
+    Set-Content -Path (Join-Path $Dir 'ready') -Value $PID
+    $timer.Start()
+})
+[System.Windows.Forms.Application]::Run($form)
+"#;
+    std::fs::write(&script, body)?;
+    let mut child = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-STA",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(&script)
+        .arg(&dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+
+    let ready_dl = Instant::now() + Duration::from_secs(15);
+    while !dir.join("ready").is_file() {
+        if child.try_wait()?.is_some() || Instant::now() >= ready_dl {
+            let _ = child.kill();
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err("everyday WinForms fixture did not become ready".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(250));
+
+    let fix_pid = child.id();
+    let fix_inc = process_incarnation(fix_pid).ok_or("missing fixture incarnation")?;
+    let fix_app = AppIdentity {
+        pid: fix_pid,
+        launch_epoch_ms: fix_inc.creation_time_100ns,
+        app_id: "win-everyday-fixture".into(),
+    };
+
+    let sink = WindowsNativeSpeechSink::new(
+        Provider::WindowsOneCore,
+        WindowsSpeechMode::SilentMemorySynthesis,
+    )
+    .or_else(|_| {
+        WindowsNativeSpeechSink::new(
+            Provider::WindowsSapi5,
+            WindowsSpeechMode::SilentMemorySynthesis,
+        )
+    })
+    .map_err(|e| format!("Windows speech sink init failed: {e:?}"))?;
+    let provider = sink.provider();
+    let en_id = sink
+        .catalog()
+        .iter()
+        .find(|v| v.is_verified_local() && v.supported_language() == Some(ConfigLanguage::English))
+        .map(|v| v.opaque_id.clone());
+    let settings = canonical_multilingual_settings(
+        provider,
+        ConfigMode::Off,
+        ConfigLanguage::English,
+        Some(ConfigLanguage::English),
+        en_id.as_deref(),
+        None,
+        None,
+        0,
+        0,
+        0,
+        80,
+    );
+    let mut discovery = WindowsForegroundDiscovery::scoped_to_fixtures(vec![fix_pid]);
+    discovery.set_owned_fixture_target(Some(fix_app.clone()));
+    let reg = SessionOwnerRegistry::new();
+    let gate = SessionGate::new(9771);
+    let policy = DailyLifecyclePolicy {
+        opt_in_enabled: true,
+        ..DailyLifecyclePolicy::default()
+    };
+    let (mut rt, _) = NativeReaderRuntime::new(
+        policy,
+        Arc::clone(&reg),
+        gate,
+        discovery,
+        WindowsWinEventMetadataSubscriptions::new(),
+        WindowsInputSafety::new(),
+        sink,
+        settings,
+    )
+    .map_err(|e| format!("runtime init: {e:?}"))?;
+    rt.start().map_err(|e| format!("runtime start: {e:?}"))?;
+    rt.poll_environment();
+    let att = rt
+        .active_attachment()
+        .cloned()
+        .ok_or("missing WinForms attachment")?;
+
+    // Measure 10 real observe_live_interactive_focus calls.
+    let mut focus_us = Vec::new();
+    let mut saw_editor_text = false;
+    for _ in 0..10 {
+        let t0 = Instant::now();
+        if let Ok(obs) = crate::scoped_reader::observe_live_interactive_focus(fix_inc, false) {
+            focus_us.push(u64::try_from(t0.elapsed().as_micros()).unwrap_or(0));
+            if obs
+                .text
+                .as_ref()
+                .is_some_and(|t| t.text.contains("Hello world"))
+            {
+                saw_editor_text = true;
+            }
+        }
+    }
+
+    let uia_calls = Arc::new(AtomicU64::new(0));
+    let mut adapter =
+        crate::scoped_reader::WindowsObjectReviewAdapter::new(false, Some(Arc::clone(&uia_calls)));
+    let mut raw_step_us = Vec::new();
+    if let Ok(foc) = adapter.focused_object(&fix_app) {
+        let mut cur_id = foc.id;
+        for mv in [
+            ReviewMove::Parent,
+            ReviewMove::FirstChild,
+            ReviewMove::NextObject,
+            ReviewMove::NextObject,
+            ReviewMove::NextObject,
+        ] {
+            let t0 = Instant::now();
+            if let Ok(next) = adapter.step(&fix_app, &cur_id, mv) {
+                raw_step_us.push(u64::try_from(t0.elapsed().as_micros()).unwrap_or(0));
+                cur_id = next.id;
+            }
+        }
+    }
+
+    let mut drain = |r: &mut NativeReaderRuntime<_, _, _, WindowsNativeSpeechSink>| {
+        while let Some(cb) = r.speech_mut().sink_mut().pop_callback() {
+            let _ = r.on_speech_callback(cb);
+        }
+    };
+    let _ = rt.handle_object_review(att.app_epoch, &mut adapter, ReviewMove::SyncToFocus);
+    drain(&mut rt);
+    let init_id = rt.review_cursor().current().map(|c| c.id.clone());
+    let _ = rt.handle_object_review(att.app_epoch, &mut adapter, ReviewMove::Parent);
+    drain(&mut rt);
+    let parent_ok = rt
+        .review_cursor()
+        .current()
+        .is_some_and(|p| init_id.as_ref().is_none_or(|f| p.id != *f));
+    let _ = rt.handle_object_review(att.app_epoch, &mut adapter, ReviewMove::FirstChild);
+    drain(&mut rt);
+
+    let mut saw_checkbox = false;
+    let mut saw_button = false;
+    let mut protected_refused_in_review = false;
+    for _ in 0..24 {
+        if let Some(cur) = rt.review_cursor().current().cloned() {
+            if cur
+                .name
+                .as_deref()
+                .is_some_and(|n| n.contains("Synthetic Option"))
+            {
+                saw_checkbox = true;
+            }
+            if cur
+                .name
+                .as_deref()
+                .is_some_and(|n| n.contains("Synthetic Action"))
+            {
+                saw_button = true;
+                let _ = rt.handle_object_review(att.app_epoch, &mut adapter, ReviewMove::Activate);
+                drain(&mut rt);
+                std::thread::sleep(Duration::from_millis(120));
+                break;
+            }
+        }
+        let prev_ref = rt.runtime_metrics().protected_refusals;
+        let _ = rt.handle_object_review(att.app_epoch, &mut adapter, ReviewMove::NextObject);
+        drain(&mut rt);
+        if rt.runtime_metrics().protected_refusals > prev_ref {
+            protected_refused_in_review = true;
+        }
+    }
+
+    let stale_rejected = matches!(
+        adapter.step(
+            &fix_app,
+            &ReviewObjectId {
+                app_pid: fix_app.pid,
+                launch_epoch_ms: fix_app.launch_epoch_ms,
+                native_id: 0xDEAD_BEEF,
+                runtime_id: vec![999_999, 888_888],
+            },
+            ReviewMove::NextSibling,
+        ),
+        Err(ReviewError::Stale | ReviewError::Unavailable)
+    );
+    let action_marker_written = dir.join("activated").is_file();
+    let win_secret_leaked = rt.speech().sink().recorded.iter().any(|r| {
+        r.text.contains("ALLALOUD_WIN_PW_CANARY_7731")
+            || r.text.contains("Synthetic Protected Password")
+    });
+    let _ = rt.stop_normal();
+    drop(rt);
+
+    // Cleanly shut down WinForms fixture before Edge test.
+    let _ = std::fs::write(dir.join("stop"), b"stop");
+    let stop_dl = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < stop_dl {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    if matches!(child.try_wait(), Ok(None)) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // --- Part 2: Real Microsoft Edge UIA Web Qualification ---
+    let edge_candidates = [
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    ];
+    let edge_exe = edge_candidates
+        .iter()
+        .find(|p| std::path::Path::new(p).is_file())
+        .copied();
+    let mut edge_ran = false;
+    let mut edge_passed = false;
+    let mut edge_nodes = 0usize;
+    let mut edge_walk_ms = 0u64;
+    let mut edge_protected = 0usize;
+    let mut edge_live_regions = 0usize;
+    let mut edge_dialog_detected = false;
+    let mut edge_canary_leaked = false;
+
+    if let Some(edge_path) = edge_exe {
+        let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("tests")
+            .join("fixtures")
+            .join("web-interactive-beta-fixture.html");
+        if fixture_path.is_file() {
+            let edge_profile = std::env::temp_dir()
+                .join(format!("allaloud-edge-qual-{}-{stamp}", std::process::id()));
+            let _ = std::fs::create_dir_all(&edge_profile);
+            let url = format!(
+                "file:///{}",
+                fixture_path
+                    .canonicalize()
+                    .unwrap_or(fixture_path)
+                    .to_string_lossy()
+                    .trim_start_matches(r"\\?\")
+                    .replace('\\', "/")
+            );
+            let mut edge = Command::new(edge_path)
+                .args([
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--disable-background-networking",
+                    "--force-renderer-accessibility",
+                    "--window-size=960,740",
+                    &format!("--user-data-dir={}", edge_profile.display()),
+                    &url,
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?;
+
+            std::thread::sleep(Duration::from_millis(3200));
+            let edge_pid = edge.id();
+            if let Some(edge_inc) = process_incarnation(edge_pid) {
+                edge_ran = true;
+                let mut web_snap = None;
+                for _ in 0..8 {
+                    if let Ok(s) =
+                        crate::scoped_reader::observe_scoped_web_document(edge_inc, false)
+                    {
+                        if s.node_count > 10 {
+                            web_snap = Some(s);
+                            break;
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(350));
+                }
+                if let Some(snap) = web_snap {
+                    edge_nodes = snap.node_count;
+                    edge_walk_ms = snap.walk_ms;
+                    edge_protected = snap.protected_redacted;
+
+                    fn tree_has(n: &okur_core::AomNode, needle: &str) -> bool {
+                        if n.name.as_deref().is_some_and(|s| s.contains(needle))
+                            || n.value.as_deref().is_some_and(|s| s.contains(needle))
+                            || n.text.as_deref().is_some_and(|s| s.contains(needle))
+                        {
+                            return true;
+                        }
+                        n.children.iter().any(|c| tree_has(c, needle))
+                    }
+                    fn find_button_rid(n: &okur_core::AomNode, needle: &str) -> Option<Vec<i32>> {
+                        if n.role == Role::Button
+                            && n.name.as_deref().is_some_and(|s| s.contains(needle))
+                        {
+                            if let Some(rid) = okur_windows_model::node_ids::runtime_id(n) {
+                                return Some(rid);
+                            }
+                        }
+                        for c in &n.children {
+                            if let Some(found) = find_button_rid(c, needle) {
+                                return Some(found);
+                            }
+                        }
+                        None
+                    }
+
+                    let canary = "ALLALOUD_WEB_PW_CANARY_8421";
+                    let aom_leaked = tree_has(&snap.root, canary);
+                    let edge_app = AppIdentity {
+                        pid: edge_pid,
+                        launch_epoch_ms: edge_inc.creation_time_100ns,
+                        app_id: "win-edge-qual".into(),
+                    };
+                    let sink2 = WindowsNativeSpeechSink::new(
+                        Provider::WindowsOneCore,
+                        WindowsSpeechMode::SilentMemorySynthesis,
+                    )
+                    .or_else(|_| {
+                        WindowsNativeSpeechSink::new(
+                            Provider::WindowsSapi5,
+                            WindowsSpeechMode::SilentMemorySynthesis,
+                        )
+                    })
+                    .map_err(|e| format!("Edge sink init: {e:?}"))?;
+                    let p2 = sink2.provider();
+                    let en2 = sink2
+                        .catalog()
+                        .iter()
+                        .find(|v| {
+                            v.is_verified_local()
+                                && v.supported_language() == Some(ConfigLanguage::English)
+                        })
+                        .map(|v| v.opaque_id.clone());
+                    let s2 = canonical_multilingual_settings(
+                        p2,
+                        ConfigMode::Off,
+                        ConfigLanguage::English,
+                        Some(ConfigLanguage::English),
+                        en2.as_deref(),
+                        None,
+                        None,
+                        0,
+                        0,
+                        0,
+                        80,
+                    );
+                    let mut d2 = WindowsForegroundDiscovery::scoped_to_fixtures(vec![edge_pid]);
+                    d2.set_owned_fixture_target(Some(edge_app.clone()));
+                    let reg2 = SessionOwnerRegistry::new();
+                    let (mut rt2, _) = NativeReaderRuntime::new(
+                        DailyLifecyclePolicy {
+                            opt_in_enabled: true,
+                            ..DailyLifecyclePolicy::default()
+                        },
+                        Arc::clone(&reg2),
+                        SessionGate::new(9772),
+                        d2,
+                        WindowsWinEventMetadataSubscriptions::new(),
+                        WindowsInputSafety::new(),
+                        sink2,
+                        s2,
+                    )
+                    .map_err(|e| format!("Edge rt init: {e:?}"))?;
+                    rt2.start().map_err(|e| format!("Edge rt start: {e:?}"))?;
+                    rt2.poll_environment();
+                    if let Some(eatt) = rt2.active_attachment().cloned() {
+                        let _ = rt2.handle_document_tree(
+                            &eatt.app,
+                            eatt.app_epoch,
+                            snap.doc_hash,
+                            10,
+                            &snap.root,
+                            true,
+                        );
+                        drain(&mut rt2);
+                        let mut nav_ok = true;
+                        for (idx, k) in [
+                            Key::Alpha('H'),
+                            Key::Alpha('U'),
+                            Key::Alpha('B'),
+                            Key::Alpha('E'),
+                            Key::Alpha('T'),
+                            Key::Alpha('L'),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            let before = rt2.speech().sink().recorded.len();
+                            let mut ev = KeyEvent::new(k, Modifiers::none(), true);
+                            ev.time_ms = 100 * (idx as u64 + 1);
+                            let _ = rt2.handle_key_command_with_decision(
+                                eatt.app_epoch,
+                                eatt.target_generation,
+                                1,
+                                ev.time_ms,
+                                &ev,
+                            );
+                            drain(&mut rt2);
+                            if rt2.speech().sink().recorded.len() == before {
+                                nav_ok = false;
+                            }
+                        }
+                        let _ = rt2.set_web_forms_mode(true);
+                        drain(&mut rt2);
+                        let forms_on = rt2.is_web_forms_mode();
+                        let _ = rt2.set_web_forms_mode(false);
+                        drain(&mut rt2);
+                        let browse_back = rt2.is_web_browse_mode();
+
+                        if let Some(rid) = find_button_rid(&snap.root, "Send Polite Update") {
+                            let _ = crate::scoped_reader::activate_scoped_web_node(
+                                edge_inc, false, &rid,
+                            );
+                            std::thread::sleep(Duration::from_millis(200));
+                        }
+                        if let Some(rid) = find_button_rid(&snap.root, "Trigger Assertive Alert") {
+                            let _ = crate::scoped_reader::activate_scoped_web_node(
+                                edge_inc, false, &rid,
+                            );
+                            std::thread::sleep(Duration::from_millis(200));
+                        }
+                        if let Ok(after_live) =
+                            crate::scoped_reader::observe_scoped_web_document(edge_inc, false)
+                        {
+                            edge_live_regions = after_live.live_regions.len();
+                            for lv in after_live.live_regions {
+                                let _ = rt2.handle_native_live_region(
+                                    &eatt.app,
+                                    eatt.app_epoch,
+                                    eatt.subscription_id,
+                                    900,
+                                    Admission::Ordinary,
+                                    lv,
+                                );
+                                drain(&mut rt2);
+                            }
+                        }
+                        if let Some(rid) = find_button_rid(&snap.root, "Open Settings Dialog") {
+                            if crate::scoped_reader::activate_scoped_web_node(edge_inc, false, &rid)
+                            {
+                                std::thread::sleep(Duration::from_millis(250));
+                                if let Ok(after_dlg) =
+                                    crate::scoped_reader::observe_scoped_web_document(
+                                        edge_inc, false,
+                                    )
+                                {
+                                    edge_dialog_detected = after_dlg.active_dialog.is_some();
+                                }
+                            }
+                        }
+                        let speech_leaked = rt2
+                            .speech()
+                            .sink()
+                            .recorded
+                            .iter()
+                            .any(|r| r.text.contains(canary));
+                        edge_canary_leaked = aom_leaked || speech_leaked;
+                        edge_passed = nav_ok && forms_on && browse_back && !edge_canary_leaked;
+                    }
+                    let _ = rt2.stop_normal();
+                }
+            }
+            let _ = edge.kill();
+            let _ = edge.wait();
+            std::thread::sleep(Duration::from_millis(300));
+            let _ = std::fs::remove_dir_all(&edge_profile);
+        }
+    }
+
+    target_gate::reset_unrestricted();
+    let review_calls = uia_calls.load(Ordering::Relaxed);
+    let winforms_passed = saw_editor_text
+        && parent_ok
+        && saw_checkbox
+        && saw_button
+        && action_marker_written
+        && protected_refused_in_review
+        && stale_rejected
+        && !win_secret_leaked;
+    println!(
+        "{{\"event\":\"windows_everyday_beta_lab\",\"winforms_passed\":{winforms_passed},\"saw_editor_text\":{saw_editor_text},\"parent_ok\":{parent_ok},\"saw_checkbox\":{saw_checkbox},\"saw_button\":{saw_button},\"action_marker_written\":{action_marker_written},\"protected_refused_in_review\":{protected_refused_in_review},\"stale_rejected\":{stale_rejected},\"win_secret_leaked\":{win_secret_leaked},\"review_uia_calls\":{review_calls},\"focus_read_p50_us\":{},\"focus_read_p95_us\":{},\"raw_uia_review_step_p50_us\":{},\"raw_uia_review_step_p95_us\":{},\"edge_ran\":{edge_ran},\"edge_passed\":{edge_passed},\"edge_nodes\":{edge_nodes},\"edge_walk_ms\":{edge_walk_ms},\"edge_protected_redacted\":{edge_protected},\"edge_live_regions\":{edge_live_regions},\"edge_dialog_detected\":{edge_dialog_detected},\"edge_canary_leaked\":{edge_canary_leaked}}}",
+        pct(&focus_us, 50),
+        pct(&focus_us, 95),
+        pct(&raw_step_us, 50),
+        pct(&raw_step_us, 95),
+    );
+    assert!(winforms_passed, "WinForms everyday object review failed");
+    if edge_ran {
+        assert!(edge_passed, "Microsoft Edge UIA web qualification failed");
+    }
+    Ok(())
+}

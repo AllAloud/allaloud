@@ -22,7 +22,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use okur_core::settings::multilingual::Provider;
@@ -60,6 +60,49 @@ const EVENT_OBJECT_SELECTION: u32 = 0x8006;
 const EVENT_OBJECT_NAMECHANGE: u32 = 0x800C;
 const EVENT_OBJECT_VALUECHANGE: u32 = 0x800E;
 const EVENT_OBJECT_TEXTSELECTIONCHANGED: u32 = 0x8014;
+const EVENT_OBJECT_LIVEREGIONCHANGED: u32 = 0x8019;
+
+/// Lightweight event-driven wakeup primitive shared by zero-value WinEvent
+/// callbacks, `WH_KEYBOARD_LL`, and Control Center commands so the runtime
+/// worker wakes immediately on real activity without tight 50 Hz idle polling.
+#[derive(Clone, Default)]
+pub struct WakeSignal(Arc<(Mutex<bool>, Condvar)>);
+
+impl WakeSignal {
+    pub fn new() -> Self {
+        Self(Arc::new((Mutex::new(false), Condvar::new())))
+    }
+
+    pub fn notify(&self) {
+        let (lock, cv) = &*self.0;
+        let mut notified = match lock.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        *notified = true;
+        cv.notify_one();
+    }
+
+    pub fn wait_timeout(&self, dur: Duration) -> bool {
+        let (lock, cv) = &*self.0;
+        let guard = match lock.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if *guard {
+            let mut g = guard;
+            *g = false;
+            return true;
+        }
+        let (mut guard, _) = match cv.wait_timeout(guard, dur) {
+            Ok(res) => res,
+            Err(p) => p.into_inner(),
+        };
+        let was_notified = *guard;
+        *guard = false;
+        was_notified
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DiscoveryMode {
@@ -254,6 +297,10 @@ impl WinEventMeta {
     pub fn is_text_selection(self) -> bool {
         self.event_id == EVENT_OBJECT_TEXTSELECTIONCHANGED
     }
+
+    pub fn is_live_region_changed(self) -> bool {
+        self.event_id == EVENT_OBJECT_LIVEREGIONCHANGED
+    }
 }
 
 struct WinEventRing {
@@ -261,15 +308,17 @@ struct WinEventRing {
     next_seq: u64,
     dropped: u64,
     events: VecDeque<WinEventMeta>,
+    wake: Option<WakeSignal>,
 }
 
 impl WinEventRing {
-    fn new(target_pid: u32) -> Self {
+    fn new(target_pid: u32, wake: Option<WakeSignal>) -> Self {
         Self {
             target_pid,
             next_seq: 1,
             dropped: 0,
             events: VecDeque::with_capacity(MAX_WINEVENT_RING),
+            wake,
         }
     }
 
@@ -288,6 +337,9 @@ impl WinEventRing {
             sequence: seq,
             timestamp_ms: time_ms,
         });
+        if let Some(ref w) = self.wake {
+            w.notify();
+        }
     }
 }
 
@@ -332,11 +384,11 @@ struct WinEventWorker {
 }
 
 impl WinEventWorker {
-    fn start(target_pid: u32) -> Result<Self, LifecycleFailure> {
+    fn start(target_pid: u32, wake: Option<WakeSignal>) -> Result<Self, LifecycleFailure> {
         if target_pid == 0 {
             return Err(LifecycleFailure::SubscriptionAttachFailed);
         }
-        let ring = Arc::new(Mutex::new(WinEventRing::new(target_pid)));
+        let ring = Arc::new(Mutex::new(WinEventRing::new(target_pid, wake)));
         let alive = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = mpsc::channel::<Result<u32, ()>>();
 
@@ -374,7 +426,7 @@ impl WinEventWorker {
                 let h_obj = unsafe {
                     SetWinEventHook(
                         EVENT_OBJECT_CREATE,
-                        EVENT_OBJECT_TEXTSELECTIONCHANGED,
+                        EVENT_OBJECT_LIVEREGIONCHANGED,
                         None,
                         Some(on_meta_winevent),
                         target_pid,
@@ -468,6 +520,7 @@ impl Drop for WinEventWorker {
 /// upstream `xa11y` ships `EventTargetPolicy::MetadataOnly`.
 pub struct WindowsWinEventMetadataSubscriptions {
     next_id: u64,
+    wake: Option<WakeSignal>,
     active: HashMap<u64, WinEventWorker>,
 }
 
@@ -479,8 +532,13 @@ impl Default for WindowsWinEventMetadataSubscriptions {
 
 impl WindowsWinEventMetadataSubscriptions {
     pub fn new() -> Self {
+        Self::with_wake(None)
+    }
+
+    pub fn with_wake(wake: Option<WakeSignal>) -> Self {
         Self {
             next_id: 1,
+            wake,
             active: HashMap::new(),
         }
     }
@@ -524,7 +582,7 @@ impl WindowsWinEventMetadataSubscriptions {
 
 impl PerAppSubscriptionPort for WindowsWinEventMetadataSubscriptions {
     fn attach(&mut self, app: &AppIdentity, _app_epoch: u64) -> Result<u64, LifecycleFailure> {
-        let worker = WinEventWorker::start(app.pid)?;
+        let worker = WinEventWorker::start(app.pid, self.wake.clone())?;
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1).max(1);
         self.active.insert(id, worker);
@@ -992,6 +1050,9 @@ impl NativeSpeechSink for WindowsNativeSpeechSink {
         };
         self.cancel_ack_samples_us.push(ack_us);
         self.cancel_calls = self.cancel_calls.saturating_add(1);
+        if self.mode != WindowsSpeechMode::LiveAudible {
+            self.pending_callbacks.clear();
+        }
         if let Some((stream_id, output_epoch, _)) = self.live_in_flight.take() {
             self.pending_callbacks.push_back(NativeCallback {
                 stream_id,

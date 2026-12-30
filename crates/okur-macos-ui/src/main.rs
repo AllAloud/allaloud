@@ -7,7 +7,9 @@ fn main() {
     std::process::exit(macos::run());
     #[cfg(not(target_os = "macos"))]
     {
-        eprintln!("okur-macos-ui requires a native macOS desktop; no profile was opened.");
+        eprintln!(
+            "AllAloud macOS Control Center (okur-macos-ui) requires a native macOS desktop; no profile was opened."
+        );
         std::process::exit(77);
     }
 }

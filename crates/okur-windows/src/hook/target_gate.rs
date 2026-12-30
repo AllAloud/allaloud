@@ -225,6 +225,20 @@ pub fn verify_live_target(
     }
 }
 
+/// Fast nonblocking check used by `WH_KEYBOARD_LL` when `GetGUIThreadInfo`
+/// returns a null `hwndFocus` (typical of Chromium/Edge, UWP/XAML, and Windows
+/// Start Menu single-HWND surfaces): returns `true` ONLY when `observe_live_interactive_focus`
+/// positively verified a non-protected UIA target and admitted `focus_hwnd == fg_hwnd`.
+pub fn allows_fg_as_focus(live_fg_hwnd: isize) -> bool {
+    let Ok(guard) = STATE.try_lock() else {
+        return false;
+    };
+    guard.authority == TargetAuthority::Admitted
+        && live_fg_hwnd != 0
+        && guard.fg_hwnd == live_fg_hwnd
+        && guard.focus_hwnd == live_fg_hwnd
+}
+
 /// Nonblocking generation check before executing a queued interactive command.
 pub fn verify_generation(expected_generation: u64) -> bool {
     let Ok(guard) = STATE.try_lock() else {
@@ -309,6 +323,27 @@ mod tests {
 
         set_hook_thread_generation(0);
         assert_eq!(hook_thread_generation(), None);
+        reset_unrestricted();
+    }
+
+    #[test]
+    fn allows_fg_as_focus_only_for_positively_admitted_single_hwnd_targets() {
+        let _ = revoke(TargetAuthority::UnrelatedFailOpen);
+        assert!(!allows_fg_as_focus(100));
+
+        // Distinct child HWND (100 != 200): must NOT treat fg as focus.
+        let _ = admit_target(42, 9001, 100, 200);
+        assert!(!allows_fg_as_focus(100));
+
+        // Single-HWND UIA-verified target (fg == focus == 300): allowed only for 300.
+        let _ = admit_target(42, 9001, 300, 300);
+        assert!(allows_fg_as_focus(300));
+        assert!(!allows_fg_as_focus(301));
+        assert!(!allows_fg_as_focus(0));
+
+        // Revoking immediately disallows fg-as-focus.
+        let _ = revoke(TargetAuthority::ProtectedFailOpen);
+        assert!(!allows_fg_as_focus(300));
         reset_unrestricted();
     }
 }

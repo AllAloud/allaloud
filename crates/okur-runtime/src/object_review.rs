@@ -505,6 +505,20 @@ impl ObjectReviewCursor {
                         return init;
                     }
                 }
+                if dir == ReviewMove::FirstChild
+                    && self.current.as_ref().is_some_and(|c| c.is_protected)
+                {
+                    self.metrics.protected_refusals =
+                        self.metrics.protected_refusals.saturating_add(1);
+                    return ReviewOutcome {
+                        announcement: "Protected control".to_owned(),
+                        moved: false,
+                        activated: false,
+                        recovered_stale: false,
+                        protected_refused: true,
+                        current: self.current.clone(),
+                    };
+                }
                 let Some(cur_id) = self.current.as_ref().map(|c| c.id.clone()) else {
                     return ReviewOutcome {
                         announcement: "No reviewable focus".to_owned(),
@@ -521,13 +535,17 @@ impl ObjectReviewCursor {
                         if obj.is_protected {
                             self.metrics.protected_refusals =
                                 self.metrics.protected_refusals.saturating_add(1);
+                            // Advance onto the strictly redacted placeholder (zero text/name/value,
+                            // actionable=false, has_children=false) so users can continue stepping
+                            // past a password field to reach subsequent controls instead of being trapped.
+                            self.current = Some(obj.clone());
                             return ReviewOutcome {
                                 announcement: "Protected control".to_owned(),
-                                moved: false,
+                                moved: true,
                                 activated: false,
                                 recovered_stale: false,
                                 protected_refused: true,
-                                current: self.current.clone(),
+                                current: Some(obj),
                             };
                         }
                         self.metrics.moves = self.metrics.moves.saturating_add(1);
@@ -756,8 +774,23 @@ mod tests {
                     value: Some("CANARY_REVIEW_VALUE".into()),
                     description: Some("CANARY_REVIEW_DESC".into()),
                     states: NodeStates::default(),
-                    position_in_set: Some((3, 3)),
+                    position_in_set: Some((3, 4)),
                     is_protected: true,
+                    actionable: true,
+                    has_children: false,
+                },
+            );
+            nodes.insert(
+                5,
+                ReviewObject {
+                    id: id(5),
+                    role: Role::Button,
+                    name: Some("Sign In".into()),
+                    value: None,
+                    description: None,
+                    states: NodeStates::default(),
+                    position_in_set: Some((4, 4)),
+                    is_protected: false,
                     actionable: true,
                     has_children: false,
                 },
@@ -766,13 +799,14 @@ mod tests {
             parent.insert(2, 1);
             parent.insert(3, 1);
             parent.insert(4, 1);
+            parent.insert(5, 1);
             let mut children = HashMap::new();
-            children.insert(1, vec![2, 3, 4]);
+            children.insert(1, vec![2, 3, 4, 5]);
             Self {
                 nodes,
                 parent,
                 children,
-                order: vec![1, 2, 3, 4],
+                order: vec![1, 2, 3, 4, 5],
                 focus_id: 2,
                 activated: Vec::new(),
             }
@@ -908,11 +942,20 @@ mod tests {
         assert!(out.activated);
         assert_eq!(port.activated, vec![3]);
 
-        // Moving onto protected sibling (id 4) refuses pre-read and leaks ZERO canary text.
+        // Moving onto protected sibling (id 4) refuses pre-read and leaks ZERO canary text,
+        // refuses FirstChild/Activate, AND still allows stepping past it to sibling 5 ("Sign In").
         let out = cursor.execute(&app, 1, &mut port, ReviewMove::NextSibling);
         assert!(out.protected_refused);
         assert_eq!(out.announcement, "Protected control");
         assert!(!out.announcement.contains("CANARY_REVIEW"));
+        assert!(cursor
+            .current()
+            .is_some_and(|c| c.is_protected && c.name.is_none() && c.value.is_none()));
+        let child_refused = cursor.execute(&app, 1, &mut port, ReviewMove::FirstChild);
+        assert!(child_refused.protected_refused);
+        let past_pw = cursor.execute(&app, 1, &mut port, ReviewMove::NextSibling);
+        assert!(past_pw.moved && !past_pw.protected_refused);
+        assert!(past_pw.announcement.contains("Sign In"));
 
         // Parent -> Window (id 1), then Parent boundary -> "No parent".
         let out = cursor.execute(&app, 1, &mut port, ReviewMove::Parent);

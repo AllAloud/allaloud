@@ -592,10 +592,16 @@ unsafe fn handle_keyboard(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT
             cbSize: u32::try_from(std::mem::size_of::<GUITHREADINFO>()).unwrap_or(0),
             ..GUITHREADINFO::default()
         };
-        if fg_tid == 0 || GetGUIThreadInfo(fg_tid, &mut gui).is_err() || gui.hwndFocus.0.is_null() {
+        if fg_tid == 0 || GetGUIThreadInfo(fg_tid, &mut gui).is_err() {
             return CallNextHookEx(None, ncode, wparam, lparam);
         }
-        let live_focus = gui.hwndFocus;
+        let live_focus = if !gui.hwndFocus.0.is_null() {
+            gui.hwndFocus
+        } else if super::target_gate::allows_fg_as_focus(live_fg.0 as isize) {
+            live_fg
+        } else {
+            return CallNextHookEx(None, ncode, wparam, lparam);
+        };
         let mut focus_pid: u32 = 0;
         let _ = GetWindowThreadProcessId(live_focus, Some(&mut focus_pid));
         let live_incarnation = crate::scoped_reader::process_incarnation(focus_pid)

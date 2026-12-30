@@ -66,6 +66,7 @@ const CTRL_SESSION_DURATION: &str = "runtime.session_duration";
 const CTRL_SESSION_START: &str = "runtime.start_test_session";
 const CTRL_SESSION_STOP: &str = "runtime.stop_session";
 const CTRL_SESSION_EMERGENCY: &str = "runtime.emergency_stop";
+const CTRL_COMMAND_REFERENCE: &str = "runtime.command_reference";
 
 /// Live state reported by the single opt-in runtime session controller wired
 /// into the native macOS AppKit / Windows Win32 Control & Settings UI.
@@ -832,9 +833,9 @@ impl CanonicalSettingsController {
             ));
             controls.push(control(
                 CTRL_ONBOARDING_GUIDE,
-                "How activation works",
+                "Activation",
                 ControlKind::Note {
-                    text: "Granting Accessibility permission never starts reading or keyboard capture automatically. AllAloud stays Off until you press Start Session; press Stop or Emergency Stop at any time.".into(),
+                    text: "Starts Off by default. Permissions never auto-start reading; press Start to begin or Stop / Emergency Stop anytime.".into(),
                 },
                 true,
             ));
@@ -848,7 +849,7 @@ impl CanonicalSettingsController {
             ));
             controls.push(control(
                 CTRL_READINESS_UNSUPPORTED,
-                "Safety boundaries",
+                "Safety",
                 ControlKind::Note {
                     text: readiness.unsupported_notice.clone(),
                 },
@@ -856,9 +857,9 @@ impl CanonicalSettingsController {
             ));
             controls.push(control(
                 CTRL_ONBOARDING_REMOVE,
-                "Disable & remove",
+                "Remove",
                 ControlKind::Note {
-                    text: "No login item or system service is installed. To remove AllAloud, stop any session, quit the app, and delete the extracted folder or app bundle.".into(),
+                    text: "Portable only: no login item or system service. Quit AllAloud and delete its folder to uninstall.".into(),
                 },
                 true,
             ));
@@ -931,6 +932,12 @@ impl CanonicalSettingsController {
             controls.push(control(
                 CTRL_SESSION_EMERGENCY,
                 "Emergency Stop (Fail-Open)",
+                ControlKind::Button { default: false },
+                true,
+            ));
+            controls.push(control(
+                CTRL_COMMAND_REFERENCE,
+                "Command Reference",
                 ControlKind::Button { default: false },
                 true,
             ));
@@ -1514,6 +1521,24 @@ impl CanonicalSettingsController {
                 self.status_messages(*id)
             }
             FromUi::DialogPressed { id, control }
+                if self.active == Some(*id) && control == CTRL_COMMAND_REFERENCE =>
+            {
+                let reference = command_reference_text(self.provider);
+                if let Some(ref mut readiness) = self.readiness {
+                    readiness.shortcuts_and_recovery = reference.clone();
+                }
+                self.status = reference.clone();
+                let mut msgs = self.status_messages(*id);
+                if self.readiness.is_some() {
+                    msgs.push(ToUi::DialogSet {
+                        id: *id,
+                        control: CTRL_READINESS_RECOVERY.into(),
+                        value: Value::Text(reference),
+                    });
+                }
+                msgs
+            }
+            FromUi::DialogPressed { id, control }
                 if self.active == Some(*id) && control == CTRL_RESET =>
             {
                 self.draft = Settings::default();
@@ -1546,6 +1571,23 @@ impl CanonicalSettingsController {
                 Vec::new()
             }
             _ => Vec::new(),
+        }
+    }
+}
+
+fn command_reference_text(provider: Provider) -> String {
+    match provider {
+        Provider::MacAvSpeech => {
+            "macOS Commands: Control stops speech & Say All. Ctrl+Shift+Cmd + T Title, Tab Focus, B Window, I Line, K Word, Comma Char, S Selection, A Say All. Object Review: Ctrl+Shift+Cmd + Up Parent, Down Child, Left/Right Siblings, N/V Next/Prev Object, O Current, Return Activate, Delete Sync Focus. Web (Safari/Chrome): H/1-6 Headings, U/V Links, R/Q Landmarks, F/E/B/X/C Forms, T Tables (Ctrl+Opt+Arrows Cells), L/I Lists, Enter/Space Activate or Forms mode, Esc Browse mode, Ctrl+Shift+Cmd+Z Toggle mode, Ctrl+Shift+Cmd+Esc Emergency Stop."
+                .into()
+        }
+        Provider::WindowsOneCore | Provider::WindowsSapi5 => {
+            "Windows Commands (SR = Insert or CapsLock): Control stops speech & Say All. SR + T Title, Tab Focus, B Window, Up Line, Down Say All, Shift+Down Selection, Numpad5 Word. Object Review: SR+Alt + Up Parent, Down Child, Left/Right Siblings, N/P Next/Prev Object, Space Current, Enter Activate, Backspace Sync Focus. Web (Edge): H/1-6 Headings, U/V Links, R/Q Landmarks, F/E/B/X/C Forms, T Tables (Ctrl+Alt+Arrows Cells), L/I Lists, Enter/Space Activate or Forms mode, Esc Browse mode, SR+Z Toggle mode, Ctrl+Alt+Shift+Esc Emergency Stop."
+                .into()
+        }
+        Provider::LinuxSpeechDispatcher => {
+            "Linux X11 Commands (SR = Insert or CapsLock): Control stops speech. SR + T Title, Tab Focus, Up Line, Down Say All, Shift+Down Selection. Emergency Stop restores ordinary X11 input immediately."
+                .into()
         }
     }
 }
@@ -2114,6 +2156,18 @@ mod tests {
             .controls
             .iter()
             .any(|c| c.id == CTRL_SESSION_TEST_VOICE));
+        assert!(dialog
+            .controls
+            .iter()
+            .any(|c| c.id == CTRL_COMMAND_REFERENCE));
+        // Command Reference button surfaces platform-accurate commands immediately while staying Off.
+        ctrl.event(&press(1, CTRL_COMMAND_REFERENCE));
+        assert!(ctrl.status_text().contains("macOS Commands"));
+        assert!(ctrl.status_text().contains("Object Review"));
+        assert_eq!(
+            ctrl.runtime_state(),
+            Some(RuntimeSessionControlState::Inactive)
+        );
         // Draft rate is passed directly to Test Voice before Apply.
         ctrl.event(&change(1, "voice.rate", Value::Number(5)));
         ctrl.event(&press(1, CTRL_SESSION_TEST_VOICE));

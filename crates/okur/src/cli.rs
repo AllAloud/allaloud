@@ -97,7 +97,7 @@ enum Commands {
     },
     #[cfg(windows)]
     /// Print what Windows grants this process, or another: session, desktop, account,
-    /// integrity, UI Access, elevation, the executable's signature and manifest, and Okur's
+    /// integrity, UI Access, elevation, the executable's signature and manifest, and
     /// Ease of Access registration (read only)
     Doctor {
         /// Report on this process instead (its desktop is not shown)
@@ -105,7 +105,7 @@ enum Commands {
         pid: Option<u32>,
     },
     #[cfg(windows)]
-    /// Ask the Okur running on this desktop to quit, without its question
+    /// Ask the AllAloud (okur) instance running on this desktop to quit cleanly
     Quit,
     #[cfg(windows)]
     /// Benign isolated preflight only: no reader, hooks, speech or profile writes.

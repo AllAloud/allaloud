@@ -476,6 +476,10 @@ fn run_headless_check() -> i32 {
                     && dialog
                         .controls
                         .iter()
+                        .any(|c| c.id == "runtime.command_reference")
+                    && dialog
+                        .controls
+                        .iter()
                         .any(|c| c.id == "runtime.emergency_stop");
             }
             wire_ok = wire.incoming(show).is_ok();

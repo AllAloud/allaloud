@@ -30,14 +30,23 @@ Keep Narrator, NVDA, or JAWS available independently at all times.
      still Off, and press "Start AllAloud Session" (defaults to Continuous
      until Stop; 15s/30s/60s bounded limits are also available). You will hear
      "AllAloud started".
-   - Try navigating the Start Menu (Win), Taskbar, File Explorer, and app menus
-     (Alt -> File / Edit / View), then open Notepad, type (Typing Echo), arrow
-     through characters/words/lines, select with Shift+Arrows, and delete with
-     Backspace/Delete.
-   - Shortcuts: Control interrupts speech, Insert/CapsLock+T Title, +Tab Focus,
-     +Up Say Line, +Shift+Down Selection, +Down Say All, Ctrl+Alt+Shift+Esc
-     (or Insert+Shift+Esc) Emergency Stop. Passwords & UAC/secure desktops stay
-     strictly silent and fail-open.
+   - Try navigating the Start Menu (Win), Taskbar, File Explorer, app menus
+     (Alt -> File / Edit / View), Notepad (typing with Typing Echo, arrows,
+     Ctrl+Arrows words/paragraphs, Shift+Arrows selection, Backspace/Delete),
+     and web pages in Microsoft Edge (headings H/1-6, links U/V, landmarks R/Q,
+     forms F, edits E, buttons B, tables T, lists L, Ctrl+Alt+Arrows table
+     cells, Enter/Space to activate or enter Forms mode, Escape for Browse mode).
+   - Reading & Object-Review Shortcuts (SR = Insert or CapsLock; press
+     "Command Reference" in Control Center at any time):
+       Control                        Interrupt speech & Say All immediately
+       SR + T / Tab / B               Read window title / focus / window
+       SR + Up / Shift+Down / Down    Read line / selection / Say All
+       SR + Alt + Arrows              Review parent (Up), child (Down), siblings
+       SR + Alt + N / P / Space       Next object / Previous object / Current
+       SR + Alt + Enter / Backspace   Activate reviewed object / Sync to focus
+       SR + Z / F1                    Toggle Browse/Forms mode / Spoken help
+       Ctrl+Alt+Shift+Esc (or SR+Shift+Esc)  Emergency Stop (fail-open)
+     Passwords and UAC/secure desktops stay strictly silent and fail-open.
    - Press "Stop Session" or "Emergency Stop (Fail-Open)" at any time to release
      input and speech immediately.
    - Benign preflight verification remains available via

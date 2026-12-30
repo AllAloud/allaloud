@@ -6,9 +6,18 @@
 @interface AABetaFixture : NSObject <NSApplicationDelegate>
 @property(nonatomic, strong) NSWindow *window;
 @property(nonatomic, copy) NSString *mode;
+@property(nonatomic, strong) NSButton *actionButton;
 @end
 
 @implementation AABetaFixture
+- (void)onSyntheticAction:(id)sender {
+    (void)sender;
+    self.actionButton.title = @"Synthetic Action Activated";
+    NSString *actPath = NSProcessInfo.processInfo.environment[@"ALLALOUD_MAC_ACTION_FILE"];
+    if (actPath.length > 0) {
+        [@"activated\n" writeToFile:actPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+}
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     (void)notification;
     BOOL isBoard = [self.mode isEqualToString:@"b"];
@@ -41,8 +50,9 @@
     check.state = NSControlStateValueOn;
     [view addSubview:check];
 
-    NSButton *btn = [NSButton buttonWithTitle:@"Synthetic Action" target:nil action:nil];
-    btn.frame = NSMakeRect(260, 28, 160, 30);
+    NSButton *btn = [NSButton buttonWithTitle:@"Synthetic Action" target:self action:@selector(onSyntheticAction:)];
+    btn.frame = NSMakeRect(260, 28, 180, 30);
+    self.actionButton = btn;
     [view addSubview:btn];
 
     [self.window makeFirstResponder:text];

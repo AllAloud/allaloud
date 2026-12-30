@@ -288,8 +288,15 @@ static bool aa_emit(NSDictionary *event) {
             [self addFullWidth:row to:form];
         } else if ([kind isEqualToString:@"text"] || [kind isEqualToString:@"message"] ||
                    [kind isEqualToString:@"note"]) {
-            NSTextField *text = aa_label(aa_text(kindData[@"text"]), 12, NSFontWeightRegular);
-            text.textColor = NSColor.secondaryLabelColor;
+            BOOL prominent = [identifier isEqualToString:@"runtime.session_state"] ||
+                             [identifier isEqualToString:@"preview.status"] ||
+                             [identifier isEqualToString:@"onboarding.commands"];
+            NSTextField *text = aa_label(
+                aa_text(kindData[@"text"]),
+                prominent ? 13 : 12,
+                prominent ? NSFontWeightMedium : NSFontWeightRegular
+            );
+            text.textColor = NSColor.labelColor;
             if (label.length) text.accessibilityLabel = label;
             [self remember:text identifier:identifier kind:kind label:label enabled:YES focusable:NO];
             [self addFullWidth:text to:form];
@@ -665,6 +672,7 @@ bool aa_ui_audit_dialog_a11y(const uint8_t *bytes, size_t len, AAA11yAuditResult
                 @"runtime.emergency_stop",
                 @"runtime.recheck_readiness",
                 @"runtime.test_voice",
+                @"runtime.command_reference",
                 @"voice.default_local",
                 @"voice.rate",
                 @"voice.volume",

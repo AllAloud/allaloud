@@ -2280,13 +2280,19 @@ static AXUIElementRef aar_find_web_area(AXUIElementRef app_el, pid_t pid, NSTime
     }
     if (cur) CFRelease(cur);
 
-    // 2. Bounded BFS from focused window to locate AXWebArea (e.g. when focus is on toolbar/window).
+    // 2. Bounded container-only BFS from focused/main window to locate AXWebArea
+    // (skipping AXToolbar and leaf controls so crowded browser toolbars/tab bars
+    // never exhaust the queue before reaching Safari's AXSplitGroup -> AXScrollArea -> AXWebArea).
     AXUIElementRef win = (AXUIElementRef)aar_attr(app_el, kAXFocusedWindowAttribute);
+    if (!aar_owner(win, pid)) {
+        if (win) CFRelease(win);
+        win = (AXUIElementRef)aar_attr(app_el, kAXMainWindowAttribute);
+    }
     if (!aar_owner(win, pid)) {
         if (win) CFRelease(win);
         return NULL;
     }
-    AXUIElementRef queue[256];
+    AXUIElementRef queue[1024];
     size_t head = 0, tail = 0;
     queue[tail++] = win;
     AXUIElementRef found = NULL;
@@ -2294,17 +2300,29 @@ static AXUIElementRef aar_find_web_area(AXUIElementRef app_el, pid_t pid, NSTime
         AXUIElementRef el = queue[head++];
         CFTypeRef r = aar_attr(el, kAXRoleAttribute);
         bool is_web = aar_cfstr_eq(r, CFSTR("AXWebArea"));
+        bool is_container = is_web
+            || aar_cfstr_eq(r, CFSTR("AXWindow"))
+            || aar_cfstr_eq(r, CFSTR("AXSplitGroup"))
+            || aar_cfstr_eq(r, CFSTR("AXTabGroup"))
+            || aar_cfstr_eq(r, CFSTR("AXGroup"))
+            || aar_cfstr_eq(r, CFSTR("AXScrollArea"))
+            || aar_cfstr_eq(r, CFSTR("AXLayoutArea"))
+            || aar_cfstr_eq(r, CFSTR("AXUnknown"));
         if (r) CFRelease(r);
         if (is_web) {
             found = (AXUIElementRef)CFRetain(el);
             CFRelease(el);
             break;
         }
+        if (!is_container) {
+            CFRelease(el);
+            continue;
+        }
         CFTypeRef kids = aar_attr(el, kAXChildrenAttribute);
         CFRelease(el);
         if (kids && CFGetTypeID(kids) == CFArrayGetTypeID()) {
             CFIndex n = CFArrayGetCount((CFArrayRef)kids);
-            for (CFIndex i = 0; i < n && tail < 256; i++) {
+            for (CFIndex i = 0; i < n && tail < 1024; i++) {
                 AXUIElementRef c = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)kids, i);
                 if (aar_owner(c, pid)) {
                     queue[tail++] = (AXUIElementRef)CFRetain(c);
@@ -2603,7 +2621,7 @@ bool aa_macos_scoped_focus_element(pid_t pid, uint64_t expected_launch_ms, uint6
             web_area = aar_find_web_area(app_el, pid, deadline);
             if (!web_area) return false;
 
-            AXUIElementRef queue[512];
+            AXUIElementRef queue[1024];
             size_t head = 0, tail = 0;
             queue[tail++] = (AXUIElementRef)CFRetain(web_area);
             bool focused = false;
@@ -2624,7 +2642,7 @@ bool aa_macos_scoped_focus_element(pid_t pid, uint64_t expected_launch_ms, uint6
                 CFRelease(el);
                 if (kids && CFGetTypeID(kids) == CFArrayGetTypeID()) {
                     CFIndex n = CFArrayGetCount((CFArrayRef)kids);
-                    for (CFIndex i = 0; i < n && tail < 512; i++) {
+                    for (CFIndex i = 0; i < n && tail < 1024; i++) {
                         AXUIElementRef c = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)kids, i);
                         if (aar_owner(c, pid)) {
                             queue[tail++] = (AXUIElementRef)CFRetain(c);
@@ -2956,6 +2974,7 @@ int aa_macos_review_step(pid_t pid, uint64_t expected_launch_ms, bool require_fo
                 aa_macos_review_clear();
                 return AAR_STALE;
             }
+            bool cur_protected = aar_element_is_protected(cur, alive_role, NULL);
             CFRelease(alive_role);
 
             uint32_t pos = 0, total = 0;
@@ -2973,14 +2992,18 @@ int aa_macos_review_step(pid_t pid, uint64_t expected_launch_ms, bool require_fo
                     CFRelease(p);
                 }
             } else if (dir == 2) {
+                if (cur_protected) return AAR_PROTECTED;
                 next = aar_first_or_last_child(cur, pid, false, &pos, &total);
             } else if (dir == 3) {
                 next = aar_sibling_of(cur, pid, 1, &pos, &total);
             } else if (dir == 4) {
                 next = aar_sibling_of(cur, pid, -1, &pos, &total);
             } else if (dir == 5) {
-                // Bounded single-step preorder NextObject: first child -> next sibling -> climb parent.
-                next = aar_first_or_last_child(cur, pid, false, &pos, &total);
+                // Bounded single-step preorder NextObject: first child (never descending
+                // into a protected control) -> next sibling -> climb parent.
+                if (!cur_protected) {
+                    next = aar_first_or_last_child(cur, pid, false, &pos, &total);
+                }
                 if (!next) {
                     AXUIElementRef walker = (AXUIElementRef)CFRetain(cur);
                     for (int climb = 0; climb < 16 && walker && !next; ++climb) {
@@ -3036,7 +3059,11 @@ int aa_macos_review_step(pid_t pid, uint64_t expected_launch_ms, bool require_fo
 
             if (!next) return AAR_BOUNDARY;
             int rc = aar_fill_review_node(next, pid, pos, total, out);
-            if (rc == AAR_OK && !out->is_protected) {
+            if (rc == AAR_OK) {
+                // Cache opaque handle even for a redacted protected placeholder so
+                // NextSibling/PrevSibling/Parent can step past passwords without
+                // trapping the user. Zero protected content is read, and activation
+                // and FirstChild strictly refuse protected handles.
                 aar_review_cache_store(pid, actual, out->element_hash, next);
             }
             return rc;
@@ -3104,7 +3131,7 @@ bool aa_macos_scoped_press(pid_t pid, uint64_t expected_launch_ms, uint64_t targ
             web_area = aar_find_web_area(app_el, pid, deadline);
             if (!web_area) return false;
 
-            AXUIElementRef queue[256];
+            AXUIElementRef queue[1024];
             size_t head = 0, tail = 0;
             queue[tail++] = (AXUIElementRef)CFRetain(web_area);
             bool pressed = false;
@@ -3125,7 +3152,7 @@ bool aa_macos_scoped_press(pid_t pid, uint64_t expected_launch_ms, uint64_t targ
                 CFRelease(el);
                 if (kids && CFGetTypeID(kids) == CFArrayGetTypeID()) {
                     CFIndex n = CFArrayGetCount((CFArrayRef)kids);
-                    for (CFIndex i = 0; i < n && tail < 256; i++) {
+                    for (CFIndex i = 0; i < n && tail < 1024; i++) {
                         AXUIElementRef c = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)kids, i);
                         if (aar_owner(c, pid)) {
                             queue[tail++] = (AXUIElementRef)CFRetain(c);

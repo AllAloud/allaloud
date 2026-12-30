@@ -34,12 +34,23 @@ Keep VoiceOver available independently at all times.
      until Stop; 15s/30s/60s bounded limits are also available). You will hear
      "AllAloud started".
    - Try navigating macOS menus (Ctrl+F2 or clicking the menu bar -> File /
-     Edit / Format / Apple menu), opening TextEdit, typing (Typing Echo in
-     Control Center), moving with Left/Right/Up/Down/Option+Arrows, selecting
-     with Shift+Arrows, and pressing Backspace/Delete.
-   - Shortcuts: Control interrupts speech, Ctrl+Shift+Cmd+T Title,
-     Ctrl+Shift+Cmd+Tab Focus, Ctrl+Shift+Cmd+I Say Line, Ctrl+Shift+Cmd+S
-     Selection, Ctrl+Shift+Cmd+A Say All, Ctrl+Shift+Cmd+Esc Emergency Stop.
+     Edit / Format / Apple menu), Finder, TextEdit (typing with Typing Echo,
+     Left/Right/Up/Down, Option+Left/Right words, Option+Up/Down paragraphs,
+     Shift+Arrows selection, Backspace/Delete), and web pages in Safari or
+     Google Chrome (headings H/1-6, links U/V, landmarks R/Q, forms F, edits E,
+     buttons B, tables T, lists L, Enter/Space to activate or enter Forms mode,
+     Escape to return to Browse mode).
+   - Reading & Object-Review Shortcuts (press "Command Reference" in Control
+     Center at any time):
+       Control                        Interrupt speech & Say All immediately
+       Ctrl+Shift+Cmd + T / Tab / B   Read window title / focus / window
+       Ctrl+Shift+Cmd + I / S / A     Read line / selection / Say All
+       Ctrl+Shift+Cmd + Arrows        Review parent (Up), child (Down), siblings
+       Ctrl+Shift+Cmd + N / V / O     Next object / Previous object / Current
+       Ctrl+Shift+Cmd + Return        Activate reviewed object semantically
+       Ctrl+Shift+Cmd + Delete        Sync review cursor to system focus
+       Ctrl+Shift+Cmd + Z / H         Toggle Browse/Forms mode / Spoken help
+       Ctrl+Shift+Cmd + Escape        Emergency Stop (immediate fail-open)
    - Press "Stop Session" or "Emergency Stop (Fail-Open)" at any time; press
      Command-Q to quit. Passwords and Secure Input remain strictly silent.
 

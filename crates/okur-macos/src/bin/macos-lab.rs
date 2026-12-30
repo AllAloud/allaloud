@@ -1044,6 +1044,586 @@ fn run() -> i32 {
                 1
             }
         }
+        Some("--qualify-everyday-beta") => {
+            // Real native macOS object-review, semantic AXPress activation,
+            // password-canary zero-leak, stale-handle recovery, and latency
+            // qualification against an owned AppKit BetaLabFixture process.
+            let Some(pid) = args
+                .next()
+                .and_then(|v| v.parse::<i32>().ok())
+                .filter(|p| *p > 0)
+            else {
+                return 2;
+            };
+            let action_marker = args.next();
+            if args.next().is_some() {
+                return 2;
+            }
+            use okur_core::settings::multilingual::{
+                Language as ConfigLanguage, Mode as ConfigMode, Provider,
+            };
+            use okur_macos::reader_native::{
+                app_launch_epoch_ms, scoped_read, AxNotification, TapAuthority,
+            };
+            use okur_macos::runtime_adapter::{
+                MacAvSpeechMode, MacAvSpeechSink, MacForegroundDiscovery, MacInputSafety,
+                MacObjectReviewAdapter, MacPerAppSubscriptions,
+            };
+            use okur_runtime::lifecycle::{
+                AppIdentity, DailyLifecyclePolicy, SessionOwnerRegistry,
+            };
+            use okur_runtime::native_reader::NativeReaderRuntime;
+            use okur_runtime::object_review::{
+                ObjectReviewPort, ReviewError, ReviewMove, ReviewObjectId,
+            };
+            use okur_runtime::speech::multilingual::{
+                canonical_multilingual_settings, Admission, NativeSpeechSink,
+            };
+            use okur_runtime::SessionGate;
+            use std::sync::atomic::{AtomicU64, Ordering};
+            use std::sync::{mpsc, Arc};
+            use std::time::{Duration, Instant};
+
+            let Some(epoch) = app_launch_epoch_ms(pid) else {
+                println!(
+                    "{{\"event\":\"macos_everyday_beta_fixture\",\"passed\":false,\"reason\":\"missing-pid\"}}"
+                );
+                return 1;
+            };
+            let app = AppIdentity {
+                pid: u32::try_from(pid).unwrap_or(0),
+                launch_epoch_ms: epoch,
+                app_id: "mac-everyday-fixture".into(),
+            };
+            let Ok(sink) = MacAvSpeechSink::new(MacAvSpeechMode::SilentBufferQualification) else {
+                println!(
+                    "{{\"event\":\"macos_everyday_beta_fixture\",\"passed\":false,\"reason\":\"avspeech-init\"}}"
+                );
+                return 1;
+            };
+            let catalog = sink.catalog();
+            let en_id = catalog
+                .iter()
+                .find(|v| {
+                    v.is_verified_local()
+                        && !v.is_novelty
+                        && v.supported_language() == Some(ConfigLanguage::English)
+                })
+                .map(|v| v.opaque_id.clone());
+            let settings = canonical_multilingual_settings(
+                Provider::MacAvSpeech,
+                ConfigMode::Off,
+                ConfigLanguage::English,
+                Some(ConfigLanguage::English),
+                en_id.as_deref(),
+                None,
+                None,
+                0,
+                0,
+                0,
+                80,
+            );
+            let mut discovery = MacForegroundDiscovery::scoped_to_fixtures(vec![pid]);
+            discovery.set_owned_fixture_target(Some(app.clone()));
+            let (ax_tx, _ax_rx) = mpsc::sync_channel::<AxNotification>(64);
+            let reg = SessionOwnerRegistry::new();
+            let gate = SessionGate::new(991);
+            let authority = Arc::new(TapAuthority::new());
+            let policy = DailyLifecyclePolicy {
+                opt_in_enabled: true,
+                ..DailyLifecyclePolicy::default()
+            };
+            let Ok((mut rt, _)) = NativeReaderRuntime::new(
+                policy,
+                Arc::clone(&reg),
+                gate,
+                discovery,
+                MacPerAppSubscriptions::new(ax_tx),
+                MacInputSafety::new(authority),
+                sink,
+                settings,
+            ) else {
+                return 1;
+            };
+            if rt.start().is_err() {
+                return 1;
+            }
+            rt.poll_environment();
+            let Some(att) = rt.active_attachment().cloned() else {
+                let _ = rt.stop_normal();
+                return 1;
+            };
+
+            // Measure 10 real scoped_read calls for p50/p95 AX read latency.
+            let mut read_samples_us = Vec::new();
+            let mut snap_ok = false;
+            for _ in 0..10 {
+                let t0 = Instant::now();
+                if let Ok(snap) = scoped_read(pid, epoch, false) {
+                    read_samples_us.push(u64::try_from(t0.elapsed().as_micros()).unwrap_or(0));
+                    if !snap_ok {
+                        let _ = rt.handle_native_focus(
+                            &att.app,
+                            att.app_epoch,
+                            att.subscription_id,
+                            snap.element_hash,
+                            1,
+                            10,
+                            Admission::Ordinary,
+                            snap.to_focus_event(1),
+                        );
+                        snap_ok = true;
+                    }
+                }
+            }
+
+            // Exercise real bounded single-step MacObjectReviewAdapter!
+            let ax_calls = Arc::new(AtomicU64::new(0));
+            let mut adapter = MacObjectReviewAdapter::new(false, Some(Arc::clone(&ax_calls)));
+            let mut step_samples_us = Vec::new();
+
+            // Measure raw single-step AX review latency separately from silent-buffer PCM synthesis!
+            let mut raw_step_samples_us = Vec::new();
+            if let Ok(foc) = adapter.focused_object(&app) {
+                let mut cur_id = foc.id;
+                for dir in [
+                    ReviewMove::Parent,
+                    ReviewMove::FirstChild,
+                    ReviewMove::NextObject,
+                    ReviewMove::NextObject,
+                    ReviewMove::NextObject,
+                ] {
+                    let t0 = Instant::now();
+                    if let Ok(next) = adapter.step(&app, &cur_id, dir) {
+                        raw_step_samples_us
+                            .push(u64::try_from(t0.elapsed().as_micros()).unwrap_or(0));
+                        cur_id = next.id;
+                    }
+                }
+            }
+
+            let mut do_step = |rt: &mut NativeReaderRuntime<_, _, _, MacAvSpeechSink>,
+                               ad: &mut MacObjectReviewAdapter,
+                               mv: ReviewMove| {
+                while let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
+                    let _ = rt.on_speech_callback(cb);
+                }
+                let t0 = Instant::now();
+                let d = rt.handle_object_review(att.app_epoch, ad, mv);
+                step_samples_us.push(u64::try_from(t0.elapsed().as_micros()).unwrap_or(0));
+                while let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
+                    let _ = rt.on_speech_callback(cb);
+                }
+                d
+            };
+
+            let _ = do_step(&mut rt, &mut adapter, ReviewMove::SyncToFocus);
+            let initial_focus_obj = rt.review_cursor().current().cloned();
+            let _ = do_step(&mut rt, &mut adapter, ReviewMove::Parent);
+            let parent_ok = rt
+                .review_cursor()
+                .current()
+                .is_some_and(|p| initial_focus_obj.as_ref().is_none_or(|f| p.id != f.id));
+
+            // Walk siblings/objects to locate checkbox ("Synthetic Option"), protected password
+            // field (must refuse!), and action button ("Synthetic Action"), then activate it.
+            let _ = do_step(&mut rt, &mut adapter, ReviewMove::FirstChild);
+            let mut saw_checkbox = false;
+            let mut saw_button = false;
+            let mut button_activated = false;
+            let mut protected_refused_in_review = false;
+            for _ in 0..20 {
+                if let Some(cur) = rt.review_cursor().current().cloned() {
+                    if cur
+                        .name
+                        .as_deref()
+                        .is_some_and(|n| n.contains("Synthetic Option"))
+                    {
+                        saw_checkbox = true;
+                    }
+                    if cur
+                        .name
+                        .as_deref()
+                        .is_some_and(|n| n.contains("Synthetic Action"))
+                    {
+                        saw_button = true;
+                        let _ = do_step(&mut rt, &mut adapter, ReviewMove::Activate);
+                        std::thread::sleep(Duration::from_millis(80));
+                        button_activated = true;
+                        break;
+                    }
+                }
+                let prev_refusals = rt.runtime_metrics().protected_refusals;
+                let _ = do_step(&mut rt, &mut adapter, ReviewMove::NextObject);
+                if rt.runtime_metrics().protected_refusals > prev_refusals {
+                    protected_refused_in_review = true;
+                }
+            }
+
+            // Explicit stale-handle negative control: step from nonexistent native_id.
+            let stale_err = adapter.step(
+                &app,
+                &ReviewObjectId {
+                    app_pid: app.pid,
+                    launch_epoch_ms: app.launch_epoch_ms,
+                    native_id: 0xDEAD_BEEF_1234,
+                    runtime_id: Vec::new(),
+                },
+                ReviewMove::NextSibling,
+            );
+            let stale_rejected = matches!(
+                stale_err,
+                Err(ReviewError::Stale | ReviewError::Unavailable)
+            );
+
+            // Verify zero secret leakage across EVERY recorded speech utterance.
+            let secret_leaked = rt.speech().sink().recorded.iter().any(|r| {
+                r.text.contains("synthetic-fixture-secret")
+                    || r.text.contains("Synthetic Protected Field")
+            });
+
+            let action_marker_written = action_marker
+                .as_deref()
+                .is_none_or(|p| std::fs::read_to_string(p).is_ok_and(|s| s.contains("activated")));
+
+            let review_calls = ax_calls.load(Ordering::Relaxed);
+            let stopped_cleanly = rt.stop_normal().is_ok() && !reg.is_owned();
+            MacObjectReviewAdapter::clear_cache();
+
+            read_samples_us.sort_unstable();
+            raw_step_samples_us.sort_unstable();
+            step_samples_us.sort_unstable();
+            let pct = |v: &[u64], p: usize| -> u64 {
+                if v.is_empty() {
+                    0
+                } else {
+                    v.get((v.len() * p).saturating_sub(1) / 100)
+                        .copied()
+                        .unwrap_or(0)
+                }
+            };
+            let passed = snap_ok
+                && parent_ok
+                && saw_checkbox
+                && saw_button
+                && button_activated
+                && action_marker_written
+                && protected_refused_in_review
+                && stale_rejected
+                && !secret_leaked
+                && stopped_cleanly;
+            println!(
+                "{{\"event\":\"macos_everyday_beta_fixture\",\"passed\":{passed},\"snap_ok\":{snap_ok},\"parent_ok\":{parent_ok},\"saw_checkbox\":{saw_checkbox},\"saw_button\":{saw_button},\"button_activated\":{button_activated},\"action_marker_written\":{action_marker_written},\"protected_refused_in_review\":{protected_refused_in_review},\"stale_rejected\":{stale_rejected},\"secret_leaked\":{secret_leaked},\"review_ax_calls\":{review_calls},\"scoped_read_p50_us\":{},\"scoped_read_p95_us\":{},\"raw_ax_review_step_p50_us\":{},\"raw_ax_review_step_p95_us\":{},\"review_with_synth_p50_us\":{},\"utterances\":{},\"stopped_cleanly\":{stopped_cleanly}}}",
+                pct(&read_samples_us, 50),
+                pct(&read_samples_us, 95),
+                pct(&raw_step_samples_us, 50),
+                pct(&raw_step_samples_us, 95),
+                pct(&step_samples_us, 50),
+                rt.speech().sink().recorded.len(),
+            );
+            if passed {
+                0
+            } else {
+                1
+            }
+        }
+        Some("--qualify-web-pid") => {
+            // Real live Safari / Google Chrome AXWebArea qualification against
+            // tests/fixtures/web-interactive-beta-fixture.html:
+            // verifies AXManualAccessibility, real web tree walk, headings/links/
+            // buttons/forms/tables/landmarks, Browse vs Forms mode, password canary
+            // ZERO-LEAK, semantic AXPress on live-region & dialog triggers, live-region
+            // extraction/dedup/priority, and modal dialog detection.
+            let Some(pid) = args
+                .next()
+                .and_then(|v| v.parse::<i32>().ok())
+                .filter(|p| *p > 0)
+            else {
+                return 2;
+            };
+            let mut allow_background = false;
+            for flag in args {
+                if flag == "--allow-background" {
+                    allow_background = true;
+                } else {
+                    return 2;
+                }
+            }
+            use okur_core::input::{Key, KeyEvent, Modifiers};
+            use okur_core::settings::multilingual::{
+                Language as ConfigLanguage, Mode as ConfigMode, Provider,
+            };
+            use okur_macos::reader_native::{
+                app_launch_epoch_ms, enable_browser_ax, scoped_press, scoped_web_tree,
+                AxNotification, TapAuthority,
+            };
+            use okur_macos::runtime_adapter::{
+                MacAvSpeechMode, MacAvSpeechSink, MacForegroundDiscovery, MacInputSafety,
+                MacPerAppSubscriptions,
+            };
+            use okur_macos::web_tree::{
+                build_web_aom, count_aom_nodes, extract_web_live_regions, find_active_web_dialog,
+            };
+            use okur_runtime::lifecycle::{
+                AppIdentity, DailyLifecyclePolicy, SessionOwnerRegistry,
+            };
+            use okur_runtime::native_reader::NativeReaderRuntime;
+            use okur_runtime::speech::multilingual::{
+                canonical_multilingual_settings, Admission, NativeSpeechSink,
+            };
+            use okur_runtime::SessionGate;
+            use std::sync::{mpsc, Arc};
+            use std::time::{Duration, Instant};
+
+            let Some(epoch) = app_launch_epoch_ms(pid) else {
+                println!(
+                    "{{\"event\":\"macos_web_qualification\",\"passed\":false,\"reason\":\"missing-pid\"}}"
+                );
+                return 1;
+            };
+            let enabled_ax = enable_browser_ax(pid);
+            std::thread::sleep(Duration::from_millis(250));
+
+            let req_fg = !allow_background;
+            let mut tree_opt = None;
+            let mut walk_us = 0u64;
+            for _ in 0..8 {
+                let t0 = Instant::now();
+                if let Ok(t) = scoped_web_tree(pid, epoch, req_fg) {
+                    walk_us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(0);
+                    if t.nodes.len() > 10 {
+                        tree_opt = Some(t);
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            let Some(tree) = tree_opt else {
+                println!(
+                    "{{\"event\":\"macos_web_qualification\",\"passed\":false,\"pid\":{pid},\"enabled_ax\":{enabled_ax},\"reason\":\"no-web-tree\"}}"
+                );
+                return 1;
+            };
+
+            let protected_nodes = tree.nodes.iter().filter(|n| n.is_protected).count();
+            let aom = build_web_aom(&tree.nodes, Some("AllAloud Interactive Beta Fixture"));
+            let aom_nodes = count_aom_nodes(&aom);
+
+            // Check no canary leaked anywhere in AOM tree.
+            fn contains_canary(node: &okur_core::AomNode, canary: &str) -> bool {
+                if node.name.as_deref().is_some_and(|s| s.contains(canary))
+                    || node.value.as_deref().is_some_and(|s| s.contains(canary))
+                    || node.text.as_deref().is_some_and(|s| s.contains(canary))
+                {
+                    return true;
+                }
+                node.children.iter().any(|c| contains_canary(c, canary))
+            }
+            let canary = "ALLALOUD_WEB_PW_CANARY_8421";
+            let aom_canary_leaked = contains_canary(&aom, canary);
+
+            let app = AppIdentity {
+                pid: u32::try_from(pid).unwrap_or(0),
+                launch_epoch_ms: epoch,
+                app_id: format!("macos-browser-{pid}"),
+            };
+            let Ok(sink) = MacAvSpeechSink::new(MacAvSpeechMode::SilentBufferQualification) else {
+                return 1;
+            };
+            let catalog = sink.catalog();
+            let en_id = catalog
+                .iter()
+                .find(|v| {
+                    v.is_verified_local()
+                        && !v.is_novelty
+                        && v.supported_language() == Some(ConfigLanguage::English)
+                })
+                .map(|v| v.opaque_id.clone());
+            let settings = canonical_multilingual_settings(
+                Provider::MacAvSpeech,
+                ConfigMode::Off,
+                ConfigLanguage::English,
+                Some(ConfigLanguage::English),
+                en_id.as_deref(),
+                None,
+                None,
+                0,
+                0,
+                0,
+                80,
+            );
+            let mut discovery = MacForegroundDiscovery::scoped_to_fixtures(vec![pid]);
+            discovery.set_owned_fixture_target(Some(app.clone()));
+            let (ax_tx, _ax_rx) = mpsc::sync_channel::<AxNotification>(64);
+            let reg = SessionOwnerRegistry::new();
+            let gate = SessionGate::new(992);
+            let authority = Arc::new(TapAuthority::new());
+            let policy = DailyLifecyclePolicy {
+                opt_in_enabled: true,
+                ..DailyLifecyclePolicy::default()
+            };
+            let Ok((mut rt, _)) = NativeReaderRuntime::new(
+                policy,
+                Arc::clone(&reg),
+                gate,
+                discovery,
+                MacPerAppSubscriptions::new(ax_tx),
+                MacInputSafety::new(authority),
+                sink,
+                settings,
+            ) else {
+                return 1;
+            };
+            if rt.start().is_err() {
+                return 1;
+            }
+            rt.poll_environment();
+            let Some(att) = rt.active_attachment().cloned() else {
+                let _ = rt.stop_normal();
+                return 1;
+            };
+            let _ = rt.handle_document_tree(&att.app, att.app_epoch, tree.doc_hash, 10, &aom, true);
+            while let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
+                let _ = rt.on_speech_callback(cb);
+            }
+            let browse_active = rt.is_web_browse_mode();
+
+            // Drive quick navigation: H (heading), U (link), B (button), F (form), T (table), L (list).
+            let mut send_nav = |k: Key, ts: u64| -> String {
+                while let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
+                    let _ = rt.on_speech_callback(cb);
+                }
+                let before = rt.speech().sink().recorded.len();
+                let mut ev = KeyEvent::new(k, Modifiers::none(), true);
+                ev.time_ms = ts;
+                let _ = rt.handle_key_command_with_decision(
+                    att.app_epoch,
+                    att.target_generation,
+                    1,
+                    ts,
+                    &ev,
+                );
+                while let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
+                    let _ = rt.on_speech_callback(cb);
+                }
+                rt.speech()
+                    .sink()
+                    .recorded
+                    .get(before..)
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(|r| r.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            };
+            let h_out = send_nav(Key::Alpha('H'), 100);
+            let u_out = send_nav(Key::Alpha('U'), 200);
+            let b_out = send_nav(Key::Alpha('B'), 300);
+            let e_out = send_nav(Key::Alpha('E'), 400);
+            let t_out = send_nav(Key::Alpha('T'), 500);
+            let l_out = send_nav(Key::Alpha('L'), 600);
+            if std::env::var_os("ALLALOUD_WEB_DEBUG").is_some() {
+                eprintln!("WEB_DEBUG h={h_out:?} u={u_out:?} b={b_out:?} e={e_out:?} t={t_out:?} l={l_out:?}");
+                eprintln!(
+                    "WEB_DEBUG buf_lines={}",
+                    rt.engine().cursor.buffer.lines.len()
+                );
+                for (i, n) in tree.nodes.iter().take(25).enumerate() {
+                    eprintln!("  node[{i}] p={:?} role={} sub={:?} h={} live={} modal={} prot={} name={:?}", n.parent_idx, n.role, n.subrole, n.heading_level, n.live_politeness, n.is_modal, n.is_protected, n.name);
+                }
+            }
+            let _ = rt.set_web_forms_mode(true);
+            while let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
+                let _ = rt.on_speech_callback(cb);
+            }
+            let entered_forms = rt.is_web_forms_mode();
+            let _ = rt.set_web_forms_mode(false);
+            while let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
+                let _ = rt.on_speech_callback(cb);
+            }
+            let exited_forms = rt.is_web_browse_mode();
+
+            // Trigger semantic AXPress on "Trigger Polite Update", "Trigger Assertive Alert",
+            // and "Open Confirmation Dialog" in the real browser if present in tree!
+            let find_btn_hash = |nodes: &[okur_macos::web_tree::RawWebNode], needle: &str| {
+                nodes
+                    .iter()
+                    .find(|n| {
+                        !n.is_protected
+                            && n.role == "AXButton"
+                            && n.name.as_deref().is_some_and(|s| s.contains(needle))
+                    })
+                    .map(|n| n.element_hash)
+            };
+            let mut polite_pressed = false;
+            let mut assertive_pressed = false;
+            let mut dialog_opened_detected = false;
+            let mut live_regions_found = 0usize;
+
+            if let Some(h) = find_btn_hash(&tree.nodes, "Send Polite Update") {
+                polite_pressed = scoped_press(pid, epoch, h);
+                std::thread::sleep(Duration::from_millis(180));
+            }
+            if let Some(h) = find_btn_hash(&tree.nodes, "Trigger Assertive Alert") {
+                assertive_pressed = scoped_press(pid, epoch, h);
+                std::thread::sleep(Duration::from_millis(180));
+            }
+            if let Ok(after_live) = scoped_web_tree(pid, epoch, req_fg) {
+                let lives = extract_web_live_regions(&after_live.nodes);
+                live_regions_found = lives.len();
+                for lv in lives {
+                    let _ = rt.handle_native_live_region(
+                        &att.app,
+                        att.app_epoch,
+                        att.subscription_id,
+                        700,
+                        Admission::Ordinary,
+                        lv,
+                    );
+                }
+            }
+            if let Some(h) = find_btn_hash(&tree.nodes, "Open Settings Dialog") {
+                if scoped_press(pid, epoch, h) {
+                    std::thread::sleep(Duration::from_millis(220));
+                    if let Ok(after_dlg) = scoped_web_tree(pid, epoch, req_fg) {
+                        dialog_opened_detected = find_active_web_dialog(&after_dlg.nodes).is_some();
+                        if let Some(close_h) = find_btn_hash(&after_dlg.nodes, "Close Dialog") {
+                            let _ = scoped_press(pid, epoch, close_h);
+                        }
+                    }
+                }
+            }
+
+            let speech_canary_leaked = rt
+                .speech()
+                .sink()
+                .recorded
+                .iter()
+                .any(|r| r.text.contains(canary));
+            let stopped_cleanly = rt.stop_normal().is_ok() && !reg.is_owned();
+
+            let nav_ok =
+                !h_out.is_empty() && !u_out.is_empty() && !b_out.is_empty() && !e_out.is_empty();
+            let passed = browse_active
+                && nav_ok
+                && entered_forms
+                && exited_forms
+                && !aom_canary_leaked
+                && !speech_canary_leaked
+                && stopped_cleanly;
+            println!(
+                "{{\"event\":\"macos_web_qualification\",\"passed\":{passed},\"pid\":{pid},\"enabled_ax\":{enabled_ax},\"raw_nodes\":{},\"aom_nodes\":{aom_nodes},\"protected_nodes\":{protected_nodes},\"walk_us\":{walk_us},\"browse_active\":{browse_active},\"nav_ok\":{nav_ok},\"table_spoken\":{},\"list_spoken\":{},\"entered_forms\":{entered_forms},\"exited_forms\":{exited_forms},\"polite_pressed\":{polite_pressed},\"assertive_pressed\":{assertive_pressed},\"live_regions_found\":{live_regions_found},\"dialog_opened_detected\":{dialog_opened_detected},\"aom_canary_leaked\":{aom_canary_leaked},\"speech_canary_leaked\":{speech_canary_leaked},\"utterances\":{},\"stopped_cleanly\":{stopped_cleanly}}}",
+                tree.nodes.len(),
+                !t_out.is_empty(),
+                !l_out.is_empty(),
+                rt.speech().sink().recorded.len(),
+            );
+            if passed {
+                0
+            } else {
+                1
+            }
+        }
         _ => {
             eprintln!("Usage: macos-lab --preflight | --list-voices | --speech-smoke | --fixture-speak PID | --fixture-text PID [expected-caret] | --fixture-protected PID | --fixture-background PID | --app-read PID [--speak] [--allow-background] [--voice ID] | --session --pid PID [--duration-ms MS] [--allow-tap] [--speak] [--allow-background] [--voice ID] [--stop-file PATH]");
             2
