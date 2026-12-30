@@ -121,12 +121,13 @@ jobs:
           set -euo pipefail
           hash="$(shasum -a 256 target/debug/okur-macos-ui | cut -d ' ' -f 1)"
           bash tests/packaging/build-macos-settings-preview.sh target/debug/okur-macos-ui "$hash" "$RUNNER_TEMP/AllAloud-settings-preview" "$RUNNER_TEMP/AllAloud-macos-settings-preview-arm64.zip"
-      - name: Stage private-beta candidate macOS AllAloud.app (build only)
+      - name: Stage private-beta candidate macOS AllAloud.app (--release, build only)
         if: matrix.os == 'macos-15'
         run: |
           set -euo pipefail
-          hash="$(shasum -a 256 target/debug/okur-macos-ui | cut -d ' ' -f 1)"
-          bash tests/packaging/build-macos-private-beta.sh target/debug/okur-macos-ui "$hash" "$RUNNER_TEMP/AllAloud-private-beta" "$RUNNER_TEMP/AllAloud-macos-private-beta-arm64.zip"
+          cargo build --locked --release -p okur-macos-ui --bin okur-macos-ui
+          hash="$(shasum -a 256 target/release/okur-macos-ui | cut -d ' ' -f 1)"
+          bash tests/packaging/build-macos-private-beta.sh target/release/okur-macos-ui "$hash" "$RUNNER_TEMP/AllAloud-private-beta" "$RUNNER_TEMP/AllAloud-macos-private-beta-arm64-release.zip"
       - uses: actions/upload-artifact@v4
         if: matrix.os == 'macos-15'
         with:
@@ -137,10 +138,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: matrix.os == 'macos-15'
         with:
-          name: private-beta-candidate-macos-arm64-${{ github.sha }}
-          path: ${{ runner.temp }}/AllAloud-macos-private-beta-arm64.zip
+          name: private-beta-candidate-macos-arm64-release-${{ github.sha }}
+          path: ${{ runner.temp }}/AllAloud-macos-private-beta-arm64-release.zip
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
   windows:
     name: Windows compilation and hermetic tests (${{ matrix.os }})
     strategy:

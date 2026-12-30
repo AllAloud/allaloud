@@ -26,8 +26,18 @@ Keep Narrator, NVDA, or JAWS available independently at all times.
      .\Launch-AllAloud-Private-Beta.ps1 -IsolatedProfileDir C:\TempTree\allaloud-beta
    - Ordinary interactive Windows desktop access is used (no admin or UIAccess).
    - Select verified local OneCore/SAPI 5 EN/HE/RU voices (online Edge/Natural
-     voices are blocked offline), Apply settings, and press "Start AllAloud
-     Session" (15s/30s/60s bounded or Continuous) only when ready.
+     voices are blocked offline), click "Test Voice" to hear your voice while
+     still Off, and press "Start AllAloud Session" (defaults to Continuous
+     until Stop; 15s/30s/60s bounded limits are also available). You will hear
+     "AllAloud started".
+   - Try navigating the Start Menu (Win), Taskbar, File Explorer, and app menus
+     (Alt -> File / Edit / View), then open Notepad, type (Typing Echo), arrow
+     through characters/words/lines, select with Shift+Arrows, and delete with
+     Backspace/Delete.
+   - Shortcuts: Control interrupts speech, Insert/CapsLock+T Title, +Tab Focus,
+     +Up Say Line, +Shift+Down Selection, +Down Say All, Ctrl+Alt+Shift+Esc
+     (or Insert+Shift+Esc) Emergency Stop. Passwords & UAC/secure desktops stay
+     strictly silent and fail-open.
    - Press "Stop Session" or "Emergency Stop (Fail-Open)" at any time to release
      input and speech immediately.
    - Benign preflight verification remains available via

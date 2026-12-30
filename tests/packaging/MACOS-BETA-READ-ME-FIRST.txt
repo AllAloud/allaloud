@@ -23,14 +23,25 @@ Keep VoiceOver available independently at all times.
    - Open `AllAloud.app` (or from Terminal with persistent isolated settings):
      "AllAloud.app/Contents/MacOS/okur-macos-ui" --control-center \
        --isolated-profile-new /tmp/allaloud-beta-profile
-   - Only macOS Accessibility permission is needed for live sessions (System
-     Settings -> Privacy & Security -> Accessibility). Screen Recording is NOT
-     requested. Granting permission NEVER auto-starts reading or input capture.
-   - Use "Re-check Permissions & Voices", select verified local EN/HE/RU voices,
-     Apply settings, and choose "Start AllAloud Session" (15s/30s/60s bounded
-     or Continuous) only when ready.
+   - Grant macOS Accessibility permission (System Settings -> Privacy & Security
+     -> Accessibility) so AllAloud can announce menus, apps, and TextEdit.
+     Optionally also grant Input Monitoring (Privacy & Security -> Input
+     Monitoring) for immediate Control speech interrupt, keyboard typing echo,
+     and reading shortcuts. Screen Recording is NOT requested. Granting
+     permission NEVER auto-starts reading or input capture.
+   - Click "Test Voice" to hear your selected local voice immediately while
+     staying Off, then click "Start AllAloud Session" (defaults to Continuous
+     until Stop; 15s/30s/60s bounded limits are also available). You will hear
+     "AllAloud started".
+   - Try navigating macOS menus (Ctrl+F2 or clicking the menu bar -> File /
+     Edit / Format / Apple menu), opening TextEdit, typing (Typing Echo in
+     Control Center), moving with Left/Right/Up/Down/Option+Arrows, selecting
+     with Shift+Arrows, and pressing Backspace/Delete.
+   - Shortcuts: Control interrupts speech, Ctrl+Shift+Cmd+T Title,
+     Ctrl+Shift+Cmd+Tab Focus, Ctrl+Shift+Cmd+I Say Line, Ctrl+Shift+Cmd+S
+     Selection, Ctrl+Shift+Cmd+A Say All, Ctrl+Shift+Cmd+Esc Emergency Stop.
    - Press "Stop Session" or "Emergency Stop (Fail-Open)" at any time; press
-     Command-Q to quit.
+     Command-Q to quit. Passwords and Secure Input remain strictly silent.
 
 4. Rollback & Complete Uninstall
    Stop any active session, quit AllAloud (Command-Q), confirm no `okur-macos-ui`
