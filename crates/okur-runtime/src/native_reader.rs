@@ -822,13 +822,7 @@ where
         };
         let _ = timestamp_ms;
         self.metrics.live_regions_spoken = self.metrics.live_regions_spoken.saturating_add(1);
-        self.enqueue_with_recovery(
-            SpeechKind::Ordinary,
-            &spoken_text,
-            &[],
-            &[],
-            is_assertive,
-        )
+        self.enqueue_with_recovery(SpeechKind::Ordinary, &spoken_text, &[], &[], is_assertive)
     }
 
     /// Announce a web modal dialog entry or exit concisely while keeping
@@ -2202,9 +2196,15 @@ mod tests {
         );
         assert!(rt.is_web_browse_mode());
         assert!(!rt.is_web_forms_mode());
-        assert_eq!(rt.toggle_web_browse_mode(), EventDisposition::ProcessedSpoken);
+        assert_eq!(
+            rt.toggle_web_browse_mode(),
+            EventDisposition::ProcessedSpoken
+        );
         assert!(rt.is_web_forms_mode());
-        assert_eq!(rt.set_web_forms_mode(false), EventDisposition::ProcessedSpoken);
+        assert_eq!(
+            rt.set_web_forms_mode(false),
+            EventDisposition::ProcessedSpoken
+        );
         assert!(rt.is_web_browse_mode());
 
         // Inject transient speech submit failure -> auto-recovers once and speaks dialog entry!

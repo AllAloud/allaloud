@@ -30,6 +30,7 @@ enum {
     AAR_MALFORMED = 6,
     AAR_UNAVAILABLE = 7,
     AAR_INVALID_VOICE = 8,
+    AAR_BOUNDARY = 9,
     AAR_MAX_UNITS = 16384,
     AAR_MAX_META = 512,
 };
@@ -48,6 +49,7 @@ typedef struct {
     bool in_menu_bar;
     bool in_menu;
     bool has_submenu;
+    bool in_web_area;
     uint16_t app_name[AAR_MAX_META];
     size_t app_name_len;
     uint16_t window_title[AAR_MAX_META];
@@ -696,6 +698,40 @@ int aa_macos_scoped_read(pid_t pid, uint64_t expected_launch_ms, bool require_fo
             out->in_menu_bar = in_menu_bar;
             out->in_menu = in_menu;
             out->has_submenu = has_submenu;
+            out->in_web_area = false;
+            if (!in_menu_bar && !in_menu) {
+                if (aar_cfstr_eq(role, CFSTR("AXWebArea"))) {
+                    out->in_web_area = true;
+                } else {
+                    AXUIElementRef cur = (AXUIElementRef)CFRetain(focus_el);
+                    for (int depth = 0; depth < 14 && cur; depth++) {
+                        AXUIElementRef parent = (AXUIElementRef)aar_attr(cur, kAXParentAttribute);
+                        CFRelease(cur);
+                        cur = parent;
+                        if (!cur || !aar_owner(cur, pid)) {
+                            if (cur) CFRelease(cur);
+                            cur = NULL;
+                            break;
+                        }
+                        CFTypeRef pr = aar_attr(cur, kAXRoleAttribute);
+                        bool is_web = aar_cfstr_eq(pr, CFSTR("AXWebArea"));
+                        bool is_win = aar_cfstr_eq(pr, CFSTR("AXWindow")) || aar_cfstr_eq(pr, CFSTR("AXApplication"));
+                        if (pr) CFRelease(pr);
+                        if (is_web) {
+                            out->in_web_area = true;
+                            CFRelease(cur);
+                            cur = NULL;
+                            break;
+                        }
+                        if (is_win) {
+                            CFRelease(cur);
+                            cur = NULL;
+                            break;
+                        }
+                    }
+                    if (cur) CFRelease(cur);
+                }
+            }
             out->app_name_len = aar_copy_nsstring(app.localizedName, out->app_name, AAR_MAX_META);
             if (role && CFGetTypeID(role) == CFStringGetTypeID()) {
                 out->role_len = aar_copy_cfstring((CFStringRef)role, out->role, AAR_MAX_META);
@@ -980,6 +1016,10 @@ static uint32_t aar_notif_kind(CFStringRef notif) {
     if (CFEqual(notif, kAXMenuOpenedNotification)) return 7;
     if (CFEqual(notif, kAXMenuClosedNotification)) return 8;
     if (CFEqual(notif, kAXMenuItemSelectedNotification)) return 9;
+    if (CFEqual(notif, CFSTR("AXLiveRegionChanged")) ||
+        CFEqual(notif, CFSTR("AXLiveRegionCreated"))) return 10;
+    if (CFEqual(notif, CFSTR("AXLoadComplete"))) return 11;
+    if (CFEqual(notif, CFSTR("AXLayoutChanged"))) return 12;
     return 0;
 }
 
@@ -1035,12 +1075,16 @@ static void *aar_observer_thread(void *arg) {
             if (registered_count == 0) {
                 goto done;
             }
-            // Optional selection-change & menu-navigation notifications.
+            // Optional selection-change, menu-navigation, and web live-region notifications.
             (void)AXObserverAddNotification(observer, app_el, kAXSelectedRowsChangedNotification, h);
             (void)AXObserverAddNotification(observer, app_el, kAXSelectedChildrenChangedNotification, h);
             (void)AXObserverAddNotification(observer, app_el, kAXMenuOpenedNotification, h);
             (void)AXObserverAddNotification(observer, app_el, kAXMenuClosedNotification, h);
             (void)AXObserverAddNotification(observer, app_el, kAXMenuItemSelectedNotification, h);
+            (void)AXObserverAddNotification(observer, app_el, CFSTR("AXLiveRegionChanged"), h);
+            (void)AXObserverAddNotification(observer, app_el, CFSTR("AXLiveRegionCreated"), h);
+            (void)AXObserverAddNotification(observer, app_el, CFSTR("AXLoadComplete"), h);
+            (void)AXObserverAddNotification(observer, app_el, CFSTR("AXLayoutChanged"), h);
             source = AXObserverGetRunLoopSource(observer);
             if (!source) goto done;
             CFRunLoopRef rl = CFRunLoopGetCurrent();
@@ -1070,6 +1114,10 @@ static void *aar_observer_thread(void *arg) {
             (void)AXObserverRemoveNotification(observer, app_el, kAXMenuOpenedNotification);
             (void)AXObserverRemoveNotification(observer, app_el, kAXMenuClosedNotification);
             (void)AXObserverRemoveNotification(observer, app_el, kAXMenuItemSelectedNotification);
+            (void)AXObserverRemoveNotification(observer, app_el, CFSTR("AXLiveRegionChanged"));
+            (void)AXObserverRemoveNotification(observer, app_el, CFSTR("AXLiveRegionCreated"));
+            (void)AXObserverRemoveNotification(observer, app_el, CFSTR("AXLoadComplete"));
+            (void)AXObserverRemoveNotification(observer, app_el, CFSTR("AXLayoutChanged"));
         } @catch (NSException *ex) {
             (void)ex;
             atomic_store(&h->alive, false);
@@ -2149,8 +2197,34 @@ bool aa_macos_tap_stop(void *handle) {
 }
 
 // ---------------------------------------------------------------------------
-// Scoped macOS AXWebArea bounded tree acquisition & scoped AXPress
+// Scoped macOS AXWebArea bounded tree acquisition, Chromium AX activation,
+// scoped AXPress / AXFocused, and bounded single-step AX object review
 // ---------------------------------------------------------------------------
+
+bool aa_macos_enable_browser_ax(pid_t pid) {
+    if (pid <= 0) return false;
+    @autoreleasepool {
+        AXUIElementRef app_el = NULL;
+        @try {
+            if (!AXIsProcessTrusted()) return false;
+            app_el = AXUIElementCreateApplication(pid);
+            if (!app_el || AXUIElementSetMessagingTimeout(app_el, 0.1f) != kAXErrorSuccess) {
+                return false;
+            }
+            // Opt-in Chromium/Electron accessibility activation without altering
+            // system-wide VoiceOver settings.
+            AXError e1 = AXUIElementSetAttributeValue(app_el, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+            if (e1 == kAXErrorSuccess) return true;
+            AXError e2 = AXUIElementSetAttributeValue(app_el, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+            return e2 == kAXErrorSuccess;
+        } @catch (NSException *ex) {
+            (void)ex;
+            return false;
+        } @finally {
+            if (app_el) CFRelease(app_el);
+        }
+    }
+}
 
 typedef struct {
     int32_t parent_idx;
@@ -2161,10 +2235,18 @@ typedef struct {
     bool enabled;
     int8_t checked;
     int8_t selected;
+    int8_t expanded;
+    bool pressed;
+    bool is_modal;
+    uint8_t live_politeness; // 0 off, 1 polite, 2 assertive
     uint16_t role[128];
     size_t role_len;
     uint16_t subrole[128];
     size_t subrole_len;
+    uint16_t dom_id[128];
+    size_t dom_id_len;
+    uint16_t url[256];
+    size_t url_len;
     uint16_t name[AAR_MAX_META];
     size_t name_len;
     uint16_t value[AAR_MAX_META];
@@ -2259,6 +2341,7 @@ static void aar_walk_web_node(
     dst->element_hash = (uint64_t)CFHash(el);
     dst->checked = -1;
     dst->selected = -1;
+    dst->expanded = -1;
     dst->enabled = true;
 
     CFTypeRef role = aar_attr(el, kAXRoleAttribute);
@@ -2285,7 +2368,72 @@ static void aar_walk_web_node(
     dst->selected = aar_cfbool_tri(sel);
     if (sel) CFRelease(sel);
 
+    CFTypeRef exp = aar_attr(el, kAXExpandedAttribute);
+    dst->expanded = aar_cfbool_tri(exp);
+    if (exp) CFRelease(exp);
+
     if (!is_protected) {
+        if (aar_cfstr_eq(role, CFSTR("AXDialog")) ||
+            aar_cfstr_eq(role, CFSTR("AXWebDialog")) ||
+            aar_cfstr_eq(role, CFSTR("AXSheet")) ||
+            aar_cfstr_eq(subrole, CFSTR("AXApplicationDialog")) ||
+            aar_cfstr_eq(subrole, CFSTR("AXWebDialog")) ||
+            aar_cfstr_eq(subrole, CFSTR("AXApplicationAlertDialog"))) {
+            dst->is_modal = true;
+        }
+
+        CFTypeRef live_attr = aar_attr(el, CFSTR("AXARIALive"));
+        if (live_attr && CFGetTypeID(live_attr) == CFStringGetTypeID()) {
+            NSString *ls = [(__bridge NSString *)live_attr lowercaseString];
+            if ([ls isEqualToString:@"assertive"]) {
+                dst->live_politeness = 2;
+            } else if ([ls isEqualToString:@"polite"]) {
+                dst->live_politeness = 1;
+            }
+        }
+        if (live_attr) CFRelease(live_attr);
+        if (dst->live_politeness == 0) {
+            if (aar_cfstr_eq(subrole, CFSTR("AXApplicationAlert")) ||
+                aar_cfstr_eq(subrole, CFSTR("AXApplicationAlertDialog"))) {
+                dst->live_politeness = 2;
+            } else if (aar_cfstr_eq(subrole, CFSTR("AXApplicationStatus")) ||
+                       aar_cfstr_eq(subrole, CFSTR("AXApplicationLog"))) {
+                dst->live_politeness = 1;
+            }
+        }
+
+        CFTypeRef dom_attr = aar_attr(el, CFSTR("AXDOMIdentifier"));
+        if (dom_attr && CFGetTypeID(dom_attr) == CFStringGetTypeID()) {
+            dst->dom_id_len = aar_copy_cfstring((CFStringRef)dom_attr, dst->dom_id, 128);
+        }
+        if (dom_attr) CFRelease(dom_attr);
+
+        if (aar_cfstr_eq(role, CFSTR("AXLink")) || aar_cfstr_eq(role, CFSTR("AXWebArea"))) {
+            CFTypeRef u = aar_attr(el, kAXURLAttribute);
+            if (u) {
+                if (CFGetTypeID(u) == CFURLGetTypeID()) {
+                    CFStringRef ustr = CFURLGetString((CFURLRef)u);
+                    if (ustr) dst->url_len = aar_copy_cfstring(ustr, dst->url, 256);
+                } else if (CFGetTypeID(u) == CFStringGetTypeID()) {
+                    dst->url_len = aar_copy_cfstring((CFStringRef)u, dst->url, 256);
+                }
+                CFRelease(u);
+            }
+        }
+
+        if (aar_cfstr_eq(role, CFSTR("AXButton"))) {
+            CFTypeRef pv = aar_attr(el, kAXValueAttribute);
+            if (pv && CFGetTypeID(pv) == CFNumberGetTypeID()) {
+                int v = 0;
+                if (CFNumberGetValue((CFNumberRef)pv, kCFNumberIntType, &v) && v != 0) {
+                    dst->pressed = true;
+                }
+            } else if (pv && CFGetTypeID(pv) == CFBooleanGetTypeID()) {
+                dst->pressed = CFBooleanGetValue((CFBooleanRef)pv) ? true : false;
+            }
+            if (pv) CFRelease(pv);
+        }
+
         if (aar_cfstr_eq(role, CFSTR("AXHeading"))) {
             CFTypeRef lvl = aar_attr(el, kAXValueAttribute);
             if (lvl && CFGetTypeID(lvl) == CFNumberGetTypeID()) {
@@ -2398,8 +2546,14 @@ int aa_macos_scoped_web_tree(
             // so DOM load completion (e.g. 1 -> 23 nodes) and DOM mutations always
             // invalidate stale virtual buffers even when URL and title are unchanged.
             doc_hash = (doc_hash ^ (uint64_t)count) * 1099511628211ULL;
-            for (size_t i = 0; i < count && i < 64; ++i) {
-                doc_hash = (doc_hash ^ out_nodes[i].element_hash ^ (uint64_t)out_nodes[i].name_len) * 1099511628211ULL;
+            for (size_t i = 0; i < count && i < 128; ++i) {
+                doc_hash = (doc_hash ^ out_nodes[i].element_hash
+                                     ^ (uint64_t)out_nodes[i].name_len
+                                     ^ ((uint64_t)out_nodes[i].is_modal << 16)
+                                     ^ ((uint64_t)out_nodes[i].live_politeness << 24)) * 1099511628211ULL;
+                if (!out_nodes[i].is_protected && out_nodes[i].live_politeness > 0 && out_nodes[i].name_len > 0) {
+                    doc_hash = aar_mix_u16_hash(doc_hash, out_nodes[i].name, out_nodes[i].name_len);
+                }
             }
 
             // Post-walk authority revalidation: reject stale results if target changed.
@@ -2429,6 +2583,507 @@ int aa_macos_scoped_web_tree(
         } @finally {
             if (web_area) CFRelease(web_area);
             if (app_el) CFRelease(app_el);
+        }
+    }
+}
+
+bool aa_macos_scoped_focus_element(pid_t pid, uint64_t expected_launch_ms, uint64_t target_element_hash) {
+    if (pid <= 0 || expected_launch_ms == 0 || target_element_hash == 0) return false;
+    @autoreleasepool {
+        AXUIElementRef app_el = NULL;
+        AXUIElementRef web_area = NULL;
+        @try {
+            if (!AXIsProcessTrusted()) return false;
+            if (IsSecureEventInputEnabled()) return false;
+            if (!aa_macos_is_pid_frontmost(pid)) return false;
+            if (aa_macos_app_launch_epoch_ms(pid) != expected_launch_ms) return false;
+            NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 0.5;
+            app_el = AXUIElementCreateApplication(pid);
+            if (!app_el || AXUIElementSetMessagingTimeout(app_el, 0.1f) != kAXErrorSuccess) return false;
+            web_area = aar_find_web_area(app_el, pid, deadline);
+            if (!web_area) return false;
+
+            AXUIElementRef queue[512];
+            size_t head = 0, tail = 0;
+            queue[tail++] = (AXUIElementRef)CFRetain(web_area);
+            bool focused = false;
+            while (head < tail && NSProcessInfo.processInfo.systemUptime < deadline) {
+                AXUIElementRef el = queue[head++];
+                if ((uint64_t)CFHash(el) == target_element_hash) {
+                    CFTypeRef role = aar_attr(el, kAXRoleAttribute);
+                    bool prot = aar_element_is_protected(el, role, NULL);
+                    if (role) CFRelease(role);
+                    if (!prot && aa_macos_is_pid_frontmost(pid) &&
+                        aa_macos_app_launch_epoch_ms(pid) == expected_launch_ms) {
+                        focused = (AXUIElementSetAttributeValue(el, kAXFocusedAttribute, kCFBooleanTrue) == kAXErrorSuccess);
+                    }
+                    CFRelease(el);
+                    break;
+                }
+                CFTypeRef kids = aar_attr(el, kAXChildrenAttribute);
+                CFRelease(el);
+                if (kids && CFGetTypeID(kids) == CFArrayGetTypeID()) {
+                    CFIndex n = CFArrayGetCount((CFArrayRef)kids);
+                    for (CFIndex i = 0; i < n && tail < 512; i++) {
+                        AXUIElementRef c = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)kids, i);
+                        if (aar_owner(c, pid)) {
+                            queue[tail++] = (AXUIElementRef)CFRetain(c);
+                        }
+                    }
+                }
+                if (kids) CFRelease(kids);
+            }
+            while (head < tail) {
+                CFRelease(queue[head++]);
+            }
+            return focused;
+        } @catch (NSException *ex) {
+            (void)ex;
+            return false;
+        } @finally {
+            if (web_area) CFRelease(web_area);
+            if (app_el) CFRelease(app_el);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bounded single-step AX Object Review (separate from system keyboard focus)
+// ---------------------------------------------------------------------------
+
+typedef struct {
+    uint64_t element_hash;
+    bool is_protected;
+    bool enabled;
+    bool focused;
+    bool actionable;
+    bool has_children;
+    int8_t checked;
+    int8_t selected;
+    int8_t expanded;
+    bool pressed;
+    uint32_t pos_in_set;
+    uint32_t size_of_set;
+    uint16_t role[128];
+    size_t role_len;
+    uint16_t subrole[128];
+    size_t subrole_len;
+    uint16_t name[AAR_MAX_META];
+    size_t name_len;
+    uint16_t value[AAR_MAX_META];
+    size_t value_len;
+    uint16_t description[AAR_MAX_META];
+    size_t description_len;
+} AAReviewNode;
+
+static pthread_mutex_t g_review_lock = PTHREAD_MUTEX_INITIALIZER;
+static pid_t g_review_pid = 0;
+static uint64_t g_review_launch = 0;
+static uint64_t g_review_hash = 0;
+static AXUIElementRef g_review_el = NULL;
+
+void aa_macos_review_clear(void) {
+    pthread_mutex_lock(&g_review_lock);
+    if (g_review_el) {
+        CFRelease(g_review_el);
+        g_review_el = NULL;
+    }
+    g_review_pid = 0;
+    g_review_launch = 0;
+    g_review_hash = 0;
+    pthread_mutex_unlock(&g_review_lock);
+}
+
+static void aar_review_cache_store(pid_t pid, uint64_t launch, uint64_t hash, AXUIElementRef el) {
+    pthread_mutex_lock(&g_review_lock);
+    if (g_review_el) CFRelease(g_review_el);
+    g_review_el = el ? (AXUIElementRef)CFRetain(el) : NULL;
+    g_review_pid = el ? pid : 0;
+    g_review_launch = el ? launch : 0;
+    g_review_hash = el ? hash : 0;
+    pthread_mutex_unlock(&g_review_lock);
+}
+
+static AXUIElementRef aar_review_cache_load(pid_t pid, uint64_t launch, uint64_t hash) {
+    AXUIElementRef out = NULL;
+    pthread_mutex_lock(&g_review_lock);
+    if (g_review_el && g_review_pid == pid && g_review_launch == launch && g_review_hash == hash) {
+        out = (AXUIElementRef)CFRetain(g_review_el);
+    }
+    pthread_mutex_unlock(&g_review_lock);
+    return out;
+}
+
+static int aar_fill_review_node(AXUIElementRef el, pid_t pid, uint32_t pos, uint32_t total, AAReviewNode *out) {
+    memset(out, 0, sizeof(*out));
+    out->checked = -1;
+    out->selected = -1;
+    out->expanded = -1;
+    out->enabled = true;
+    out->pos_in_set = pos;
+    out->size_of_set = total;
+    if (!el || !aar_owner(el, pid)) return AAR_STALE;
+
+    CFTypeRef role = NULL;
+    AXError r_err = AXUIElementCopyAttributeValue(el, kAXRoleAttribute, &role);
+    if (r_err == kAXErrorInvalidUIElement) {
+        if (role) CFRelease(role);
+        return AAR_STALE;
+    }
+    if (r_err != kAXErrorSuccess || !role || CFGetTypeID(role) != CFStringGetTypeID()) {
+        if (role) CFRelease(role);
+        return AAR_UNAVAILABLE;
+    }
+
+    CFTypeRef subrole = NULL;
+    bool is_protected = aar_element_is_protected(el, role, &subrole);
+    out->element_hash = (uint64_t)CFHash(el);
+    if (out->element_hash == 0) out->element_hash = 1;
+    out->is_protected = is_protected;
+    out->role_len = aar_copy_cfstring((CFStringRef)role, out->role, 128);
+    if (subrole && CFGetTypeID(subrole) == CFStringGetTypeID()) {
+        out->subrole_len = aar_copy_cfstring((CFStringRef)subrole, out->subrole, 128);
+    }
+    if (is_protected) {
+        if (subrole) CFRelease(subrole);
+        CFRelease(role);
+        return AAR_OK;
+    }
+
+    CFTypeRef en = aar_attr(el, kAXEnabledAttribute);
+    out->enabled = aar_cfbool(en, true);
+    if (en) CFRelease(en);
+
+    CFTypeRef foc = aar_attr(el, kAXFocusedAttribute);
+    out->focused = aar_cfbool(foc, false);
+    if (foc) CFRelease(foc);
+
+    CFTypeRef sel = aar_attr(el, kAXSelectedAttribute);
+    out->selected = aar_cfbool_tri(sel);
+    if (sel) CFRelease(sel);
+
+    CFTypeRef exp = aar_attr(el, kAXExpandedAttribute);
+    out->expanded = aar_cfbool_tri(exp);
+    if (exp) CFRelease(exp);
+
+    CFTypeRef name = aar_attr(el, kAXTitleAttribute);
+    if (!name || CFGetTypeID(name) != CFStringGetTypeID() || CFStringGetLength((CFStringRef)name) == 0) {
+        if (name) CFRelease(name);
+        name = aar_attr(el, kAXDescriptionAttribute);
+    }
+    if ((!name || CFGetTypeID(name) != CFStringGetTypeID() || CFStringGetLength((CFStringRef)name) == 0) &&
+        aar_cfstr_eq(role, CFSTR("AXStaticText"))) {
+        if (name) CFRelease(name);
+        name = aar_attr(el, kAXValueAttribute);
+    }
+    if (name && CFGetTypeID(name) == CFStringGetTypeID()) {
+        out->name_len = aar_copy_cfstring((CFStringRef)name, out->name, AAR_MAX_META);
+    }
+    if (name) CFRelease(name);
+
+    CFTypeRef desc = aar_attr(el, kAXHelpAttribute);
+    if (desc && CFGetTypeID(desc) == CFStringGetTypeID()) {
+        out->description_len = aar_copy_cfstring((CFStringRef)desc, out->description, AAR_MAX_META);
+    }
+    if (desc) CFRelease(desc);
+
+    if (aar_cfstr_eq(role, CFSTR("AXCheckBox")) || aar_cfstr_eq(role, CFSTR("AXRadioButton"))) {
+        CFTypeRef v = aar_attr(el, kAXValueAttribute);
+        if (v && CFGetTypeID(v) == CFNumberGetTypeID()) {
+            int n = 0;
+            if (CFNumberGetValue((CFNumberRef)v, kCFNumberIntType, &n)) out->checked = n != 0 ? 1 : 0;
+        }
+        if (v) CFRelease(v);
+    } else if (aar_cfstr_eq(role, CFSTR("AXButton"))) {
+        CFTypeRef v = aar_attr(el, kAXValueAttribute);
+        if (v && CFGetTypeID(v) == CFNumberGetTypeID()) {
+            int n = 0;
+            if (CFNumberGetValue((CFNumberRef)v, kCFNumberIntType, &n) && n != 0) out->pressed = true;
+        }
+        if (v) CFRelease(v);
+    } else if (aar_is_text_bearing_role(role) || aar_cfstr_eq(role, CFSTR("AXPopUpButton")) || aar_cfstr_eq(role, CFSTR("AXSlider"))) {
+        CFTypeRef v = aar_attr(el, kAXValueAttribute);
+        if (v && CFGetTypeID(v) == CFStringGetTypeID()) {
+            out->value_len = aar_copy_cfstring((CFStringRef)v, out->value, AAR_MAX_META);
+        } else if (v && CFGetTypeID(v) == CFNumberGetTypeID()) {
+            NSString *ns = [(__bridge NSNumber *)v stringValue];
+            out->value_len = aar_copy_nsstring(ns, out->value, AAR_MAX_META);
+        }
+        if (v) CFRelease(v);
+    }
+
+    CFArrayRef actions = NULL;
+    if (AXUIElementCopyActionNames(el, &actions) == kAXErrorSuccess && actions) {
+        CFIndex an = CFArrayGetCount(actions);
+        for (CFIndex i = 0; i < an && i < 16; ++i) {
+            CFTypeRef act = CFArrayGetValueAtIndex(actions, i);
+            if (aar_cfstr_eq(act, kAXPressAction)) {
+                out->actionable = true;
+                break;
+            }
+        }
+        CFRelease(actions);
+    }
+
+    CFIndex child_count = 0;
+    if (AXUIElementGetAttributeValueCount(el, kAXChildrenAttribute, &child_count) == kAXErrorSuccess && child_count > 0) {
+        out->has_children = true;
+    }
+
+    if (subrole) CFRelease(subrole);
+    CFRelease(role);
+    return AAR_OK;
+}
+
+static AXUIElementRef aar_sibling_of(AXUIElementRef el, pid_t pid, int delta, uint32_t *out_pos, uint32_t *out_total) {
+    if (out_pos) *out_pos = 0;
+    if (out_total) *out_total = 0;
+    AXUIElementRef parent = (AXUIElementRef)aar_attr(el, kAXParentAttribute);
+    if (!parent || !aar_owner(parent, pid)) {
+        if (parent) CFRelease(parent);
+        return NULL;
+    }
+    CFTypeRef kids = aar_attr(parent, kAXChildrenAttribute);
+    CFRelease(parent);
+    if (!kids || CFGetTypeID(kids) != CFArrayGetTypeID()) {
+        if (kids) CFRelease(kids);
+        return NULL;
+    }
+    CFIndex n = CFArrayGetCount((CFArrayRef)kids);
+    CFIndex found = -1;
+    for (CFIndex i = 0; i < n && i < 256; ++i) {
+        AXUIElementRef cand = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)kids, i);
+        if (cand && CFGetTypeID(cand) == AXUIElementGetTypeID() && CFEqual(cand, el)) {
+            found = i;
+            break;
+        }
+    }
+    AXUIElementRef result = NULL;
+    if (found >= 0) {
+        CFIndex next = found + delta;
+        if (next >= 0 && next < n) {
+            AXUIElementRef target = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)kids, next);
+            if (aar_owner(target, pid)) {
+                result = (AXUIElementRef)CFRetain(target);
+                if (out_pos) *out_pos = (uint32_t)(next + 1);
+                if (out_total) *out_total = (uint32_t)n;
+            }
+        }
+    }
+    CFRelease(kids);
+    return result;
+}
+
+static AXUIElementRef aar_first_or_last_child(AXUIElementRef el, pid_t pid, bool last, uint32_t *out_pos, uint32_t *out_total) {
+    if (out_pos) *out_pos = 0;
+    if (out_total) *out_total = 0;
+    CFTypeRef kids = aar_attr(el, kAXChildrenAttribute);
+    if (!kids || CFGetTypeID(kids) != CFArrayGetTypeID()) {
+        if (kids) CFRelease(kids);
+        return NULL;
+    }
+    CFIndex n = CFArrayGetCount((CFArrayRef)kids);
+    AXUIElementRef result = NULL;
+    if (n > 0) {
+        CFIndex idx = last ? (n - 1) : 0;
+        AXUIElementRef target = (AXUIElementRef)CFArrayGetValueAtIndex((CFArrayRef)kids, idx);
+        if (aar_owner(target, pid)) {
+            result = (AXUIElementRef)CFRetain(target);
+            if (out_pos) *out_pos = (uint32_t)(idx + 1);
+            if (out_total) *out_total = (uint32_t)n;
+        }
+    }
+    CFRelease(kids);
+    return result;
+}
+
+int aa_macos_review_focused(pid_t pid, uint64_t expected_launch_ms, bool require_foreground, AAReviewNode *out) {
+    if (!out || pid <= 0) return AAR_MALFORMED;
+    memset(out, 0, sizeof(*out));
+    @autoreleasepool {
+        AXUIElementRef app_el = NULL;
+        AXUIElementRef focus_el = NULL;
+        @try {
+            if (!AXIsProcessTrusted()) return AAR_PERMISSION;
+            if (IsSecureEventInputEnabled()) return AAR_PROTECTED;
+            uint64_t actual = aa_macos_app_launch_epoch_ms(pid);
+            if (actual == 0 || (expected_launch_ms != 0 && actual != expected_launch_ms)) return AAR_STALE;
+            if (require_foreground && !aa_macos_is_pid_frontmost(pid)) return AAR_WRONG_TARGET;
+            app_el = AXUIElementCreateApplication(pid);
+            if (!app_el || AXUIElementSetMessagingTimeout(app_el, 0.12f) != kAXErrorSuccess) return AAR_UNAVAILABLE;
+            focus_el = (AXUIElementRef)aar_attr(app_el, kAXFocusedUIElementAttribute);
+            if (!focus_el || !aar_owner(focus_el, pid)) {
+                if (focus_el) CFRelease(focus_el);
+                focus_el = (AXUIElementRef)aar_attr(app_el, kAXFocusedWindowAttribute);
+            }
+            if (!focus_el || !aar_owner(focus_el, pid)) return AAR_UNAVAILABLE;
+            int rc = aar_fill_review_node(focus_el, pid, 0, 0, out);
+            if (rc == AAR_OK && !out->is_protected) {
+                aar_review_cache_store(pid, actual, out->element_hash, focus_el);
+            }
+            return rc;
+        } @catch (NSException *ex) {
+            (void)ex;
+            return AAR_UNAVAILABLE;
+        } @finally {
+            if (focus_el) CFRelease(focus_el);
+            if (app_el) CFRelease(app_el);
+        }
+    }
+}
+
+// dir: 0=Current, 1=Parent, 2=FirstChild, 3=NextSibling, 4=PrevSibling, 5=NextObject, 6=PrevObject
+int aa_macos_review_step(pid_t pid, uint64_t expected_launch_ms, bool require_foreground, uint64_t from_hash, uint32_t dir, AAReviewNode *out) {
+    if (!out || pid <= 0 || from_hash == 0) return AAR_MALFORMED;
+    memset(out, 0, sizeof(*out));
+    @autoreleasepool {
+        AXUIElementRef cur = NULL;
+        AXUIElementRef next = NULL;
+        @try {
+            if (!AXIsProcessTrusted()) return AAR_PERMISSION;
+            if (IsSecureEventInputEnabled()) return AAR_PROTECTED;
+            uint64_t actual = aa_macos_app_launch_epoch_ms(pid);
+            if (actual == 0 || (expected_launch_ms != 0 && actual != expected_launch_ms)) return AAR_STALE;
+            if (require_foreground && !aa_macos_is_pid_frontmost(pid)) return AAR_WRONG_TARGET;
+            cur = aar_review_cache_load(pid, actual, from_hash);
+            if (!cur) return AAR_STALE;
+            (void)AXUIElementSetMessagingTimeout(cur, 0.12f);
+
+            // Validate `cur` is still alive in the app before stepping.
+            CFTypeRef alive_role = NULL;
+            if (AXUIElementCopyAttributeValue(cur, kAXRoleAttribute, &alive_role) != kAXErrorSuccess || !alive_role) {
+                if (alive_role) CFRelease(alive_role);
+                aa_macos_review_clear();
+                return AAR_STALE;
+            }
+            CFRelease(alive_role);
+
+            uint32_t pos = 0, total = 0;
+            if (dir == 0) {
+                next = (AXUIElementRef)CFRetain(cur);
+            } else if (dir == 1) {
+                AXUIElementRef p = (AXUIElementRef)aar_attr(cur, kAXParentAttribute);
+                if (p && aar_owner(p, pid)) {
+                    CFTypeRef pr = aar_attr(p, kAXRoleAttribute);
+                    bool is_app = aar_cfstr_eq(pr, CFSTR("AXApplication"));
+                    if (pr) CFRelease(pr);
+                    if (!is_app) next = p;
+                    else CFRelease(p);
+                } else if (p) {
+                    CFRelease(p);
+                }
+            } else if (dir == 2) {
+                next = aar_first_or_last_child(cur, pid, false, &pos, &total);
+            } else if (dir == 3) {
+                next = aar_sibling_of(cur, pid, 1, &pos, &total);
+            } else if (dir == 4) {
+                next = aar_sibling_of(cur, pid, -1, &pos, &total);
+            } else if (dir == 5) {
+                // Bounded single-step preorder NextObject: first child -> next sibling -> climb parent.
+                next = aar_first_or_last_child(cur, pid, false, &pos, &total);
+                if (!next) {
+                    AXUIElementRef walker = (AXUIElementRef)CFRetain(cur);
+                    for (int climb = 0; climb < 16 && walker && !next; ++climb) {
+                        next = aar_sibling_of(walker, pid, 1, &pos, &total);
+                        if (!next) {
+                            AXUIElementRef p = (AXUIElementRef)aar_attr(walker, kAXParentAttribute);
+                            CFRelease(walker);
+                            walker = NULL;
+                            if (p && aar_owner(p, pid)) {
+                                CFTypeRef pr = aar_attr(p, kAXRoleAttribute);
+                                bool is_app = aar_cfstr_eq(pr, CFSTR("AXApplication"));
+                                if (pr) CFRelease(pr);
+                                if (!is_app) walker = p;
+                                else CFRelease(p);
+                            } else if (p) {
+                                CFRelease(p);
+                            }
+                        }
+                    }
+                    if (walker) CFRelease(walker);
+                }
+            } else if (dir == 6) {
+                // Bounded single-step reverse-preorder PrevObject: prev sibling's deepest last child -> parent.
+                AXUIElementRef prev = aar_sibling_of(cur, pid, -1, &pos, &total);
+                if (prev) {
+                    for (int down = 0; down < 12; ++down) {
+                        CFTypeRef pr = aar_attr(prev, kAXRoleAttribute);
+                        bool prot = aar_element_is_protected(prev, pr, NULL);
+                        if (pr) CFRelease(pr);
+                        if (prot) break;
+                        uint32_t cpos = 0, ctot = 0;
+                        AXUIElementRef lc = aar_first_or_last_child(prev, pid, true, &cpos, &ctot);
+                        if (!lc) break;
+                        CFRelease(prev);
+                        prev = lc;
+                        pos = cpos;
+                        total = ctot;
+                    }
+                    next = prev;
+                } else {
+                    AXUIElementRef p = (AXUIElementRef)aar_attr(cur, kAXParentAttribute);
+                    if (p && aar_owner(p, pid)) {
+                        CFTypeRef pr = aar_attr(p, kAXRoleAttribute);
+                        bool is_app = aar_cfstr_eq(pr, CFSTR("AXApplication"));
+                        if (pr) CFRelease(pr);
+                        if (!is_app) next = p;
+                        else CFRelease(p);
+                    } else if (p) {
+                        CFRelease(p);
+                    }
+                }
+            }
+
+            if (!next) return AAR_BOUNDARY;
+            int rc = aar_fill_review_node(next, pid, pos, total, out);
+            if (rc == AAR_OK && !out->is_protected) {
+                aar_review_cache_store(pid, actual, out->element_hash, next);
+            }
+            return rc;
+        } @catch (NSException *ex) {
+            (void)ex;
+            return AAR_UNAVAILABLE;
+        } @finally {
+            if (next) CFRelease(next);
+            if (cur) CFRelease(cur);
+        }
+    }
+}
+
+int aa_macos_review_activate(pid_t pid, uint64_t expected_launch_ms, bool require_foreground, uint64_t target_hash) {
+    if (pid <= 0 || target_hash == 0) return AAR_MALFORMED;
+    @autoreleasepool {
+        AXUIElementRef el = NULL;
+        @try {
+            if (!AXIsProcessTrusted()) return AAR_PERMISSION;
+            if (IsSecureEventInputEnabled()) return AAR_PROTECTED;
+            uint64_t actual = aa_macos_app_launch_epoch_ms(pid);
+            if (actual == 0 || (expected_launch_ms != 0 && actual != expected_launch_ms)) return AAR_STALE;
+            if (require_foreground && !aa_macos_is_pid_frontmost(pid)) return AAR_WRONG_TARGET;
+            el = aar_review_cache_load(pid, actual, target_hash);
+            if (!el) return AAR_STALE;
+            CFTypeRef role = NULL;
+            if (AXUIElementCopyAttributeValue(el, kAXRoleAttribute, &role) != kAXErrorSuccess || !role) {
+                if (role) CFRelease(role);
+                aa_macos_review_clear();
+                return AAR_STALE;
+            }
+            bool prot = aar_element_is_protected(el, role, NULL);
+            CFRelease(role);
+            if (prot) return AAR_PROTECTED;
+            if (require_foreground && !aa_macos_is_pid_frontmost(pid)) return AAR_WRONG_TARGET;
+            AXError act = AXUIElementPerformAction(el, kAXPressAction);
+            if (act == kAXErrorSuccess) return AAR_OK;
+            if (act == kAXErrorInvalidUIElement) {
+                aa_macos_review_clear();
+                return AAR_STALE;
+            }
+            return AAR_UNAVAILABLE;
+        } @catch (NSException *ex) {
+            (void)ex;
+            return AAR_UNAVAILABLE;
+        } @finally {
+            if (el) CFRelease(el);
         }
     }
 }

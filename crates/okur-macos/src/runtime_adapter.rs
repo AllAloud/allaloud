@@ -14,12 +14,16 @@
 //! No global tap or audible playback is activated unless explicitly constructed and opted in.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Instant;
 
 use okur_core::settings::multilingual::Provider;
 use okur_runtime::lifecycle::{
     AppIdentity, ForegroundDiscoveryPort, InputSafetyPort, LifecycleFailure, PerAppSubscriptionPort,
+};
+use okur_runtime::object_review::{
+    ObjectReviewPort, ReviewError, ReviewMove, ReviewObject, ReviewObjectId,
 };
 use okur_runtime::speech::multilingual::{
     NativeCallback, NativeCallbackKind, NativeSpeechSink, OwnedCatalogVoice, RecordedSpeech,
@@ -30,8 +34,9 @@ use crate::catalog::enumerate_native_catalog;
 use crate::native::preflight;
 use crate::reader_native::{
     app_launch_epoch_ms, frontmost_pid, live_focus_identity, map_logical_rate_to_avspeech,
-    map_logical_volume_to_avspeech, voice_exists, AxNotification, NativeSpeechDriver, ReaderError,
-    ScopedAxObserver, SpeechTuning, TapAuthority,
+    map_logical_volume_to_avspeech, review_activate_object, review_clear, review_focused_object,
+    review_step_object, voice_exists, AxNotification, NativeSpeechDriver, ReaderError,
+    ScopedAxObserver, SpeechTuning, TapAuthority, WakeSignal,
 };
 
 /// Real macOS foreground discovery port backed by live bounded AX frontmost
@@ -113,14 +118,20 @@ impl ForegroundDiscoveryPort for MacForegroundDiscovery {
 pub struct MacPerAppSubscriptions {
     next_id: u64,
     tx: mpsc::SyncSender<AxNotification>,
+    wake: Option<WakeSignal>,
     active: HashMap<u64, ScopedAxObserver>,
 }
 
 impl MacPerAppSubscriptions {
     pub fn new(tx: mpsc::SyncSender<AxNotification>) -> Self {
+        Self::with_wake(tx, None)
+    }
+
+    pub fn with_wake(tx: mpsc::SyncSender<AxNotification>, wake: Option<WakeSignal>) -> Self {
         Self {
             next_id: 1,
             tx,
+            wake,
             active: HashMap::new(),
         }
     }
@@ -140,7 +151,7 @@ impl MacPerAppSubscriptions {
 impl PerAppSubscriptionPort for MacPerAppSubscriptions {
     fn attach(&mut self, app: &AppIdentity, _app_epoch: u64) -> Result<u64, LifecycleFailure> {
         let pid = i32::try_from(app.pid).map_err(|_| LifecycleFailure::SubscriptionAttachFailed)?;
-        let observer = ScopedAxObserver::start(pid, self.tx.clone())
+        let observer = ScopedAxObserver::start_with_wake(pid, self.tx.clone(), self.wake.clone())
             .map_err(|_| LifecycleFailure::SubscriptionAttachFailed)?;
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1).max(1);
@@ -362,6 +373,12 @@ impl MacAvSpeechSink {
 
     pub fn mode(&self) -> MacAvSpeechMode {
         self.mode
+    }
+
+    /// Attach a `WakeSignal` so `AVSpeechSynthesizerDelegate` completions wake
+    /// the event-driven worker immediately (critical for low-jitter Say All).
+    pub fn set_wake(&self, wake: WakeSignal) {
+        self.driver.set_wake(wake);
     }
 
     /// Pop the next native lifecycle callback produced by real AVSpeech execution.
@@ -620,6 +637,83 @@ impl NativeSpeechSink for MacAvSpeechSink {
 
     fn device_epoch(&self) -> u64 {
         self.driver.device_epoch()
+    }
+}
+
+/// Real bounded, pre-read-private macOS Accessibility (`AXUIElement`) adapter
+/// implementing [`ObjectReviewPort`].
+///
+/// Steps strictly one relationship at a time (`Parent`, `FirstChild`,
+/// `NextSibling`, `PrevSibling`, `NextObject`, `PrevObject`) without scanning
+/// the entire accessibility tree, and refuses protected/secure elements before
+/// reading any label, value, or description.
+pub struct MacObjectReviewAdapter {
+    require_foreground: bool,
+    ax_reads: Option<Arc<AtomicU64>>,
+}
+
+impl MacObjectReviewAdapter {
+    pub fn new(require_foreground: bool, ax_reads: Option<Arc<AtomicU64>>) -> Self {
+        Self {
+            require_foreground,
+            ax_reads,
+        }
+    }
+
+    pub fn clear_cache() {
+        review_clear();
+    }
+
+    fn count_call(&self) {
+        if let Some(ref c) = self.ax_reads {
+            c.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+impl ObjectReviewPort for MacObjectReviewAdapter {
+    fn focused_object(&mut self, app: &AppIdentity) -> Result<ReviewObject, ReviewError> {
+        let pid = i32::try_from(app.pid).map_err(|_| ReviewError::NoTarget)?;
+        self.count_call();
+        review_focused_object(pid, app.launch_epoch_ms, self.require_foreground)
+    }
+
+    fn step(
+        &mut self,
+        app: &AppIdentity,
+        from: &ReviewObjectId,
+        direction: ReviewMove,
+    ) -> Result<ReviewObject, ReviewError> {
+        let pid = i32::try_from(app.pid).map_err(|_| ReviewError::NoTarget)?;
+        if from.app_pid != app.pid || from.launch_epoch_ms != app.launch_epoch_ms {
+            return Err(ReviewError::Stale);
+        }
+        self.count_call();
+        review_step_object(
+            pid,
+            app.launch_epoch_ms,
+            self.require_foreground,
+            from.native_id,
+            direction,
+        )
+    }
+
+    fn activate(
+        &mut self,
+        app: &AppIdentity,
+        target: &ReviewObjectId,
+    ) -> Result<bool, ReviewError> {
+        let pid = i32::try_from(app.pid).map_err(|_| ReviewError::NoTarget)?;
+        if target.app_pid != app.pid || target.launch_epoch_ms != app.launch_epoch_ms {
+            return Err(ReviewError::Stale);
+        }
+        self.count_call();
+        review_activate_object(
+            pid,
+            app.launch_epoch_ms,
+            self.require_foreground,
+            target.native_id,
+        )
     }
 }
 

@@ -7,9 +7,9 @@
 - [x] 2.2 Integrate `ObjectReviewCursor`, `interrupt_speech()`, `handle_native_live_region()`, web Browse/Forms/node-activation helpers, bounded single-retry speech sink recovery, and latency/call-count metrics into `NativeReaderRuntime` with comprehensive unit tests (including negative controls for lost announcements, stale handles, and password silence).
 
 ## 3. macOS Native Navigation, Object Review, Browser Access & Event-Driven Loop
-- [ ] 3.1 Fix `TapPolicy` and `ScopedEventTap` (`okur-macos`): restore full pass-through typing echo & edit/paragraph keys without synchronous AX IPC on pass-through keys; add object-review chords, help/toggle chords, and expanded `BrowseCommand` navigation.
-- [ ] 3.2 Implement bounded pre-read-private AX object review (`aa_macos_review_step`, `aa_macos_review_activate`) and enhanced `AXWebArea` tree/focus/live-region/Chromium `AXManualAccessibility` support in `reader_native.m` / `reader_native.rs` / `web_tree.rs`.
-- [ ] 3.3 Upgrade `MacLiveRuntimeControl` (`okur-macos-ui`) to event-driven `Condvar` wakeups, live object review, live Safari/Chromium web browsing (Browse/Forms, live regions, dialogs, semantic `AXPress`/`AXFocused`), and full `Control` interrupt + speech recovery.
+- [x] 3.1 Fix `TapPolicy` and `ScopedEventTap` (`okur-macos`): restore full pass-through typing echo & edit/paragraph keys without synchronous AX IPC on pass-through keys; add object-review chords, help/toggle chords, and expanded `BrowseCommand` navigation.
+- [x] 3.2 Implement bounded pre-read-private AX object review (`aa_macos_review_step`, `aa_macos_review_activate`) and enhanced `AXWebArea` tree/focus/live-region/Chromium `AXManualAccessibility` support in `reader_native.m` / `reader_native.rs` / `web_tree.rs`.
+- [x] 3.3 Upgrade `MacLiveRuntimeControl` (`okur-macos-ui`) to event-driven `Condvar` wakeups, live object review, live Safari/Chromium web browsing (Browse/Forms, live regions, dialogs, semantic `AXPress`/`AXFocused`), and full `Control` interrupt + speech recovery.
 
 ## 4. Windows Native Navigation, Object Review, Browser Access & Control Center Layout
 - [ ] 4.1 Fix `WH_KEYBOARD_LL` (`okur-windows/src/hook/windows.rs`) single-HWND/browser focus-gate handling while preserving strict fail-open password safety; add `EVENT_OBJECT_LIVEREGIONCHANGED` (`0x8019`) to zero-value WinEvents.

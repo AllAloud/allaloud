@@ -1,10 +1,12 @@
-//! Portable macOS AX web-tree to `okur_core::AomNode` conversion and
-//! browse/forms-mode navigation helpers for Safari (`AXWebArea`).
+//! Portable macOS AX web-tree to `okur_core::AomNode` conversion, live-region
+//! extraction, modal dialog detection, and browse/forms-mode helpers for Safari
+//! and Chromium (`AXWebArea`).
 //!
 //! Protected nodes (`is_protected == true` or `AXSecureTextField`) are always
 //! redacted before reaching `okur_core` — no password value, title, or label
-//! is retained in the virtual buffer.
+//! is retained in the virtual buffer or live-region announcements.
 use okur_core::aom::{AomNode, NodeStates, Role};
+use okur_core::event::{LiveRegionEvent, Politeness};
 
 /// Flat, content-redacted node produced by the bounded macOS `AXWebArea` walker.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -19,18 +21,30 @@ pub struct RawWebNode {
     pub enabled: bool,
     pub checked: Option<bool>,
     pub selected: Option<bool>,
+    pub expanded: Option<bool>,
+    pub pressed: bool,
+    pub is_modal: bool,
+    /// 0 = Off, 1 = Polite, 2 = Assertive.
+    pub live_politeness: u8,
+    pub dom_id: Option<String>,
+    pub url: Option<String>,
     pub name: Option<String>,
     pub value: Option<String>,
 }
 
 /// Map a macOS AX role/subrole pair to `okur_core::Role`.
-pub fn map_ax_web_role(role: &str, subrole: Option<&str>, heading_level: u8) -> Role {
+pub fn map_ax_web_role(
+    role: &str,
+    subrole: Option<&str>,
+    heading_level: u8,
+    url: Option<String>,
+) -> Role {
     match role {
         "AXWebArea" => Role::Document,
         "AXHeading" => Role::Heading {
             level: u32::from(heading_level.clamp(1, 6)),
         },
-        "AXLink" => Role::Link { href: None },
+        "AXLink" => Role::Link { href: url },
         "AXButton" => Role::Button,
         "AXCheckBox" => Role::CheckBox,
         "AXRadioButton" => Role::RadioButton,
@@ -41,8 +55,7 @@ pub fn map_ax_web_role(role: &str, subrole: Option<&str>, heading_level: u8) -> 
         "AXImage" => Role::Image,
         "AXTable" | "AXGrid" => Role::Table,
         "AXRow" => Role::TableRow,
-        "AXCell" => Role::TableCell,
-        "AXColumnHeader" | "AXRowHeader" => Role::TableCell,
+        "AXCell" | "AXColumnHeader" | "AXRowHeader" => Role::TableCell,
         "AXDialog" | "AXSheet" | "AXWebDialog" => Role::Dialog,
         "AXMenu" | "AXMenuBar" => Role::MenuBar,
         "AXMenuItem" => Role::MenuItem,
@@ -74,12 +87,15 @@ pub fn map_ax_web_role(role: &str, subrole: Option<&str>, heading_level: u8) -> 
             },
             Some("AXDocumentNote" | "AXDocumentArticle") => Role::Paragraph,
             Some("AXListItem") => Role::ListItem,
-            Some("AXApplicationDialog") => Role::Dialog,
+            Some("AXApplicationDialog" | "AXWebDialog") => Role::Dialog,
+            Some("AXApplicationAlertDialog") => Role::AlertDialog,
             _ => Role::Group,
         },
         _ => match subrole {
             Some("AXListItem") => Role::ListItem,
             Some("AXSecureTextField") => Role::Edit,
+            Some("AXApplicationDialog" | "AXWebDialog") => Role::Dialog,
+            Some("AXApplicationAlertDialog") => Role::AlertDialog,
             _ => Role::Generic,
         },
     }
@@ -102,13 +118,21 @@ pub fn build_web_aom(nodes: &[RawWebNode], window_title: Option<&str>) -> AomNod
         .iter()
         .enumerate()
         .map(|(idx, raw)| {
-            let role = map_ax_web_role(&raw.role, raw.subrole.as_deref(), raw.heading_level);
+            let url = if raw.is_protected {
+                None
+            } else {
+                raw.url.clone().filter(|u| !u.trim().is_empty())
+            };
+            let role = map_ax_web_role(&raw.role, raw.subrole.as_deref(), raw.heading_level, url);
             let mut node = AomNode::new(idx, role);
             node.states = NodeStates {
                 focused: raw.focused,
                 disabled: !raw.enabled,
                 checked: raw.checked,
                 selected: raw.selected,
+                expanded: raw.expanded,
+                pressed: raw.pressed,
+                modal: raw.is_modal,
                 ..NodeStates::default()
             };
             if raw.is_protected || raw.subrole.as_deref() == Some("AXSecureTextField") {
@@ -116,9 +140,31 @@ pub fn build_web_aom(nodes: &[RawWebNode], window_title: Option<&str>) -> AomNod
                 // Strictly redact any sensitive content from protected fields.
                 node.name = None;
                 node.value = None;
+                node.text = None;
             } else {
                 node.name = raw.name.clone().filter(|s| !s.trim().is_empty());
                 node.value = raw.value.clone().filter(|s| !s.is_empty());
+                if raw.role == "AXStaticText" {
+                    node.text = node.name.clone();
+                }
+                if let Some(ref dom_id) = raw.dom_id {
+                    if !dom_id.trim().is_empty() {
+                        node.attributes.insert("id".into(), dom_id.clone());
+                    }
+                }
+                if raw.role == "AXWebArea" {
+                    if let Some(ref u) = raw.url {
+                        if !u.trim().is_empty() {
+                            node.attributes.insert("url".into(), u.clone());
+                        }
+                    }
+                }
+                if raw.live_politeness == 1 {
+                    node.attributes.insert("aria-live".into(), "polite".into());
+                } else if raw.live_politeness == 2 {
+                    node.attributes
+                        .insert("aria-live".into(), "assertive".into());
+                }
             }
             if raw.element_hash != 0 {
                 node.attributes
@@ -164,6 +210,114 @@ pub fn build_web_aom(nodes: &[RawWebNode], window_title: Option<&str>) -> AomNod
         }
     }
     root
+}
+
+/// Extract non-protected ARIA live regions (`polite` and `assertive`) from a
+/// walked `RawWebNode` slice, aggregating descendant text safely.
+pub fn extract_web_live_regions(nodes: &[RawWebNode]) -> Vec<LiveRegionEvent> {
+    let mut out = Vec::new();
+    for (idx, raw) in nodes.iter().enumerate() {
+        if raw.is_protected || raw.live_politeness == 0 {
+            continue;
+        }
+        let politeness = if raw.live_politeness >= 2 {
+            Politeness::Assertive
+        } else {
+            Politeness::Polite
+        };
+        let mut parts: Vec<&str> = Vec::new();
+        if let Some(ref v) = raw.value {
+            let t = v.trim();
+            if !t.is_empty() {
+                parts.push(t);
+            }
+        }
+        if let Some(ref n) = raw.name {
+            let t = n.trim();
+            if !t.is_empty() && !parts.contains(&t) {
+                parts.push(t);
+            }
+        }
+        // Collect immediate or nested non-protected static text descendants.
+        for (cidx, cand) in nodes.iter().enumerate().skip(idx + 1) {
+            if cand.is_protected {
+                continue;
+            }
+            if is_descendant_of(nodes, cidx, idx) {
+                if let Some(ref n) = cand.name {
+                    let t = n.trim();
+                    if !t.is_empty() && !parts.contains(&t) {
+                        parts.push(t);
+                    }
+                }
+            }
+        }
+        let text = parts.join(" ");
+        if text.trim().is_empty() {
+            continue;
+        }
+        let region_id = raw
+            .dom_id
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("ax-live-{:x}", raw.element_hash));
+        let mut ev = LiveRegionEvent::new(text, politeness);
+        ev.region_id = Some(region_id);
+        out.push(ev);
+    }
+    out
+}
+
+fn is_descendant_of(nodes: &[RawWebNode], mut idx: usize, ancestor: usize) -> bool {
+    for _ in 0..16 {
+        let Some(p) = nodes.get(idx).and_then(|n| n.parent_idx) else {
+            return false;
+        };
+        if p == ancestor {
+            return true;
+        }
+        if p >= idx {
+            return false;
+        }
+        idx = p;
+    }
+    false
+}
+
+/// Find the title (if any) of an open non-protected web modal dialog in `nodes`.
+pub fn find_active_web_dialog(nodes: &[RawWebNode]) -> Option<String> {
+    for (idx, raw) in nodes.iter().enumerate() {
+        if raw.is_protected {
+            continue;
+        }
+        let is_dlg = raw.is_modal
+            || matches!(raw.role.as_str(), "AXDialog" | "AXWebDialog" | "AXSheet")
+            || matches!(
+                raw.subrole.as_deref(),
+                Some("AXApplicationDialog" | "AXWebDialog" | "AXApplicationAlertDialog")
+            );
+        if !is_dlg {
+            continue;
+        }
+        if let Some(ref name) = raw.name {
+            if !name.trim().is_empty() {
+                return Some(name.trim().to_owned());
+            }
+        }
+        // Fallback to first heading inside the dialog.
+        for (cidx, cand) in nodes.iter().enumerate().skip(idx + 1) {
+            if !cand.is_protected && cand.role == "AXHeading" && is_descendant_of(nodes, cidx, idx)
+            {
+                if let Some(ref heading) = cand.name {
+                    if !heading.trim().is_empty() {
+                        return Some(heading.trim().to_owned());
+                    }
+                }
+            }
+        }
+        return Some("Dialog".to_owned());
+    }
+    None
 }
 
 /// Summary of a structured web-navigation verification pass over an `AomNode`.
@@ -247,6 +401,7 @@ mod tests {
                 element_hash: 4,
                 role: "AXLink".into(),
                 enabled: true,
+                url: Some("#section-two".into()),
                 name: Some("Jump to Section Two".into()),
                 ..RawWebNode::default()
             },
@@ -287,14 +442,54 @@ mod tests {
                 name: Some("Section Two".into()),
                 ..RawWebNode::default()
             },
+            RawWebNode {
+                parent_idx: Some(0),
+                element_hash: 9,
+                role: "AXGroup".into(),
+                subrole: Some("AXApplicationStatus".into()),
+                enabled: true,
+                live_politeness: 1,
+                dom_id: Some("polite-status".into()),
+                ..RawWebNode::default()
+            },
+            RawWebNode {
+                parent_idx: Some(8),
+                element_hash: 10,
+                role: "AXStaticText".into(),
+                enabled: true,
+                name: Some("Polite update #1".into()),
+                ..RawWebNode::default()
+            },
+            RawWebNode {
+                parent_idx: Some(0),
+                element_hash: 11,
+                role: "AXGroup".into(),
+                subrole: Some("AXApplicationDialog".into()),
+                is_modal: true,
+                enabled: true,
+                name: Some("Synthetic Confirmation Dialog".into()),
+                ..RawWebNode::default()
+            },
         ]
     }
 
     #[test]
-    fn safari_web_tree_supports_browse_navigation_mode_transitions_and_redacts_passwords() {
+    fn safari_web_tree_supports_browse_navigation_mode_transitions_live_regions_and_redacts_passwords(
+    ) {
         let nodes = synthetic_safari_nodes();
         let aom = build_web_aom(&nodes, Some("Fallback Title"));
-        assert_eq!(count_aom_nodes(&aom), 8);
+        assert_eq!(count_aom_nodes(&aom), 11);
+
+        let live = extract_web_live_regions(&nodes);
+        assert_eq!(live.len(), 1);
+        assert_eq!(
+            live.first().map(|e| (e.politeness, e.text.as_str())),
+            Some((Politeness::Polite, "Polite update #1"))
+        );
+        assert_eq!(
+            find_active_web_dialog(&nodes).as_deref(),
+            Some("Synthetic Confirmation Dialog")
+        );
 
         let speech = Capture::default();
         let mut engine = ScreenReaderEngine::new(
@@ -314,7 +509,7 @@ mod tests {
             "expected heading announcement, got: {h_spoken}"
         );
 
-        // 2. Link navigation (Tab / U) reaches link.
+        // 2. Link navigation (U) reaches link.
         let mut u = KeyEvent::new(Key::Alpha('U'), Modifiers::none(), true);
         u.time_ms = 2000;
         engine.handle_key_event(&u);

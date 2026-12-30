@@ -271,11 +271,8 @@ pub trait ObjectReviewPort {
         dir: ReviewMove,
     ) -> Result<ReviewObject, ReviewError>;
 
-    fn activate(
-        &mut self,
-        app: &AppIdentity,
-        target: &ReviewObjectId,
-    ) -> Result<bool, ReviewError>;
+    fn activate(&mut self, app: &AppIdentity, target: &ReviewObjectId)
+        -> Result<bool, ReviewError>;
 }
 
 /// Content-free counters tracking review navigation reliability.
@@ -801,14 +798,20 @@ mod tests {
             }
             let next_id = match dir {
                 ReviewMove::Current => from.native_id,
-                ReviewMove::Parent => *self.parent.get(&from.native_id).ok_or(ReviewError::Boundary)?,
+                ReviewMove::Parent => *self
+                    .parent
+                    .get(&from.native_id)
+                    .ok_or(ReviewError::Boundary)?,
                 ReviewMove::FirstChild => *self
                     .children
                     .get(&from.native_id)
                     .and_then(|c| c.first())
                     .ok_or(ReviewError::Boundary)?,
                 ReviewMove::NextSibling => {
-                    let p = *self.parent.get(&from.native_id).ok_or(ReviewError::Boundary)?;
+                    let p = *self
+                        .parent
+                        .get(&from.native_id)
+                        .ok_or(ReviewError::Boundary)?;
                     let sibs = self.children.get(&p).ok_or(ReviewError::Boundary)?;
                     let idx = sibs
                         .iter()
@@ -817,7 +820,10 @@ mod tests {
                     *sibs.get(idx + 1).ok_or(ReviewError::Boundary)?
                 }
                 ReviewMove::PrevSibling => {
-                    let p = *self.parent.get(&from.native_id).ok_or(ReviewError::Boundary)?;
+                    let p = *self
+                        .parent
+                        .get(&from.native_id)
+                        .ok_or(ReviewError::Boundary)?;
                     let sibs = self.children.get(&p).ok_or(ReviewError::Boundary)?;
                     let idx = sibs
                         .iter()
@@ -849,10 +855,7 @@ mod tests {
                 }
                 ReviewMove::SyncToFocus | ReviewMove::Activate => from.native_id,
             };
-            self.nodes
-                .get(&next_id)
-                .cloned()
-                .ok_or(ReviewError::Gone)
+            self.nodes.get(&next_id).cloned().ok_or(ReviewError::Gone)
         }
 
         fn activate(

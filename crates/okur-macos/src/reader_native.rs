@@ -8,8 +8,62 @@ use crate::text::{context_with_line, MAX_TEXT_UNITS};
 use okur_core::event::{FocusEvent, TextContext};
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 use xa11y_core::{ElementData, Role, Toggled};
+
+/// Lightweight event-driven wakeup primitive shared between `AXObserver`,
+/// `CGEventTap`, `AVSpeechSynthesizer` callbacks, and the runtime worker loop.
+#[derive(Clone, Default)]
+pub struct WakeSignal {
+    inner: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl WakeSignal {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Non-blocking notify: sets dirty flag and wakes waiting worker immediately.
+    pub fn notify(&self) {
+        if let Ok(mut guard) = self.inner.0.try_lock() {
+            *guard = true;
+            self.inner.1.notify_one();
+        } else {
+            self.inner.1.notify_one();
+        }
+    }
+
+    /// Blocking notify for command senders where immediate delivery is guaranteed.
+    pub fn notify_guaranteed(&self) {
+        let mut guard = match self.inner.0.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        *guard = true;
+        self.inner.1.notify_one();
+    }
+
+    /// Wait up to `timeout` for a wakeup signal. Returns `true` if woken by an
+    /// event before the timeout expired.
+    pub fn wait_timeout(&self, timeout: Duration) -> bool {
+        let mut guard = match self.inner.0.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if *guard {
+            *guard = false;
+            return true;
+        }
+        let (mut next, _) = match self.inner.1.wait_timeout(guard, timeout) {
+            Ok(res) => res,
+            Err(p) => p.into_inner(),
+        };
+        let woke = *next;
+        *next = false;
+        woke
+    }
+}
 
 const MAX_META: usize = 512;
 
@@ -72,6 +126,9 @@ pub enum AxEventKind {
     MenuOpened,
     MenuClosed,
     MenuItemSelected,
+    LiveRegionChanged,
+    LoadComplete,
+    LayoutChanged,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,6 +158,7 @@ pub struct AppSnapshot {
     pub in_menu_bar: bool,
     pub in_menu: bool,
     pub has_submenu: bool,
+    pub in_web_area: bool,
     pub text: Option<TextContext>,
 }
 
@@ -204,6 +262,7 @@ struct NativeReaderSnapshot {
     in_menu_bar: bool,
     in_menu: bool,
     has_submenu: bool,
+    in_web_area: bool,
     app_name: [u16; MAX_META],
     app_name_len: usize,
     window_title: [u16; MAX_META],
@@ -354,10 +413,37 @@ extern "C" {
         out_count: *mut usize,
         out_doc_hash: *mut u64,
     ) -> i32;
+    fn aa_macos_enable_browser_ax(pid: i32) -> bool;
     fn aa_macos_scoped_press(pid: i32, expected_launch_ms: u64, target_element_hash: u64) -> bool;
+    fn aa_macos_scoped_focus_element(
+        pid: i32,
+        expected_launch_ms: u64,
+        target_element_hash: u64,
+    ) -> bool;
+    fn aa_macos_review_clear();
+    fn aa_macos_review_focused(
+        pid: i32,
+        expected_launch_ms: u64,
+        require_foreground: bool,
+        out: *mut RawCReviewNode,
+    ) -> i32;
+    fn aa_macos_review_step(
+        pid: i32,
+        expected_launch_ms: u64,
+        require_foreground: bool,
+        from_hash: u64,
+        dir: u32,
+        out: *mut RawCReviewNode,
+    ) -> i32;
+    fn aa_macos_review_activate(
+        pid: i32,
+        expected_launch_ms: u64,
+        require_foreground: bool,
+        target_hash: u64,
+    ) -> i32;
 }
 
-const MAX_WEB_NODES: usize = 512;
+const MAX_WEB_NODES: usize = 1024;
 
 #[repr(C)]
 struct RawCWebNode {
@@ -369,10 +455,18 @@ struct RawCWebNode {
     enabled: bool,
     checked: i8,
     selected: i8,
+    expanded: i8,
+    pressed: bool,
+    is_modal: bool,
+    live_politeness: u8,
     role: [u16; 128],
     role_len: usize,
     subrole: [u16; 128],
     subrole_len: usize,
+    dom_id: [u16; 128],
+    dom_id_len: usize,
+    url: [u16; 256],
+    url_len: usize,
     name: [u16; 512],
     name_len: usize,
     value: [u16; 512],
@@ -390,14 +484,77 @@ impl Default for RawCWebNode {
             enabled: true,
             checked: -1,
             selected: -1,
+            expanded: -1,
+            pressed: false,
+            is_modal: false,
+            live_politeness: 0,
             role: [0; 128],
             role_len: 0,
             subrole: [0; 128],
             subrole_len: 0,
+            dom_id: [0; 128],
+            dom_id_len: 0,
+            url: [0; 256],
+            url_len: 0,
             name: [0; 512],
             name_len: 0,
             value: [0; 512],
             value_len: 0,
+        }
+    }
+}
+
+#[repr(C)]
+struct RawCReviewNode {
+    element_hash: u64,
+    is_protected: bool,
+    enabled: bool,
+    focused: bool,
+    actionable: bool,
+    has_children: bool,
+    checked: i8,
+    selected: i8,
+    expanded: i8,
+    pressed: bool,
+    pos_in_set: u32,
+    size_of_set: u32,
+    role: [u16; 128],
+    role_len: usize,
+    subrole: [u16; 128],
+    subrole_len: usize,
+    name: [u16; MAX_META],
+    name_len: usize,
+    value: [u16; MAX_META],
+    value_len: usize,
+    description: [u16; MAX_META],
+    description_len: usize,
+}
+
+impl Default for RawCReviewNode {
+    fn default() -> Self {
+        Self {
+            element_hash: 0,
+            is_protected: false,
+            enabled: true,
+            focused: false,
+            actionable: false,
+            has_children: false,
+            checked: -1,
+            selected: -1,
+            expanded: -1,
+            pressed: false,
+            pos_in_set: 0,
+            size_of_set: 0,
+            role: [0; 128],
+            role_len: 0,
+            subrole: [0; 128],
+            subrole_len: 0,
+            name: [0; MAX_META],
+            name_len: 0,
+            value: [0; MAX_META],
+            value_len: 0,
+            description: [0; MAX_META],
+            description_len: 0,
         }
     }
 }
@@ -462,6 +619,16 @@ pub fn scoped_web_tree(
         } else {
             decode_utf16_opt(&item.value, item.value_len)
         };
+        let dom_id = if item.is_protected {
+            None
+        } else {
+            decode_utf16_opt(&item.dom_id, item.dom_id_len)
+        };
+        let url = if item.is_protected {
+            None
+        } else {
+            decode_utf16_opt(&item.url, item.url_len)
+        };
         nodes.push(crate::web_tree::RawWebNode {
             parent_idx,
             element_hash: item.element_hash,
@@ -481,6 +648,20 @@ pub fn scoped_web_tree(
                 1 => Some(true),
                 _ => None,
             },
+            expanded: match item.expanded {
+                0 => Some(false),
+                1 => Some(true),
+                _ => None,
+            },
+            pressed: !item.is_protected && item.pressed,
+            is_modal: !item.is_protected && item.is_modal,
+            live_politeness: if item.is_protected {
+                0
+            } else {
+                item.live_politeness
+            },
+            dom_id,
+            url,
             name,
             value,
         });
@@ -493,6 +674,16 @@ pub fn scoped_web_tree(
     })
 }
 
+/// Enable opt-in browser accessibility (`AXManualAccessibility`) on a
+/// Chromium/Electron process so `AXWebArea` exposes semantic web content.
+pub fn enable_browser_ax(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: bounded 100 ms read/write AX attribute on target pid.
+    unsafe { aa_macos_enable_browser_ax(pid) }
+}
+
 /// Perform a scoped, target-verified `AXPress` on a non-protected web element.
 pub fn scoped_press(pid: i32, expected_launch_ms: u64, element_hash: u64) -> bool {
     if pid <= 0 || expected_launch_ms == 0 || element_hash == 0 {
@@ -500,6 +691,169 @@ pub fn scoped_press(pid: i32, expected_launch_ms: u64, element_hash: u64) -> boo
     }
     // SAFETY: synchronous FFI call bounded to 500 ms with live foreground/incarnation revalidation.
     unsafe { aa_macos_scoped_press(pid, expected_launch_ms, element_hash) }
+}
+
+/// Move keyboard focus semantically (`AXFocused = true`) onto a non-protected
+/// web control (such as an `<input>` when entering Forms mode from Browse mode).
+pub fn scoped_focus_element(pid: i32, expected_launch_ms: u64, element_hash: u64) -> bool {
+    if pid <= 0 || expected_launch_ms == 0 || element_hash == 0 {
+        return false;
+    }
+    // SAFETY: synchronous FFI call bounded to 500 ms with live foreground/incarnation revalidation.
+    unsafe { aa_macos_scoped_focus_element(pid, expected_launch_ms, element_hash) }
+}
+
+/// Clear the single cached native AX review handle.
+pub fn review_clear() {
+    // SAFETY: mutex-protected release in Objective-C.
+    unsafe { aa_macos_review_clear() }
+}
+
+fn convert_raw_review_node(
+    pid: u32,
+    launch_epoch_ms: u64,
+    raw: &RawCReviewNode,
+) -> okur_runtime::object_review::ReviewObject {
+    let role_str = decode_utf16_opt(&raw.role, raw.role_len).unwrap_or_default();
+    let subrole = decode_utf16_opt(&raw.subrole, raw.subrole_len);
+    let role = crate::web_tree::map_ax_web_role(&role_str, subrole.as_deref(), 0, None);
+    let states = okur_core::aom::NodeStates {
+        focused: raw.focused,
+        disabled: !raw.enabled,
+        checked: match raw.checked {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        },
+        selected: match raw.selected {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        },
+        expanded: match raw.expanded {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        },
+        pressed: !raw.is_protected && raw.pressed,
+        ..okur_core::aom::NodeStates::default()
+    };
+    let pos = (raw.pos_in_set > 0 && raw.size_of_set > 0)
+        .then_some((raw.pos_in_set as usize, raw.size_of_set as usize));
+    okur_runtime::object_review::ReviewObject {
+        id: okur_runtime::object_review::ReviewObjectId {
+            app_pid: pid,
+            launch_epoch_ms,
+            native_id: raw.element_hash,
+            runtime_id: Vec::new(),
+        },
+        role,
+        name: if raw.is_protected {
+            None
+        } else {
+            decode_utf16_opt(&raw.name, raw.name_len)
+        },
+        value: if raw.is_protected {
+            None
+        } else {
+            decode_utf16_opt(&raw.value, raw.value_len)
+        },
+        description: if raw.is_protected {
+            None
+        } else {
+            decode_utf16_opt(&raw.description, raw.description_len)
+        },
+        states,
+        position_in_set: pos,
+        is_protected: raw.is_protected,
+        actionable: !raw.is_protected && raw.actionable,
+        has_children: !raw.is_protected && raw.has_children,
+    }
+    .sanitized()
+}
+
+fn map_review_status(status: i32) -> okur_runtime::object_review::ReviewError {
+    use okur_runtime::object_review::ReviewError;
+    match status {
+        2 => ReviewError::Protected,
+        3 | 4 => ReviewError::Stale,
+        9 => ReviewError::Boundary,
+        _ => ReviewError::Unavailable,
+    }
+}
+
+pub fn review_focused_object(
+    pid: i32,
+    expected_launch_ms: u64,
+    require_foreground: bool,
+) -> Result<okur_runtime::object_review::ReviewObject, okur_runtime::object_review::ReviewError> {
+    let Ok(pid_u32) = u32::try_from(pid) else {
+        return Err(okur_runtime::object_review::ReviewError::NoTarget);
+    };
+    let mut raw = Box::<RawCReviewNode>::default();
+    // SAFETY: boxed out struct valid for synchronous bounded FFI call.
+    let status = unsafe {
+        aa_macos_review_focused(pid, expected_launch_ms, require_foreground, raw.as_mut())
+    };
+    if status != 0 {
+        return Err(map_review_status(status));
+    }
+    Ok(convert_raw_review_node(pid_u32, expected_launch_ms, &raw))
+}
+
+pub fn review_step_object(
+    pid: i32,
+    expected_launch_ms: u64,
+    require_foreground: bool,
+    from_hash: u64,
+    dir: okur_runtime::object_review::ReviewMove,
+) -> Result<okur_runtime::object_review::ReviewObject, okur_runtime::object_review::ReviewError> {
+    use okur_runtime::object_review::ReviewMove;
+    let Ok(pid_u32) = u32::try_from(pid) else {
+        return Err(okur_runtime::object_review::ReviewError::NoTarget);
+    };
+    let code = match dir {
+        ReviewMove::Current | ReviewMove::SyncToFocus | ReviewMove::Activate => 0,
+        ReviewMove::Parent => 1,
+        ReviewMove::FirstChild => 2,
+        ReviewMove::NextSibling => 3,
+        ReviewMove::PrevSibling => 4,
+        ReviewMove::NextObject => 5,
+        ReviewMove::PrevObject => 6,
+    };
+    let mut raw = Box::<RawCReviewNode>::default();
+    // SAFETY: boxed out struct valid for synchronous bounded FFI call.
+    let status = unsafe {
+        aa_macos_review_step(
+            pid,
+            expected_launch_ms,
+            require_foreground,
+            from_hash,
+            code,
+            raw.as_mut(),
+        )
+    };
+    if status != 0 {
+        return Err(map_review_status(status));
+    }
+    Ok(convert_raw_review_node(pid_u32, expected_launch_ms, &raw))
+}
+
+pub fn review_activate_object(
+    pid: i32,
+    expected_launch_ms: u64,
+    require_foreground: bool,
+    target_hash: u64,
+) -> Result<bool, okur_runtime::object_review::ReviewError> {
+    // SAFETY: synchronous bounded FFI call revalidating protection and foreground.
+    let status = unsafe {
+        aa_macos_review_activate(pid, expected_launch_ms, require_foreground, target_hash)
+    };
+    match status {
+        0 => Ok(true),
+        7 => Ok(false),
+        other => Err(map_review_status(other)),
+    }
 }
 
 fn decode_utf16_opt(buf: &[u16], len: usize) -> Option<String> {
@@ -583,6 +937,7 @@ pub fn scoped_read(
         in_menu_bar: false,
         in_menu: false,
         has_submenu: false,
+        in_web_area: false,
         app_name: [0; MAX_META],
         app_name_len: 0,
         window_title: [0; MAX_META],
@@ -662,6 +1017,7 @@ pub fn scoped_read(
         in_menu_bar: raw.in_menu_bar,
         in_menu: raw.in_menu,
         has_submenu: raw.has_submenu,
+        in_web_area: raw.in_web_area,
         text,
     })
 }
@@ -711,6 +1067,7 @@ pub fn list_voices() -> Vec<VoiceDescriptor> {
 
 struct ObserverContext {
     tx: std::sync::mpsc::SyncSender<AxNotification>,
+    wake: Option<WakeSignal>,
     seq: AtomicU64,
     dropped: Arc<AtomicU64>,
 }
@@ -727,6 +1084,14 @@ impl ScopedAxObserver {
     pub fn start(
         pid: i32,
         tx: std::sync::mpsc::SyncSender<AxNotification>,
+    ) -> Result<Self, ReaderError> {
+        Self::start_with_wake(pid, tx, None)
+    }
+
+    pub fn start_with_wake(
+        pid: i32,
+        tx: std::sync::mpsc::SyncSender<AxNotification>,
+        wake: Option<WakeSignal>,
     ) -> Result<Self, ReaderError> {
         if pid <= 0 {
             return Err(ReaderError::WrongTarget);
@@ -747,6 +1112,9 @@ impl ScopedAxObserver {
                 7 => AxEventKind::MenuOpened,
                 8 => AxEventKind::MenuClosed,
                 9 => AxEventKind::MenuItemSelected,
+                10 => AxEventKind::LiveRegionChanged,
+                11 => AxEventKind::LoadComplete,
+                12 => AxEventKind::LayoutChanged,
                 _ => return,
             };
             let sequence = state.seq.fetch_add(1, Ordering::Relaxed) + 1;
@@ -761,6 +1129,9 @@ impl ScopedAxObserver {
             {
                 state.dropped.fetch_add(1, Ordering::Relaxed);
             }
+            if let Some(ref w) = state.wake {
+                w.notify();
+            }
         }
         extern "C" fn drop_ctx(ctx: *mut c_void) {
             if !ctx.is_null() {
@@ -771,6 +1142,7 @@ impl ScopedAxObserver {
         let dropped = Arc::new(AtomicU64::new(0));
         let ctx = Box::into_raw(Box::new(ObserverContext {
             tx,
+            wake,
             seq: AtomicU64::new(0),
             dropped: Arc::clone(&dropped),
         }));
@@ -863,6 +1235,7 @@ struct SpeechShared {
     busy: AtomicBool,
     metrics: Mutex<SpeechMetrics>,
     live_events: Mutex<std::collections::VecDeque<(u32, u64, u64)>>,
+    wake: Mutex<Option<WakeSignal>>,
 }
 
 /// Verified local voice IDs for opt-in script-based EN/HE/RU switching.
@@ -952,6 +1325,7 @@ impl NativeSpeechDriver {
             busy: AtomicBool::new(false),
             metrics: Mutex::new(SpeechMetrics::default()),
             live_events: Mutex::new(std::collections::VecDeque::with_capacity(64)),
+            wake: Mutex::new(None),
         });
         let ctx = Box::into_raw(Box::new(Arc::clone(&shared)));
         extern "C" fn on_speech_event(
@@ -969,6 +1343,11 @@ impl NativeSpeechDriver {
             if let Ok(mut evs) = shared.live_events.lock() {
                 if evs.len() < 256 {
                     evs.push_back((kind, generation, mark));
+                }
+            }
+            if let Ok(guard) = shared.wake.lock() {
+                if let Some(ref w) = *guard {
+                    w.notify();
                 }
             }
             let current_gen = shared.queue.lock().map(|q| q.generation()).unwrap_or(0);
@@ -1377,6 +1756,15 @@ impl NativeSpeechDriver {
         Ok((rate_milli, vol_milli))
     }
 
+    /// Register an event-driven wake signal notified on every native
+    /// `AVSpeechSynthesizerDelegate` callback (start/finish/cancel) so Say All
+    /// and callback processing wake immediately without polling.
+    pub fn set_wake(&self, wake: WakeSignal) {
+        if let Ok(mut guard) = self.shared.wake.lock() {
+            *guard = Some(wake);
+        }
+    }
+
     /// Pop the next live `AVSpeechSynthesizerDelegate` event `(kind, output_epoch, stream_id)`.
     pub fn pop_live_event(&self) -> Option<(u32, u64, u64)> {
         self.shared.live_events.lock().ok()?.pop_front()
@@ -1764,6 +2152,7 @@ struct TapContext {
     policy: Mutex<TapPolicy>,
     authority: Arc<TapAuthority>,
     tx: std::sync::mpsc::SyncSender<TapSignal>,
+    wake: Option<WakeSignal>,
 }
 
 pub struct ScopedEventTap {
@@ -1777,6 +2166,14 @@ impl ScopedEventTap {
     pub fn start(
         authority: Arc<TapAuthority>,
         tx: std::sync::mpsc::SyncSender<TapSignal>,
+    ) -> Result<Self, ReaderError> {
+        Self::start_with_wake(authority, tx, None)
+    }
+
+    pub fn start_with_wake(
+        authority: Arc<TapAuthority>,
+        tx: std::sync::mpsc::SyncSender<TapSignal>,
+        wake: Option<WakeSignal>,
     ) -> Result<Self, ReaderError> {
         extern "C" fn on_key(
             keycode: u16,
@@ -1792,9 +2189,8 @@ impl ScopedEventTap {
             // SAFETY: ctx lives until C refcount drops to 0 after worker exit.
             let state = unsafe { &*(ctx as *const TapContext) };
 
-            // Independent lock-free Emergency Stop (Ctrl+Shift+Cmd+Escape):
-            // revokes tap authority immediately and passes through fail-open
-            // even if focus identity is unknown or stale.
+            // 1. Independent lock-free Emergency Stop (Ctrl+Shift+Cmd+Escape):
+            // zero Mach IPC, revokes tap authority immediately, always pass-through.
             if is_down && crate::commands::is_emergency_stop(keycode, flags) {
                 let gen = state.authority.revoke();
                 let _ = state.tx.try_send(TapSignal {
@@ -1802,10 +2198,13 @@ impl ScopedEventTap {
                     element_hash: 0,
                     kind: TapSignalKind::EmergencyStop,
                 });
+                if let Some(ref w) = state.wake {
+                    w.notify();
+                }
                 return false;
             }
 
-            // Bare Control always interrupts speech immediately and passes through.
+            // 2. Bare Control always interrupts speech & Say All immediately, zero Mach IPC.
             if is_down && crate::commands::is_control_interrupt(keycode, flags) {
                 let gen = state.authority.generation();
                 let _ = state.tx.try_send(TapSignal {
@@ -1813,6 +2212,9 @@ impl ScopedEventTap {
                     element_hash: 0,
                     kind: TapSignalKind::ControlInterrupt,
                 });
+                if let Some(ref w) = state.wake {
+                    w.notify();
+                }
                 return false;
             }
 
@@ -1834,49 +2236,35 @@ impl ScopedEventTap {
                 policy.clear();
                 return false;
             }
-            // Verify live focused AX element identity (not merely application PID).
-            let Some(live_hash) = live_focus_identity(snap.pid, snap.launch_epoch_ms) else {
-                policy.clear();
-                return false;
-            };
-            let Some(gen) = state
-                .authority
-                .verify_live(snap.pid, snap.launch_epoch_ms, live_hash)
-            else {
-                policy.clear();
-                return false;
-            };
-            if (snap.browse_mode || snap.forms_mode)
-                && crate::commands::Command::from_native(keycode, flags).is_none()
-            {
-                let forms = snap.forms_mode;
-                if crate::commands::BrowseCommand::from_native(keycode, flags, forms).is_some()
-                    || !is_down
-                {
-                    let consumed = policy.handle_browse(keycode, is_down, is_repeat, || {
-                        if let Some(bcmd) =
-                            crate::commands::BrowseCommand::from_native(keycode, flags, forms)
-                        {
-                            state
-                                .tx
-                                .try_send(TapSignal {
-                                    generation: gen,
-                                    element_hash: live_hash,
-                                    kind: TapSignalKind::Browse(bcmd),
-                                })
-                                .is_ok()
-                        } else {
-                            false
-                        }
-                    });
-                    if consumed {
-                        return true;
-                    }
+
+            // 3. Key-up pairing for keys previously consumed on key-down (no AX IPC needed).
+            if !is_down {
+                if policy.is_browse_consumed(keycode) {
+                    return policy.handle_browse(keycode, false, is_repeat, || false);
                 }
+                if policy.is_command_consumed(keycode) {
+                    return policy.handle(keycode, false, is_repeat, || false);
+                }
+                return false;
             }
-            policy.handle(keycode, is_down, is_repeat, || {
-                if let Some(cmd) = crate::commands::Command::from_native(keycode, flags) {
-                    return state
+
+            // 4. Explicit AllAloud command chord (Ctrl+Shift+Cmd+...): verify live
+            // non-protected target before consuming.
+            if let Some(cmd) = crate::commands::Command::from_native(keycode, flags) {
+                let Some(live_hash) = live_focus_identity(snap.pid, snap.launch_epoch_ms) else {
+                    policy.clear();
+                    return false;
+                };
+                let Some(gen) =
+                    state
+                        .authority
+                        .verify_live(snap.pid, snap.launch_epoch_ms, live_hash)
+                else {
+                    policy.clear();
+                    return false;
+                };
+                return policy.handle(keycode, true, is_repeat, || {
+                    let sent = state
                         .tx
                         .try_send(TapSignal {
                             generation: gen,
@@ -1884,28 +2272,93 @@ impl ScopedEventTap {
                             kind: TapSignalKind::Command(cmd),
                         })
                         .is_ok();
-                }
-                if crate::commands::passive_edit(keycode, flags).is_some() {
-                    let _ = state.tx.try_send(TapSignal {
-                        generation: gen,
-                        element_hash: live_hash,
-                        kind: TapSignalKind::PassiveEdit(keycode, flags),
-                    });
-                    return false;
-                }
-                if is_down && unicode_char != 0 {
-                    if let Some(ch) = char::from_u32(unicode_char) {
-                        if !ch.is_control() {
-                            let _ = state.tx.try_send(TapSignal {
+                    if sent {
+                        if let Some(ref w) = state.wake {
+                            w.notify();
+                        }
+                    }
+                    sent
+                });
+            }
+
+            // 5. Active web Browse/Forms command (e.g. H/U/B/F/T/Up/Down/Enter or
+            // Escape exiting Forms mode): verify live non-protected target before consuming.
+            if snap.browse_mode || snap.forms_mode {
+                if let Some(bcmd) =
+                    crate::commands::BrowseCommand::from_native(keycode, flags, snap.forms_mode)
+                {
+                    let Some(live_hash) = live_focus_identity(snap.pid, snap.launch_epoch_ms)
+                    else {
+                        policy.clear();
+                        return false;
+                    };
+                    let Some(gen) =
+                        state
+                            .authority
+                            .verify_live(snap.pid, snap.launch_epoch_ms, live_hash)
+                    else {
+                        policy.clear();
+                        return false;
+                    };
+                    let consumed = policy.handle_browse(keycode, true, is_repeat, || {
+                        let sent = state
+                            .tx
+                            .try_send(TapSignal {
                                 generation: gen,
                                 element_hash: live_hash,
+                                kind: TapSignalKind::Browse(bcmd),
+                            })
+                            .is_ok();
+                        if sent {
+                            if let Some(ref w) = state.wake {
+                                w.notify();
+                            }
+                        }
+                        sent
+                    });
+                    if consumed {
+                        return true;
+                    }
+                }
+            }
+
+            // 6. Ordinary pass-through editing & typing echo (ZERO synchronous AX Mach IPC;
+            // NEVER consumes any ordinary key; IsSecureEventInputEnabled() already gated in C).
+            if crate::commands::passive_edit(keycode, flags).is_some() {
+                if state
+                    .tx
+                    .try_send(TapSignal {
+                        generation: snap.generation,
+                        element_hash: snap.element_hash,
+                        kind: TapSignalKind::PassiveEdit(keycode, flags),
+                    })
+                    .is_ok()
+                {
+                    if let Some(ref w) = state.wake {
+                        w.notify();
+                    }
+                }
+                return false;
+            }
+            if unicode_char != 0 {
+                if let Some(ch) = char::from_u32(unicode_char) {
+                    if !ch.is_control()
+                        && state
+                            .tx
+                            .try_send(TapSignal {
+                                generation: snap.generation,
+                                element_hash: snap.element_hash,
                                 kind: TapSignalKind::PassiveTypedChar(keycode, flags, ch),
-                            });
+                            })
+                            .is_ok()
+                    {
+                        if let Some(ref w) = state.wake {
+                            w.notify();
                         }
                     }
                 }
-                false
-            })
+            }
+            false
         }
         extern "C" fn drop_ctx(ctx: *mut c_void) {
             if !ctx.is_null() {
@@ -1917,6 +2370,7 @@ impl ScopedEventTap {
             policy: Mutex::new(TapPolicy::default()),
             authority,
             tx,
+            wake,
         }));
         // SAFETY: C takes ownership of ctx via drop_ctx.
         let handle = unsafe { aa_macos_tap_start(on_key, drop_ctx, ctx.cast()) };
@@ -2053,6 +2507,7 @@ mod tests {
             in_menu_bar: false,
             in_menu: false,
             has_submenu: false,
+            in_web_area: false,
             text: crate::text::context("should-not-leak".into(), 0, 0),
         };
         let focus = snap.to_focus_event(1);

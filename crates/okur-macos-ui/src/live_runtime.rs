@@ -13,19 +13,22 @@
 
 #![cfg(target_os = "macos")]
 
+use okur_core::aom::Role;
 use okur_core::event::{MenuEvent, TextContext};
 use okur_core::settings::multilingual::Language as ConfigLanguage;
 use okur_core::settings::Settings;
 use okur_macos::catalog::enumerate_native_catalog;
-use okur_macos::commands::{passive_edit, passive_typed_key, Command};
+use okur_macos::commands::{passive_edit, passive_typed_key, BrowseCommand, Command};
 use okur_macos::reader_native::{
-    scoped_read, AxEventKind, AxNotification, ReaderError, ScopedEventTap, TapAuthority, TapSignal,
-    TapSignalKind,
+    enable_browser_ax, scoped_focus_element, scoped_press, scoped_read, scoped_web_tree,
+    AxEventKind, AxNotification, ReaderError, ScopedEventTap, TapAuthority, TapSignal,
+    TapSignalKind, WakeSignal,
 };
 use okur_macos::runtime_adapter::{
     MacAvSpeechMode, MacAvSpeechSink, MacForegroundDiscovery, MacInputSafety,
-    MacPerAppSubscriptions,
+    MacObjectReviewAdapter, MacPerAppSubscriptions,
 };
+use okur_macos::web_tree::{build_web_aom, extract_web_live_regions, find_active_web_dialog};
 use okur_runtime::lifecycle::{DailyLifecyclePolicy, LifecycleEventKind, SessionOwnerRegistry};
 use okur_runtime::native_reader::{upstream_metadata_event, NativeReaderRuntime};
 use okur_runtime::settings_controller::{
@@ -81,6 +84,25 @@ fn text_signature(app_epoch: u64, element_hash: u64, tc: &TextContext) -> TextSi
     }
 }
 
+fn is_browser_app(app_name: Option<&str>) -> bool {
+    app_name.is_some_and(|a| {
+        a.eq_ignore_ascii_case("Safari")
+            || a.eq_ignore_ascii_case("Google Chrome")
+            || a.eq_ignore_ascii_case("Chromium")
+            || a.eq_ignore_ascii_case("Microsoft Edge")
+            || a.eq_ignore_ascii_case("Brave Browser")
+            || a.eq_ignore_ascii_case("Arc")
+            || a.eq_ignore_ascii_case("Firefox")
+    })
+}
+
+fn is_editable_ax_role(role: &str) -> bool {
+    matches!(
+        role,
+        "AXTextField" | "AXTextArea" | "AXSearchField" | "AXComboBox"
+    )
+}
+
 enum WorkerCommand {
     ReloadSettings(Box<Settings>),
     StopNormal,
@@ -88,11 +110,13 @@ enum WorkerCommand {
 
 struct ActiveWorker {
     tx: mpsc::SyncSender<WorkerCommand>,
+    wake: WakeSignal,
     gate: Arc<SessionGate>,
     authority: Arc<TapAuthority>,
     emergency_flag: Arc<AtomicBool>,
     stopped_flag: Arc<AtomicBool>,
     events_handled: Arc<AtomicU64>,
+    native_ax_reads: Arc<AtomicU64>,
     join: Option<JoinHandle<()>>,
 }
 
@@ -164,6 +188,12 @@ impl MacLiveRuntimeControl {
             .map_or(0, |w| w.events_handled.load(Ordering::Acquire))
     }
 
+    pub fn live_ax_reads(&self) -> u64 {
+        self.active
+            .as_ref()
+            .map_or(0, |w| w.native_ax_reads.load(Ordering::Acquire))
+    }
+
     fn check_permissions() -> (bool, bool) {
         // Strictly read-only AXIsProcessTrusted() + CGPreflightListenEventAccess(); never prompts TCC.
         let p = okur_macos::native::preflight();
@@ -221,7 +251,7 @@ impl MacLiveRuntimeControl {
                 }
             ),
             shortcuts_and_recovery:
-                "Shortcuts: Control interrupts speech, Ctrl+Shift+Cmd+T Title, Ctrl+Shift+Cmd+Tab Focus, Ctrl+Shift+Cmd+I Say Line, Ctrl+Shift+Cmd+S Selection, Ctrl+Shift+Cmd+A Say All, Ctrl+Shift+Cmd+Esc Emergency Stop. VoiceOver stays independent."
+                "Shortcuts: Control stops speech. Ctrl+Shift+Cmd + T Title, Tab Focus, I Line, A Say All, Arrows/N/V Review objects, Return Activate, Z Browse/Forms mode, H Help, Esc Emergency Stop."
                     .into(),
             unsupported_notice:
                 "Off by default: fail-open keyboard safety, silent on passwords/Secure Input, no Screen Recording, no login auto-start, and no online-only voices."
@@ -447,18 +477,22 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
         self.next_session_id = self.next_session_id.saturating_add(1).max(1);
         let gate = SessionGate::new(sid);
         let authority = Arc::new(TapAuthority::new());
+        let wake = WakeSignal::new();
         let emergency_flag = Arc::new(AtomicBool::new(false));
         let stopped_flag = Arc::new(AtomicBool::new(false));
         let events_handled = Arc::new(AtomicU64::new(0));
+        let native_ax_reads = Arc::new(AtomicU64::new(0));
         let (cmd_tx, cmd_rx) = mpsc::sync_channel::<WorkerCommand>(32);
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
 
         let reg_clone = Arc::clone(&self.registry);
         let gate_clone = Arc::clone(&gate);
         let auth_clone = Arc::clone(&authority);
+        let wake_clone = wake.clone();
         let em_clone = Arc::clone(&emergency_flag);
         let st_clone = Arc::clone(&stopped_flag);
         let ev_clone = Arc::clone(&events_handled);
+        let ax_reads_clone = Arc::clone(&native_ax_reads);
         let speech_mode = self.speech_mode;
         let scope_pid = self.scope_pid;
         let initial_settings = settings.clone();
@@ -468,7 +502,10 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
             .name("allaloud-macos-runtime".into())
             .spawn(move || {
                 let sink = match MacAvSpeechSink::new(speech_mode) {
-                    Ok(s) => s,
+                    Ok(s) => {
+                        s.set_wake(wake_clone.clone());
+                        s
+                    }
                     Err(_) => {
                         let _ = ready_tx.send(Err("AVSpeechSynthesizer startup failed.".into()));
                         st_clone.store(true, Ordering::Release);
@@ -489,7 +526,7 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                     Arc::clone(&reg_clone),
                     Arc::clone(&gate_clone),
                     discovery,
-                    MacPerAppSubscriptions::new(ax_tx),
+                    MacPerAppSubscriptions::with_wake(ax_tx, Some(wake_clone.clone())),
                     MacInputSafety::new(Arc::clone(&auth_clone)),
                     sink,
                     initial_settings.voice.clone(),
@@ -517,7 +554,12 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                 let (tap_tx, tap_rx) = mpsc::sync_channel::<TapSignal>(64);
                 let mut tap = if speech_mode == MacAvSpeechMode::LiveAudible && scope_pid.is_none()
                 {
-                    ScopedEventTap::start(Arc::clone(&auth_clone), tap_tx).ok()
+                    ScopedEventTap::start_with_wake(
+                        Arc::clone(&auth_clone),
+                        tap_tx,
+                        Some(wake_clone.clone()),
+                    )
+                    .ok()
                 } else {
                     None
                 };
@@ -531,10 +573,25 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                 let deadline = duration_secs.map(|s| started + Duration::from_secs(s));
                 let mut last_focus_sig: Option<FocusSignature> = None;
                 let mut last_text_sig: Option<TextSignature> = None;
+                let mut last_app_epoch: u64 = 0;
+                let mut browser_ax_enabled_epoch: u64 = 0;
+                let mut web_doc_hash: Option<u64> = None;
+                let mut active_web_dialog: Option<String> = None;
+                let mut last_web_refresh = Instant::now()
+                    .checked_sub(Duration::from_secs(5))
+                    .unwrap_or_else(Instant::now);
+                let mut web_refresh_requested = false;
+                let mut last_ax_read = Instant::now()
+                    .checked_sub(Duration::from_secs(5))
+                    .unwrap_or_else(Instant::now);
                 let mut in_menu_mode = false;
                 let mut pending_key_read_deadline: Option<Instant> = None;
                 let mut suppress_next_passive_echo = false;
                 let mut seq = 0u64;
+                let mut review_adapter = MacObjectReviewAdapter::new(
+                    scope_pid.is_none(),
+                    Some(Arc::clone(&ax_reads_clone)),
+                );
                 loop {
                     if em_clone.load(Ordering::Acquire) || gate_clone.is_retired() {
                         break;
@@ -552,6 +609,7 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                                     let _ = t.stop_bounded();
                                 }
                                 let _ = auth_clone.revoke();
+                                MacObjectReviewAdapter::clear_cache();
                                 if speech_mode == MacAvSpeechMode::LiveAudible {
                                     let _ = rt.announce_session_status("AllAloud stopped");
                                     let stop_dl = Instant::now() + Duration::from_millis(500);
@@ -571,7 +629,7 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                                         if finished {
                                             break;
                                         }
-                                        thread::sleep(Duration::from_millis(20));
+                                        wake_clone.wait_timeout(Duration::from_millis(20));
                                     }
                                 }
                                 let _ = rt.stop_normal();
@@ -586,6 +644,7 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
 
                     // Drain fail-open CGEventTap signals before polling AX so Control
                     // interrupt and Emergency Stop execute with near-zero latency.
+                    let mut got_tap_command = false;
                     while let Ok(sig) = tap_rx.try_recv() {
                         let now_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
                         match sig.kind {
@@ -595,13 +654,44 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                                 break;
                             }
                             TapSignalKind::ControlInterrupt => {
-                                let _ = rt.speech_mut().cancel_all();
+                                let _ = rt.interrupt_speech();
+                            }
+                            TapSignalKind::Command(Command::Silence) => {
+                                let _ = rt.interrupt_speech();
+                            }
+                            TapSignalKind::Command(Command::CommandHelp) => {
+                                let _ = rt.announce_session_status(
+                                    "AllAloud commands: Control stops speech. Control Shift Command with T title, Tab focus, I line, A say all, arrows or N and V review objects, Return activate, Z browse mode, Escape emergency stop.",
+                                );
+                                ev_clone.fetch_add(1, Ordering::AcqRel);
+                            }
+                            TapSignalKind::Command(Command::ToggleBrowseMode) => {
+                                let _ = rt.toggle_web_browse_mode();
+                                auth_clone.set_web_mode(
+                                    rt.is_web_browse_mode(),
+                                    rt.is_web_forms_mode(),
+                                );
+                                ev_clone.fetch_add(1, Ordering::AcqRel);
                             }
                             TapSignalKind::Command(cmd) => {
+                                got_tap_command = true;
                                 if let Some(att) = rt.active_attachment().cloned() {
+                                    if let Some(mv) = cmd.review_move() {
+                                        let _ = rt.handle_object_review(
+                                            att.app_epoch,
+                                            &mut review_adapter,
+                                            mv,
+                                        );
+                                        if mv == okur_runtime::object_review::ReviewMove::Activate {
+                                            web_refresh_requested = true;
+                                        }
+                                        ev_clone.fetch_add(1, Ordering::AcqRel);
+                                        continue;
+                                    }
                                     if cmd.needs_text() {
                                         if let Ok(pid_i32) = i32::try_from(att.app.pid) {
                                             let req_fg = scope_pid.is_none();
+                                            ax_reads_clone.fetch_add(1, Ordering::Relaxed);
                                             if let Ok(snap) =
                                                 scoped_read(pid_i32, att.app.launch_epoch_ms, req_fg)
                                             {
@@ -644,16 +734,59 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                                 }
                             }
                             TapSignalKind::Browse(bcmd) => {
+                                got_tap_command = true;
                                 if let Some(att) = rt.active_attachment().cloned() {
-                                    let mut key = bcmd.engine_key();
-                                    key.time_ms = now_ms;
-                                    seq = seq.saturating_add(1);
-                                    let _ = rt.handle_key_command_with_decision(
-                                        att.app_epoch,
-                                        att.target_generation,
-                                        sig.element_hash,
-                                        seq,
-                                        &key,
+                                    let mut handled_semantically = false;
+                                    if matches!(
+                                        bcmd,
+                                        BrowseCommand::Activate | BrowseCommand::SpaceActivate
+                                    ) {
+                                        if let (Some(info), Ok(pid_i32)) =
+                                            (rt.current_virtual_node_info(), i32::try_from(att.app.pid))
+                                        {
+                                            if let Some(elem_hash) = info
+                                                .macos_element_hash
+                                                .as_deref()
+                                                .and_then(|s| s.parse::<u64>().ok())
+                                            {
+                                                if matches!(info.role, Role::Edit | Role::ComboBox) {
+                                                    ax_reads_clone.fetch_add(1, Ordering::Relaxed);
+                                                    let _ = scoped_focus_element(
+                                                        pid_i32,
+                                                        att.app.launch_epoch_ms,
+                                                        elem_hash,
+                                                    );
+                                                    let _ = rt.set_web_forms_mode(true);
+                                                    handled_semantically = true;
+                                                } else if info.role.is_interactive_control() {
+                                                    ax_reads_clone.fetch_add(1, Ordering::Relaxed);
+                                                    if scoped_press(
+                                                        pid_i32,
+                                                        att.app.launch_epoch_ms,
+                                                        elem_hash,
+                                                    ) {
+                                                        web_refresh_requested = true;
+                                                        handled_semantically = true;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if !handled_semantically {
+                                        let mut key = bcmd.engine_key();
+                                        key.time_ms = now_ms;
+                                        seq = seq.saturating_add(1);
+                                        let _ = rt.handle_key_command_with_decision(
+                                            att.app_epoch,
+                                            att.target_generation,
+                                            sig.element_hash,
+                                            seq,
+                                            &key,
+                                        );
+                                    }
+                                    auth_clone.set_web_mode(
+                                        rt.is_web_browse_mode(),
+                                        rt.is_web_forms_mode(),
                                     );
                                     ev_clone.fetch_add(1, Ordering::AcqRel);
                                 }
@@ -705,7 +838,25 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
 
                     rt.poll_environment();
                     if let Some(att) = rt.active_attachment().cloned() {
+                        let epoch_changed = att.app_epoch != last_app_epoch;
+                        if epoch_changed {
+                            last_app_epoch = att.app_epoch;
+                            last_focus_sig = None;
+                            last_text_sig = None;
+                            web_doc_hash = None;
+                            active_web_dialog = None;
+                            web_refresh_requested = false;
+                            in_menu_mode = false;
+                            pending_key_read_deadline = None;
+                            suppress_next_passive_echo = false;
+                            auth_clone.set_web_mode(false, false);
+                            MacObjectReviewAdapter::clear_cache();
+                        }
+
+                        let mut got_ax_event = false;
+                        let mut got_web_ax_event = false;
                         while let Ok(note) = ax_rx.try_recv() {
+                            got_ax_event = true;
                             match note.kind {
                                 AxEventKind::MenuOpened => {
                                     if !in_menu_mode {
@@ -731,6 +882,11 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                                         );
                                     }
                                 }
+                                AxEventKind::LiveRegionChanged
+                                | AxEventKind::LoadComplete
+                                | AxEventKind::LayoutChanged => {
+                                    got_web_ax_event = true;
+                                }
                                 _ => {
                                     let ev = upstream_metadata_event(
                                         &att,
@@ -743,133 +899,277 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                                 }
                             }
                         }
-                        if let Ok(pid_i32) = i32::try_from(att.app.pid) {
-                            let req_fg = scope_pid.is_none();
-                            let now_ms =
-                                u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
-                            match scoped_read(pid_i32, att.app.launch_epoch_ms, req_fg) {
-                                Ok(snap) => {
-                                    let now_in_menu = snap.in_menu_bar || snap.in_menu;
-                                    if now_in_menu && !in_menu_mode {
-                                        in_menu_mode = true;
-                                        let _ = rt.handle_native_menu_event(
-                                            &att.app,
-                                            att.app_epoch,
-                                            att.subscription_id,
-                                            now_ms,
-                                            MenuEvent::Start { launcher: false },
-                                        );
-                                    } else if !now_in_menu && in_menu_mode {
-                                        in_menu_mode = false;
-                                        let _ = rt.handle_native_menu_event(
-                                            &att.app,
-                                            att.app_epoch,
-                                            att.subscription_id,
-                                            now_ms,
-                                            MenuEvent::End,
-                                        );
-                                    }
 
-                                    let sig = FocusSignature {
-                                        app_epoch: att.app_epoch,
-                                        element_hash: snap.element_hash,
-                                        role: snap.role.clone(),
-                                        name: snap.name.clone(),
-                                        checked: snap.checked,
-                                        selected: snap.selected,
-                                        expanded: snap.expanded,
-                                        in_menu_bar: snap.in_menu_bar,
-                                        in_menu: snap.in_menu,
-                                    };
-                                    if last_focus_sig.as_ref() != Some(&sig) {
-                                        last_focus_sig = Some(sig);
-                                        last_text_sig = if !snap.is_protected {
-                                            snap.text.as_ref().map(|tc| {
-                                                text_signature(
-                                                    att.app_epoch,
-                                                    snap.element_hash,
-                                                    tc,
-                                                )
-                                            })
-                                        } else {
-                                            None
-                                        };
-                                        pending_key_read_deadline = None;
-                                        suppress_next_passive_echo = false;
-                                        seq = seq.saturating_add(1);
-                                        let focus = snap.to_focus_event(seq);
-                                        let adm = if snap.is_protected {
-                                            Admission::Protected
-                                        } else {
-                                            Admission::Ordinary
-                                        };
-                                        let _ = rt.handle_native_focus(
-                                            &att.app,
-                                            att.app_epoch,
-                                            att.subscription_id,
-                                            snap.element_hash,
-                                            seq,
-                                            now_ms,
-                                            adm,
-                                            focus,
-                                        );
-                                        ev_clone.fetch_add(1, Ordering::AcqRel);
-                                    } else if !snap.is_protected {
-                                        if let Some(tc) = snap.text {
-                                            let tsig = text_signature(
+                        let pending_key_active =
+                            pending_key_read_deadline.is_some_and(|dl| Instant::now() <= dl);
+                        if !pending_key_active {
+                            pending_key_read_deadline = None;
+                        }
+                        let should_read_ax = epoch_changed
+                            || last_focus_sig.is_none()
+                            || got_ax_event
+                            || got_tap_command
+                            || web_refresh_requested
+                            || pending_key_active
+                            || (in_menu_mode
+                                && last_ax_read.elapsed() >= Duration::from_millis(40))
+                            || last_ax_read.elapsed() >= Duration::from_millis(250);
+
+                        if should_read_ax {
+                            if let Ok(pid_i32) = i32::try_from(att.app.pid) {
+                                let req_fg = scope_pid.is_none();
+                                let now_ms =
+                                    u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
+                                last_ax_read = Instant::now();
+                                ax_reads_clone.fetch_add(1, Ordering::Relaxed);
+                                match scoped_read(pid_i32, att.app.launch_epoch_ms, req_fg) {
+                                    Ok(snap) => {
+                                        if browser_ax_enabled_epoch != att.app_epoch
+                                            && is_browser_app(snap.app_name.as_deref())
+                                        {
+                                            browser_ax_enabled_epoch = att.app_epoch;
+                                            let _ = enable_browser_ax(pid_i32);
+                                        }
+
+                                        let now_in_menu = snap.in_menu_bar || snap.in_menu;
+                                        if now_in_menu && !in_menu_mode {
+                                            in_menu_mode = true;
+                                            let _ = rt.handle_native_menu_event(
+                                                &att.app,
                                                 att.app_epoch,
-                                                snap.element_hash,
-                                                &tc,
+                                                att.subscription_id,
+                                                now_ms,
+                                                MenuEvent::Start { launcher: false },
                                             );
-                                            if last_text_sig != Some(tsig) {
-                                                last_text_sig = Some(tsig);
-                                                let after_key = pending_key_read_deadline
-                                                    .is_some_and(|dl| Instant::now() <= dl)
-                                                    || suppress_next_passive_echo;
-                                                pending_key_read_deadline = None;
-                                                suppress_next_passive_echo = false;
-                                                seq = seq.saturating_add(1);
-                                                let _ = rt.handle_native_text_context(
-                                                    &att.app,
+                                        } else if !now_in_menu && in_menu_mode {
+                                            in_menu_mode = false;
+                                            let _ = rt.handle_native_menu_event(
+                                                &att.app,
+                                                att.app_epoch,
+                                                att.subscription_id,
+                                                now_ms,
+                                                MenuEvent::End,
+                                            );
+                                        }
+
+                                        let sig = FocusSignature {
+                                            app_epoch: att.app_epoch,
+                                            element_hash: snap.element_hash,
+                                            role: snap.role.clone(),
+                                            name: snap.name.clone(),
+                                            checked: snap.checked,
+                                            selected: snap.selected,
+                                            expanded: snap.expanded,
+                                            in_menu_bar: snap.in_menu_bar,
+                                            in_menu: snap.in_menu,
+                                        };
+                                        let focus_changed = last_focus_sig.as_ref() != Some(&sig);
+                                        if focus_changed {
+                                            last_focus_sig = Some(sig);
+                                            last_text_sig = if !snap.is_protected {
+                                                snap.text.as_ref().map(|tc| {
+                                                    text_signature(
+                                                        att.app_epoch,
+                                                        snap.element_hash,
+                                                        tc,
+                                                    )
+                                                })
+                                            } else {
+                                                None
+                                            };
+                                            pending_key_read_deadline = None;
+                                            suppress_next_passive_echo = false;
+                                            seq = seq.saturating_add(1);
+                                            let focus = snap.to_focus_event(seq);
+                                            let adm = if snap.is_protected {
+                                                Admission::Protected
+                                            } else {
+                                                Admission::Ordinary
+                                            };
+                                            let _ = rt.handle_native_focus(
+                                                &att.app,
+                                                att.app_epoch,
+                                                att.subscription_id,
+                                                snap.element_hash,
+                                                seq,
+                                                now_ms,
+                                                adm,
+                                                focus,
+                                            );
+                                            ev_clone.fetch_add(1, Ordering::AcqRel);
+                                        } else if !snap.is_protected {
+                                            if let Some(ref tc) = snap.text {
+                                                let tsig = text_signature(
                                                     att.app_epoch,
-                                                    att.subscription_id,
                                                     snap.element_hash,
-                                                    seq,
-                                                    now_ms,
-                                                    Admission::Ordinary,
                                                     tc,
-                                                    after_key,
                                                 );
-                                                ev_clone.fetch_add(1, Ordering::AcqRel);
+                                                if last_text_sig != Some(tsig) {
+                                                    last_text_sig = Some(tsig);
+                                                    let after_key = pending_key_active
+                                                        || suppress_next_passive_echo;
+                                                    pending_key_read_deadline = None;
+                                                    suppress_next_passive_echo = false;
+                                                    seq = seq.saturating_add(1);
+                                                    let _ = rt.handle_native_text_context(
+                                                        &att.app,
+                                                        att.app_epoch,
+                                                        att.subscription_id,
+                                                        snap.element_hash,
+                                                        seq,
+                                                        now_ms,
+                                                        Admission::Ordinary,
+                                                        tc.clone(),
+                                                        after_key,
+                                                    );
+                                                    ev_clone.fetch_add(1, Ordering::AcqRel);
+                                                }
                                             }
                                         }
+
+                                        // Safari / Chromium web document browsing, live regions,
+                                        // modal dialog entry/exit, and Browse/Forms mode sync.
+                                        let in_web = !snap.is_protected
+                                            && !now_in_menu
+                                            && (snap.in_web_area || snap.role == "AXWebArea");
+                                        if in_web {
+                                            let need_web_refresh = web_doc_hash.is_none()
+                                                || got_web_ax_event
+                                                || web_refresh_requested
+                                                || last_web_refresh.elapsed()
+                                                    >= Duration::from_millis(750);
+                                            if need_web_refresh {
+                                                web_refresh_requested = false;
+                                                last_web_refresh = Instant::now();
+                                                ax_reads_clone.fetch_add(1, Ordering::Relaxed);
+                                                if let Ok(tree) = scoped_web_tree(
+                                                    pid_i32,
+                                                    att.app.launch_epoch_ms,
+                                                    req_fg,
+                                                ) {
+                                                    for live_ev in
+                                                        extract_web_live_regions(&tree.nodes)
+                                                    {
+                                                        let _ = rt.handle_native_live_region(
+                                                            &att.app,
+                                                            att.app_epoch,
+                                                            att.subscription_id,
+                                                            now_ms,
+                                                            Admission::Ordinary,
+                                                            live_ev,
+                                                        );
+                                                    }
+                                                    let dlg = find_active_web_dialog(&tree.nodes);
+                                                    if dlg != active_web_dialog {
+                                                        let entered = dlg.is_some();
+                                                        let _ = rt.handle_web_dialog_state(
+                                                            att.app_epoch,
+                                                            dlg.as_deref(),
+                                                            entered,
+                                                        );
+                                                        active_web_dialog = dlg;
+                                                    }
+                                                    if web_doc_hash != Some(tree.doc_hash)
+                                                        && tree.nodes.len() > 1
+                                                        && !rt.is_web_forms_mode()
+                                                    {
+                                                        let announce_title = web_doc_hash.is_none()
+                                                            || got_web_ax_event;
+                                                        let aom = build_web_aom(
+                                                            &tree.nodes,
+                                                            snap.window_title.as_deref(),
+                                                        );
+                                                        let _ = rt.handle_document_tree(
+                                                            &att.app,
+                                                            att.app_epoch,
+                                                            tree.doc_hash,
+                                                            now_ms,
+                                                            &aom,
+                                                            announce_title,
+                                                        );
+                                                        web_doc_hash = Some(tree.doc_hash);
+                                                    }
+                                                }
+                                            }
+                                            if focus_changed && rt.is_web_browse_mode() {
+                                                if is_editable_ax_role(&snap.role) {
+                                                    let _ = rt.set_web_forms_mode(true);
+                                                }
+                                            } else if focus_changed
+                                                && rt.is_web_forms_mode()
+                                                && !is_editable_ax_role(&snap.role)
+                                            {
+                                                let _ = rt.set_web_forms_mode(false);
+                                            }
+                                            auth_clone.set_web_mode(
+                                                rt.is_web_browse_mode(),
+                                                rt.is_web_forms_mode(),
+                                            );
+                                        } else {
+                                            if web_doc_hash.is_some()
+                                                || rt.is_web_browse_mode()
+                                                || rt.is_web_forms_mode()
+                                            {
+                                                web_doc_hash = None;
+                                                active_web_dialog = None;
+                                                web_refresh_requested = false;
+                                                rt.exit_web_document_mode();
+                                            }
+                                            auth_clone.set_web_mode(false, false);
+                                        }
                                     }
+                                    Err(ReaderError::Protected) => {
+                                        let _ = auth_clone.revoke();
+                                        auth_clone.set_web_mode(false, false);
+                                        last_focus_sig = None;
+                                        last_text_sig = None;
+                                        web_doc_hash = None;
+                                        active_web_dialog = None;
+                                        pending_key_read_deadline = None;
+                                        suppress_next_passive_echo = false;
+                                    }
+                                    Err(_) => {}
                                 }
-                                Err(ReaderError::Protected) => {
-                                    let _ = auth_clone.revoke();
-                                    last_focus_sig = None;
-                                    last_text_sig = None;
-                                    pending_key_read_deadline = None;
-                                    suppress_next_passive_echo = false;
-                                }
-                                Err(_) => {}
                             }
                         }
                     } else {
+                        last_app_epoch = 0;
                         last_focus_sig = None;
                         last_text_sig = None;
+                        web_doc_hash = None;
+                        active_web_dialog = None;
+                        web_refresh_requested = false;
                         in_menu_mode = false;
+                        auth_clone.set_web_mode(false, false);
                     }
                     while let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
                         let _ = rt.on_speech_callback(cb);
                     }
-                    thread::sleep(Duration::from_millis(20));
+
+                    let wait_ms = if pending_key_read_deadline.is_some() {
+                        12
+                    } else if in_menu_mode || web_refresh_requested {
+                        40
+                    } else {
+                        250
+                    };
+                    let mut wait_dur = Duration::from_millis(wait_ms);
+                    if let Some(dl) = deadline {
+                        let rem = dl.saturating_duration_since(Instant::now());
+                        if rem < wait_dur {
+                            wait_dur = rem;
+                        }
+                    }
+                    if !wait_dur.is_zero() {
+                        wake_clone.wait_timeout(wait_dur);
+                    }
                 }
 
                 if let Some(t) = tap.take() {
                     t.emergency_disable();
                     let _ = t.stop_bounded();
                 }
+                MacObjectReviewAdapter::clear_cache();
                 if wedge_ms > 0 && em_clone.load(Ordering::Acquire) {
                     thread::sleep(Duration::from_millis(wedge_ms.min(2000)));
                 }
@@ -895,11 +1195,13 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
             Ok(Ok(())) => {
                 self.active = Some(ActiveWorker {
                     tx: cmd_tx,
+                    wake,
                     gate,
                     authority,
                     emergency_flag,
                     stopped_flag,
                     events_handled,
+                    native_ax_reads,
                     join: Some(handle),
                 });
                 let reported_secs = duration_secs.unwrap_or(0);
@@ -948,6 +1250,7 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                 .try_send(WorkerCommand::ReloadSettings(Box::new(settings.clone())))
                 .is_ok()
             {
+                worker.wake.notify();
                 return Ok("Applied settings live to the active AllAloud session.".into());
             }
             return Err("Settings saved; active session command queue busy.".into());
@@ -961,6 +1264,7 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
             return Ok("AllAloud session is already stopped.".into());
         };
         let _ = worker.tx.try_send(WorkerCommand::StopNormal);
+        worker.wake.notify();
         let deadline = Instant::now() + Duration::from_millis(1200);
         while !worker.stopped_flag.load(Ordering::Acquire) && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
@@ -978,6 +1282,7 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
             )
         } else {
             worker.emergency_flag.store(true, Ordering::Release);
+            worker.wake.notify();
             self.state = RuntimeSessionControlState::EmergencyStopped;
             Ok("Worker stop timed out; escalated to emergency fail-open retirement.".into())
         }
@@ -990,6 +1295,7 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
             worker.emergency_flag.store(true, Ordering::Release);
             let _ = worker.authority.revoke();
             worker.gate.retire();
+            worker.wake.notify();
             let deadline = Instant::now() + Duration::from_millis(150);
             while !worker.stopped_flag.load(Ordering::Acquire) && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(5));
