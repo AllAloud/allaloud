@@ -27,5 +27,5 @@
 - [x] 6.3 Capture before/after `--release` performance measurements (median/p95 latencies, native AX/UIA call counts, CPU, RSS) and document generic `xa11y` upstream contribution candidates without submitting unsolicited external PRs.
 
 ## 7. Full Qualification, CI & Handoff
-- [ ] 7.1 Run `openspec validate --all --strict`, `check-xa11y-registry.py`, `cargo fmt --all --check`, strict all-target Clippy, workspace/platform tests, and full 7-job hosted CI (Windows x64/ARM64 `--release`, macOS ARM64 `--release`, Linux x64/ARM64 Xvfb, replay, integrity).
-- [ ] 7.2 Build/verify `--release` private-beta packages with checksums, record CI artifact links and digests, and update `docs/allaloud/handoff.md` and `docs/allaloud/roadmap.md`.
+- [x] 7.1 Run `openspec validate --all --strict`, `check-xa11y-registry.py`, `cargo fmt --all --check`, strict all-target Clippy, workspace/platform tests, and full 7-job hosted CI (Windows x64/ARM64 `--release`, macOS ARM64 `--release`, Linux x64/ARM64 Xvfb, replay, integrity).
+- [x] 7.2 Build/verify `--release` private-beta packages with checksums, record CI artifact links and digests, and update `docs/allaloud/handoff.md` and `docs/allaloud/roadmap.md`.
