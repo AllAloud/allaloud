@@ -13,11 +13,13 @@
 //! Neutral crate invariant: zero OS handles, zero platform `cfg` gates, zero
 //! panicking calls. Guarded OFF by default via `DailyLifecyclePolicy`.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use okur_core::aom::{AomNode, Role};
-use okur_core::event::{AccessibilityEvent, FocusEvent, MenuEvent, TextContext};
+use okur_core::event::{
+    AccessibilityEvent, FocusEvent, LiveRegionEvent, MenuEvent, Politeness, TextContext,
+};
 use okur_core::input::KeyEvent;
 use okur_core::settings::{Settings, TypingEcho, VoiceSettings};
 use okur_core::speech::SpeechOutput;
@@ -29,9 +31,10 @@ use crate::lifecycle::{
     InputSafetyPort, LifecycleError, LifecycleEventKind, LifecycleState, PerAppSubscriptionPort,
     SessionOwnerRegistry, SuspendReason,
 };
+use crate::object_review::{ObjectReviewCursor, ObjectReviewPort, ReviewMove};
 use crate::speech::multilingual::{
     Admission, CallbackOutcome, Hint, Literal, MultilingualSpeechPipeline, NativeCallback,
-    NativeSpeechSink, SpeechKind, VoiceFallbackNotice,
+    NativeSpeechSink, PipelineError, SinkError, SpeechKind, VoiceFallbackNotice,
 };
 use crate::SessionGate;
 
@@ -289,6 +292,16 @@ pub struct KeyCommandOutcome {
     pub consumed: bool,
 }
 
+/// Summary of the current non-protected virtual-buffer node so native adapters
+/// can focus or semantically activate it without re-walking the tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VirtualNodeInfo {
+    pub role: Role,
+    pub name: Option<String>,
+    pub macos_element_hash: Option<String>,
+    pub runtime_id: Option<String>,
+}
+
 /// Content-free runtime metrics combining lifecycle, semantic engine, Say All,
 /// and speech-owner outcomes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -296,6 +309,12 @@ pub struct NativeRuntimeMetrics {
     pub focus_events_handled: u64,
     pub documents_loaded: u64,
     pub keys_handled: u64,
+    pub object_reviews_handled: u64,
+    pub live_regions_spoken: u64,
+    pub live_regions_deduplicated: u64,
+    pub web_dialog_transitions: u64,
+    pub interrupts_handled: u64,
+    pub speech_recoveries: u64,
     pub semantic_duplicates_suppressed: u64,
     pub unsupported_guidance_spoken: u64,
     pub protected_refusals: u64,
@@ -318,7 +337,9 @@ where
     bridge: EnginePipelineBridge,
     flush_buf: Vec<CapturedSpeech>,
     say_all: SayAllCursor,
+    review_cursor: ObjectReviewCursor,
     semantic_dedup: SemanticDeduplicator,
+    live_region_cache: HashMap<String, String>,
     last_app_epoch: u64,
     last_doc_hash: Option<u64>,
     last_native_text: Option<TextContext>,
@@ -367,7 +388,9 @@ where
                 bridge,
                 flush_buf: Vec::with_capacity(8),
                 say_all: SayAllCursor::default(),
+                review_cursor: ObjectReviewCursor::default(),
                 semantic_dedup: SemanticDeduplicator::default(),
+                live_region_cache: HashMap::new(),
                 last_app_epoch: 0,
                 last_doc_hash: None,
                 last_native_text: None,
@@ -419,8 +442,151 @@ where
         &self.say_all
     }
 
+    pub fn review_cursor(&self) -> &ObjectReviewCursor {
+        &self.review_cursor
+    }
+
     pub fn runtime_metrics(&self) -> &NativeRuntimeMetrics {
         &self.metrics
+    }
+
+    /// Immediately interrupt active speech AND cancel any running Say All
+    /// without altering keyboard pass-through state.
+    pub fn interrupt_speech(&mut self) -> EventDisposition {
+        self.say_all.cancel();
+        self.metrics.interrupts_handled = self.metrics.interrupts_handled.saturating_add(1);
+        match self.lifecycle.speech_mut().cancel_all() {
+            Ok(()) => EventDisposition::ProcessedMetadataOnly,
+            Err(_) => EventDisposition::SpeechFaulted,
+        }
+    }
+
+    /// Whether the runtime is currently navigating a loaded web document in
+    /// virtual browse mode (single-key quick navigation admitted).
+    pub fn is_web_browse_mode(&self) -> bool {
+        self.engine.app_mode == okur_core::engine::AppMode::VirtualBuffer && !self.engine.forms_mode
+    }
+
+    /// Whether the runtime is currently inside a web form control (Forms mode:
+    /// all ordinary typing passes through to the browser).
+    pub fn is_web_forms_mode(&self) -> bool {
+        self.engine.app_mode == okur_core::engine::AppMode::VirtualBuffer && self.engine.forms_mode
+    }
+
+    /// Explicitly switch between web Browse mode and Forms mode when a web
+    /// document is loaded, announcing the transition concisely.
+    pub fn set_web_forms_mode(&mut self, forms: bool) -> EventDisposition {
+        if self.engine.app_mode != okur_core::engine::AppMode::VirtualBuffer {
+            return EventDisposition::ProcessedMetadataOnly;
+        }
+        if self.engine.forms_mode == forms {
+            return EventDisposition::ProcessedMetadataOnly;
+        }
+        self.say_all.cancel();
+        self.engine.forms_mode = forms;
+        self.engine.cursor.forms_mode_active = forms;
+        let cue = if forms {
+            "Forms mode"
+        } else {
+            "Virtual cursor"
+        };
+        self.enqueue_with_recovery(SpeechKind::KeyboardFeedback, cue, &[], &[], true)
+    }
+
+    /// Manually toggle between web Browse mode and Forms mode (`Insert+Z` /
+    /// `Ctrl+Shift+Cmd+Z`) when inside a browser document.
+    pub fn toggle_web_browse_mode(&mut self) -> EventDisposition {
+        if self.engine.app_mode != okur_core::engine::AppMode::VirtualBuffer {
+            return self.announce_unsupported_guidance("Not in a web document.");
+        }
+        let next_forms = !self.engine.forms_mode;
+        self.set_web_forms_mode(next_forms)
+    }
+
+    /// Return from web virtual-buffer mode to native control mode (for example
+    /// when focus moves from a web page into the browser toolbar or menus).
+    pub fn exit_web_document_mode(&mut self) {
+        if self.engine.app_mode == okur_core::engine::AppMode::VirtualBuffer {
+            self.say_all.cancel();
+            self.engine.forms_mode = false;
+            self.engine.cursor.forms_mode_active = false;
+            self.engine.app_mode = okur_core::engine::AppMode::NativeControl;
+            self.last_doc_hash = None;
+            self.live_region_cache.clear();
+        }
+    }
+
+    /// Inspect an attribute on the current non-protected virtual-buffer node
+    /// (e.g. `"macos_element_hash"` or `"runtime_id"` for semantic activation).
+    pub fn current_virtual_node_attr(&self, attr: &str) -> Option<String> {
+        let node = self.engine.cursor.current_node()?;
+        if node.attributes.get("password").is_some_and(|v| v == "true") {
+            return None;
+        }
+        node.attributes.get(attr).cloned()
+    }
+
+    /// Return summary info for the current non-protected virtual-buffer node so
+    /// native adapters can focus or activate it semantically.
+    pub fn current_virtual_node_info(&self) -> Option<VirtualNodeInfo> {
+        let node = self.engine.cursor.current_node()?;
+        if node.attributes.get("password").is_some_and(|v| v == "true") {
+            return None;
+        }
+        Some(VirtualNodeInfo {
+            role: node.role.clone(),
+            name: node.name.clone(),
+            macos_element_hash: node.attributes.get("macos_element_hash").cloned(),
+            runtime_id: node.attributes.get("runtime_id").cloned(),
+        })
+    }
+
+    /// Enqueue ordinary speech with bounded single-retry provider recovery on
+    /// transient sink failures so a crashed or restarted speech daemon recovers
+    /// cleanly without hanging.
+    fn enqueue_with_recovery(
+        &mut self,
+        kind: SpeechKind,
+        text: &str,
+        hints: &[Hint],
+        literals: &[Literal],
+        interrupt: bool,
+    ) -> EventDisposition {
+        if text.trim().is_empty() {
+            return EventDisposition::ProcessedMetadataOnly;
+        }
+        match self.lifecycle.speech_mut().enqueue(
+            kind,
+            Admission::Ordinary,
+            text,
+            hints,
+            literals,
+            None,
+            interrupt,
+        ) {
+            Ok(_) => EventDisposition::ProcessedSpoken,
+            Err(PipelineError::Sink(SinkError::SubmitFailed | SinkError::Unavailable)) => {
+                if self.recover_speech().is_ok() {
+                    self.metrics.speech_recoveries =
+                        self.metrics.speech_recoveries.saturating_add(1);
+                    match self.lifecycle.speech_mut().enqueue(
+                        kind,
+                        Admission::Ordinary,
+                        text,
+                        hints,
+                        literals,
+                        None,
+                        interrupt,
+                    ) {
+                        Ok(_) => EventDisposition::ProcessedSpoken,
+                        Err(_) => EventDisposition::SpeechFaulted,
+                    }
+                } else {
+                    EventDisposition::SpeechFaulted
+                }
+            }
+            Err(_) => EventDisposition::SpeechFaulted,
+        }
     }
 
     /// Update the active typing-echo policy on the single shared engine.
@@ -470,8 +636,10 @@ where
 
     fn clear_reading_context(&mut self) {
         self.say_all.cancel();
+        self.review_cursor.invalidate();
         self.bridge.clear();
         self.semantic_dedup.clear();
+        self.live_region_cache.clear();
         self.last_doc_hash = None;
         self.last_native_text = None;
         self.engine.forms_mode = false;
@@ -532,6 +700,8 @@ where
             self.say_all.cancel();
             let _ = self.lifecycle.speech_mut().cancel_all();
         }
+        self.review_cursor
+            .on_window_context(app_epoch, event.window_title.as_deref());
         let _ = self.lifecycle.speech_mut().advance_source_revision();
         self.metrics.focus_events_handled = self.metrics.focus_events_handled.saturating_add(1);
         self.last_native_text = event.text.clone();
@@ -547,6 +717,147 @@ where
             &[],
             &[],
         )
+    }
+
+    /// Execute a shared, focus-independent object review command (`Parent`,
+    /// `FirstChild`, `NextSibling`, `PrevSibling`, `NextObject`, `PrevObject`,
+    /// `Current`, `SyncToFocus`, `Activate`) through `port`.
+    pub fn handle_object_review(
+        &mut self,
+        app_epoch: u64,
+        port: &mut impl ObjectReviewPort,
+        cmd: ReviewMove,
+    ) -> EventDisposition {
+        self.sync_app_epoch();
+        let Some(att) = self.active_attachment().cloned() else {
+            self.metrics.stale_inputs_rejected =
+                self.metrics.stale_inputs_rejected.saturating_add(1);
+            return EventDisposition::DroppedInactiveState;
+        };
+        if app_epoch != att.app_epoch {
+            self.metrics.stale_inputs_rejected =
+                self.metrics.stale_inputs_rejected.saturating_add(1);
+            return EventDisposition::DroppedStaleEpoch;
+        }
+        if self.say_all.is_active() {
+            self.say_all.cancel();
+            let _ = self.lifecycle.speech_mut().cancel_all();
+        }
+        self.metrics.object_reviews_handled = self.metrics.object_reviews_handled.saturating_add(1);
+        let outcome = self.review_cursor.execute(&att.app, app_epoch, port, cmd);
+        if outcome.protected_refused {
+            self.metrics.protected_refusals = self.metrics.protected_refusals.saturating_add(1);
+            self.lifecycle.input_safety_mut().revoke_focus_fail_open();
+        }
+        self.enqueue_with_recovery(
+            SpeechKind::KeyboardFeedback,
+            &outcome.announcement,
+            &[],
+            &[],
+            true,
+        )
+    }
+
+    /// Handle a verified, pre-read-checked ARIA live-region announcement with
+    /// deduplication and sensible priority (`Assertive` interrupts and cancels
+    /// Say All; `Polite` queues without cutting off active focus speech).
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_native_live_region(
+        &mut self,
+        app: &AppIdentity,
+        app_epoch: u64,
+        subscription_id: u64,
+        timestamp_ms: u64,
+        admission: Admission,
+        live: LiveRegionEvent,
+    ) -> EventDisposition {
+        self.sync_app_epoch();
+        let Some(att) = self.active_attachment().cloned() else {
+            self.metrics.stale_inputs_rejected =
+                self.metrics.stale_inputs_rejected.saturating_add(1);
+            return EventDisposition::DroppedInactiveState;
+        };
+        if app != &att.app || app_epoch != att.app_epoch || subscription_id != att.subscription_id {
+            self.metrics.stale_inputs_rejected =
+                self.metrics.stale_inputs_rejected.saturating_add(1);
+            return EventDisposition::DroppedStaleEpoch;
+        }
+        if admission != Admission::Ordinary {
+            self.metrics.protected_refusals = self.metrics.protected_refusals.saturating_add(1);
+            return EventDisposition::DroppedProtected;
+        }
+        if live.politeness == Politeness::Off {
+            return EventDisposition::ProcessedMetadataOnly;
+        }
+        let trimmed = live.text.trim();
+        if trimmed.is_empty() {
+            return EventDisposition::ProcessedMetadataOnly;
+        }
+        let key = live
+            .region_id
+            .clone()
+            .unwrap_or_else(|| format!("{:?}:default", live.politeness));
+        if self
+            .live_region_cache
+            .get(&key)
+            .is_some_and(|prev| prev == trimmed)
+        {
+            self.metrics.live_regions_deduplicated =
+                self.metrics.live_regions_deduplicated.saturating_add(1);
+            return EventDisposition::Deduplicated;
+        }
+        if self.live_region_cache.len() >= 64 {
+            self.live_region_cache.clear();
+        }
+        self.live_region_cache.insert(key, trimmed.to_owned());
+
+        let is_assertive = live.politeness == Politeness::Assertive;
+        if is_assertive && self.say_all.is_active() {
+            self.say_all.cancel();
+            let _ = self.lifecycle.speech_mut().cancel_all();
+        }
+        let spoken_text = match live.container_name.as_deref().map(str::trim) {
+            Some(name) if !name.is_empty() => format!("{name}, {trimmed}"),
+            _ => trimmed.to_owned(),
+        };
+        let _ = timestamp_ms;
+        self.metrics.live_regions_spoken = self.metrics.live_regions_spoken.saturating_add(1);
+        self.enqueue_with_recovery(
+            SpeechKind::Ordinary,
+            &spoken_text,
+            &[],
+            &[],
+            is_assertive,
+        )
+    }
+
+    /// Announce a web modal dialog entry or exit concisely while keeping
+    /// review cursor and Say All state coherent.
+    pub fn handle_web_dialog_state(
+        &mut self,
+        app_epoch: u64,
+        dialog_title: Option<&str>,
+        entered: bool,
+    ) -> EventDisposition {
+        self.sync_app_epoch();
+        let Some(att) = self.active_attachment().cloned() else {
+            return EventDisposition::DroppedInactiveState;
+        };
+        if app_epoch != att.app_epoch {
+            return EventDisposition::DroppedStaleEpoch;
+        }
+        self.say_all.cancel();
+        self.review_cursor.invalidate();
+        self.metrics.web_dialog_transitions = self.metrics.web_dialog_transitions.saturating_add(1);
+        let msg = if entered {
+            match dialog_title.map(str::trim).filter(|t| !t.is_empty()) {
+                Some(title) => format!("{title}, dialog"),
+                None => "Dialog opened".to_owned(),
+            }
+        } else {
+            "Dialog closed".to_owned()
+        };
+        self.enqueue_with_recovery(SpeechKind::Ordinary, &msg, &[], &[], true)
     }
 
     /// Handle a verified native menu-mode transition (menu bar open, popup menu
@@ -857,11 +1168,10 @@ where
         // Control always interrupts speech and cancels active Say All immediately,
         // while passing Control through so OS/app shortcuts remain intact.
         if key.key == okur_core::input::Key::Control && key.is_down {
-            self.say_all.cancel();
-            let _ = self.lifecycle.speech_mut().cancel_all();
+            let disp = self.interrupt_speech();
             self.metrics.keys_handled = self.metrics.keys_handled.saturating_add(1);
             return KeyCommandOutcome {
-                disposition: EventDisposition::ProcessedMetadataOnly,
+                disposition: disp,
                 consumed: false,
             };
         }
@@ -1126,20 +1436,13 @@ where
                     .saturating_add(1);
                 continue;
             }
-            match self.lifecycle.speech_mut().enqueue(
-                kind,
-                Admission::Ordinary,
-                &item.text,
-                hints,
-                literals,
-                None,
-                item.interrupt,
-            ) {
-                Ok(_) => spoke_any = true,
-                Err(_) => {
+            match self.enqueue_with_recovery(kind, &item.text, hints, literals, item.interrupt) {
+                EventDisposition::ProcessedSpoken => spoke_any = true,
+                EventDisposition::SpeechFaulted => {
                     faulted = true;
                     break;
                 }
+                _ => {}
             }
         }
         pending.clear();
@@ -1393,7 +1696,10 @@ mod tests {
 
     struct RecordingSink {
         spoken: Vec<String>,
+        interrupts: Vec<bool>,
         cancels: u64,
+        fail_next_submits: u32,
+        recoveries: u64,
         next_utt: u64,
     }
 
@@ -1401,7 +1707,10 @@ mod tests {
         fn new() -> Self {
             Self {
                 spoken: Vec::new(),
+                interrupts: Vec::new(),
                 cancels: 0,
+                fail_next_submits: 0,
+                recoveries: 0,
                 next_utt: 0,
             }
         }
@@ -1440,11 +1749,16 @@ mod tests {
             _voice_id: &str,
             _rate: i16,
             _volume: u16,
-            _interrupt: bool,
+            interrupt: bool,
             _output_epoch: u64,
             _mark: Option<u64>,
         ) -> Result<u64, SinkError> {
+            if self.fail_next_submits > 0 {
+                self.fail_next_submits -= 1;
+                return Err(SinkError::SubmitFailed);
+            }
             self.spoken.push(text.to_owned());
+            self.interrupts.push(interrupt);
             self.next_utt = self.next_utt.saturating_add(1);
             Ok(self.next_utt)
         }
@@ -1454,6 +1768,10 @@ mod tests {
         }
         fn is_busy(&self) -> bool {
             false
+        }
+        fn recover(&mut self) -> Result<(), SinkError> {
+            self.recoveries = self.recoveries.saturating_add(1);
+            Ok(())
         }
     }
 
@@ -1778,6 +2096,138 @@ mod tests {
             .spoken
             .iter()
             .any(|s| s.contains("SuperSecretCanary")));
+        Ok(())
+    }
+
+    #[test]
+    fn live_regions_deduplicate_prioritize_assertive_and_recover_from_sink_fault(
+    ) -> Result<(), LifecycleError> {
+        let mut rt = make_runtime(Some(sample_app()))?;
+        rt.poll_environment();
+        let Some(att) = rt.active_attachment().cloned() else {
+            return Err(LifecycleError::InvalidStateTransition);
+        };
+
+        // 1. Polite live region queues without cancelling active speech and deduplicates repeats.
+        let _ = rt.announce_session_status("Initial focus speech");
+        let cancels_before_polite = rt.speech().sink().cancels;
+        let mut polite = LiveRegionEvent::new("Polite update #1", Politeness::Polite);
+        polite.region_id = Some("polite-status".into());
+        assert_eq!(
+            rt.handle_native_live_region(
+                &att.app,
+                att.app_epoch,
+                att.subscription_id,
+                10,
+                Admission::Ordinary,
+                polite.clone(),
+            ),
+            EventDisposition::ProcessedSpoken
+        );
+        assert_eq!(
+            rt.speech().sink().cancels,
+            cancels_before_polite,
+            "polite live region must queue without interrupting active speech"
+        );
+        assert_eq!(
+            rt.handle_native_live_region(
+                &att.app,
+                att.app_epoch,
+                att.subscription_id,
+                15,
+                Admission::Ordinary,
+                polite,
+            ),
+            EventDisposition::Deduplicated
+        );
+        assert_eq!(rt.runtime_metrics().live_regions_deduplicated, 1);
+
+        // 2. Assertive live region cancels Say All and interrupts immediately.
+        assert_eq!(
+            rt.start_say_all(att.app_epoch, Some(vec!["Line 1".into(), "Line 2".into()])),
+            EventDisposition::ProcessedSpoken
+        );
+        assert!(rt.say_all().is_active());
+        let cancels_before_assertive = rt.speech().sink().cancels;
+        let mut alert = LiveRegionEvent::new("Urgent alert!", Politeness::Assertive);
+        alert.region_id = Some("assertive-alert".into());
+        assert_eq!(
+            rt.handle_native_live_region(
+                &att.app,
+                att.app_epoch,
+                att.subscription_id,
+                20,
+                Admission::Ordinary,
+                alert,
+            ),
+            EventDisposition::ProcessedSpoken
+        );
+        assert!(!rt.say_all().is_active());
+        assert!(
+            rt.speech().sink().cancels > cancels_before_assertive,
+            "assertive live region must interrupt active speech"
+        );
+
+        // 3. Protected live region is strictly refused (negative control).
+        let mut secret_live = LiveRegionEvent::new("LIVE_CANARY_999", Politeness::Assertive);
+        secret_live.region_id = Some("sec".into());
+        assert_eq!(
+            rt.handle_native_live_region(
+                &att.app,
+                att.app_epoch,
+                att.subscription_id,
+                25,
+                Admission::Protected,
+                secret_live,
+            ),
+            EventDisposition::DroppedProtected
+        );
+        assert!(!rt
+            .speech()
+            .sink()
+            .spoken
+            .iter()
+            .any(|s| s.contains("LIVE_CANARY_999")));
+
+        // 4. Web Browse/Forms mode transitions + dialog entry/exit + sink auto-recovery.
+        let doc = AomNode::new(0, Role::Document)
+            .with_name("Beta Fixture")
+            .with_children(vec![
+                AomNode::new(1, Role::Heading { level: 1 }).with_name("Heading One"),
+                AomNode::new(2, Role::Edit).with_name("Display Name"),
+            ]);
+        assert_eq!(
+            rt.handle_document_tree(&att.app, att.app_epoch, 777, 30, &doc, true),
+            EventDisposition::ProcessedSpoken
+        );
+        assert!(rt.is_web_browse_mode());
+        assert!(!rt.is_web_forms_mode());
+        assert_eq!(rt.toggle_web_browse_mode(), EventDisposition::ProcessedSpoken);
+        assert!(rt.is_web_forms_mode());
+        assert_eq!(rt.set_web_forms_mode(false), EventDisposition::ProcessedSpoken);
+        assert!(rt.is_web_browse_mode());
+
+        // Inject transient speech submit failure -> auto-recovers once and speaks dialog entry!
+        rt.speech_mut().sink_mut().fail_next_submits = 1;
+        assert_eq!(
+            rt.handle_web_dialog_state(att.app_epoch, Some("Confirm Action"), true),
+            EventDisposition::ProcessedSpoken
+        );
+        assert_eq!(rt.runtime_metrics().speech_recoveries, 1);
+        assert_eq!(rt.speech().sink().recoveries, 1);
+        assert!(rt
+            .speech()
+            .sink()
+            .spoken
+            .last()
+            .is_some_and(|s| s.contains("Confirm Action, dialog")));
+
+        // Interrupt cancels active Say All cleanly.
+        let _ = rt.start_say_all(att.app_epoch, Some(vec!["First".into(), "Second".into()]));
+        assert!(rt.say_all().is_active());
+        let _ = rt.interrupt_speech();
+        assert!(!rt.say_all().is_active());
+        assert!(rt.runtime_metrics().interrupts_handled >= 1);
         Ok(())
     }
 }

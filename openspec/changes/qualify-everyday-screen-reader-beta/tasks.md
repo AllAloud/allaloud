@@ -3,8 +3,8 @@
 - [x] 1.2 Add owned deterministic offline web fixture `tests/fixtures/web-interactive-beta-fixture.html` (landmarks, headings, links, buttons, toggle button, forms, password canary, lists, tables, nested controls, polite & assertive live regions, modal dialog with focus restoration, dynamic removal, multilingual EN/HE/RU text).
 
 ## 2. Shared Runtime: Object Review, Live Regions, Keyboard Contract & Speech Recovery
-- [ ] 2.1 Implement platform-independent `crates/okur-runtime/src/object_review.rs` (`ReviewObjectId`, `ReviewObject`, `ReviewMove`, `ReviewError`, `ObjectReviewPort`, `ObjectReviewCursor`) with pre-read privacy enforcement, focus separation, and stale-handle recovery.
-- [ ] 2.2 Integrate `ObjectReviewCursor`, `interrupt_speech()`, `handle_native_live_region()`, web Browse/Forms/node-activation helpers, bounded single-retry speech sink recovery, and latency/call-count metrics into `NativeReaderRuntime` with comprehensive unit tests (including negative controls for lost announcements, stale handles, and password silence).
+- [x] 2.1 Implement platform-independent `crates/okur-runtime/src/object_review.rs` (`ReviewObjectId`, `ReviewObject`, `ReviewMove`, `ReviewError`, `ObjectReviewPort`, `ObjectReviewCursor`) with pre-read privacy enforcement, focus separation, and stale-handle recovery.
+- [x] 2.2 Integrate `ObjectReviewCursor`, `interrupt_speech()`, `handle_native_live_region()`, web Browse/Forms/node-activation helpers, bounded single-retry speech sink recovery, and latency/call-count metrics into `NativeReaderRuntime` with comprehensive unit tests (including negative controls for lost announcements, stale handles, and password silence).
 
 ## 3. macOS Native Navigation, Object Review, Browser Access & Event-Driven Loop
 - [ ] 3.1 Fix `TapPolicy` and `ScopedEventTap` (`okur-macos`): restore full pass-through typing echo & edit/paragraph keys without synchronous AX IPC on pass-through keys; add object-review chords, help/toggle chords, and expanded `BrowseCommand` navigation.

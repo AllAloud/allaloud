@@ -12,6 +12,8 @@ pub mod lifecycle;
 pub mod logging;
 #[cfg(feature = "multilingual-routing")]
 pub mod native_reader;
+#[cfg(feature = "multilingual-routing")]
+pub mod object_review;
 pub mod session;
 #[cfg(feature = "multilingual-routing")]
 pub mod settings_controller;
