@@ -727,7 +727,7 @@ $form.Add_Shown({
         }
     }
 
-    let mut drain = |r: &mut NativeReaderRuntime<_, _, _, WindowsNativeSpeechSink>| {
+    let drain = |r: &mut NativeReaderRuntime<_, _, _, WindowsNativeSpeechSink>| {
         while let Some(cb) = r.speech_mut().sink_mut().pop_callback() {
             let _ = r.on_speech_callback(cb);
         }
@@ -840,46 +840,91 @@ $form.Add_Shown({
         if fixture_path.is_file() {
             let edge_profile = std::env::temp_dir()
                 .join(format!("allaloud-edge-qual-{}-{stamp}", std::process::id()));
-            let _ = std::fs::create_dir_all(&edge_profile);
-            let url = format!(
-                "file:///{}",
-                fixture_path
-                    .canonicalize()
-                    .unwrap_or(fixture_path)
-                    .to_string_lossy()
-                    .trim_start_matches(r"\\?\")
-                    .replace('\\', "/")
+            let _ = std::fs::create_dir_all(edge_profile.join("Default"));
+            // Seed empty First Run sentinel and minimal Preferences so Edge skips the
+            // sync/welcome WebUI bubble on a disposable profile.
+            let _ = std::fs::write(edge_profile.join("First Run"), b"");
+            let _ = std::fs::write(
+                edge_profile.join("Default").join("Preferences"),
+                br#"{"browser":{"has_seen_welcome_page":true},"fre":{"has_user_completed_fre":true},"sync":{"disabled":true}}"#,
             );
+            // Serve the owned offline fixture on an ephemeral 127.0.0.1 port so Edge `--app=`
+            // loads the document directly without file:// / UNC / First-Run Start-Page interference.
+            let html_bytes = std::fs::read(&fixture_path)?;
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            let port = listener.local_addr()?.port();
+            let _ = listener.set_nonblocking(false);
+            let server_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let server_stop_bg = Arc::clone(&server_stop);
+            let _server = std::thread::spawn(move || {
+                use std::io::{Read, Write};
+                for _ in 0..16 {
+                    if server_stop_bg.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        break;
+                    };
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+                    let mut req_buf = [0u8; 1024];
+                    let _ = stream.read(&mut req_buf);
+                    let req = String::from_utf8_lossy(&req_buf);
+                    if req.starts_with("GET /favicon.ico") {
+                        let _ = stream
+                            .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+                    } else {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            html_bytes.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes());
+                        let _ = stream.write_all(&html_bytes);
+                    }
+                }
+            });
+            let url = format!("http://127.0.0.1:{port}/");
             let mut edge = Command::new(edge_path)
                 .args([
                     "--no-first-run",
                     "--no-default-browser-check",
+                    "--disable-first-run-ui",
+                    "--disable-fre",
+                    "--disable-sync",
+                    "--inprivate",
                     "--disable-background-networking",
                     "--force-renderer-accessibility",
                     "--window-size=960,740",
                     &format!("--user-data-dir={}", edge_profile.display()),
-                    &url,
+                    &format!("--app={url}"),
                 ])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()?;
 
-            std::thread::sleep(Duration::from_millis(3200));
+            std::thread::sleep(Duration::from_millis(2500));
             let edge_pid = edge.id();
             if let Some(edge_inc) = process_incarnation(edge_pid) {
                 edge_ran = true;
                 let mut web_snap = None;
-                for _ in 0..8 {
-                    if let Ok(s) =
-                        crate::scoped_reader::observe_scoped_web_document(edge_inc, false)
-                    {
-                        if s.node_count > 10 {
-                            web_snap = Some(s);
-                            break;
+                let mut last_diag = String::new();
+                for _ in 0..16 {
+                    match crate::scoped_reader::observe_scoped_web_document(edge_inc, false) {
+                        Ok(s) => {
+                            last_diag = format!("ok nodes={} root={:?}", s.node_count, s.root.name);
+                            if s.node_count > 40 {
+                                web_snap = Some(s);
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            last_diag = format!("err={e:?}");
                         }
                     }
                     std::thread::sleep(Duration::from_millis(350));
+                }
+                if web_snap.is_none() {
+                    eprintln!("edge web_snap missing: {last_diag}");
                 }
                 if let Some(snap) = web_snap {
                     edge_nodes = snap.node_count;
@@ -1069,6 +1114,8 @@ $form.Add_Shown({
             }
             let _ = edge.kill();
             let _ = edge.wait();
+            server_stop.store(true, Ordering::Relaxed);
+            let _ = std::net::TcpStream::connect(("127.0.0.1", port));
             std::thread::sleep(Duration::from_millis(300));
             let _ = std::fs::remove_dir_all(&edge_profile);
         }

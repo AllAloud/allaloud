@@ -23,8 +23,8 @@
 
 ## 6. Autonomous Native Verification, Performance & Upstream Assessment
 - [x] 6.1 Run real native macOS verification (`--release`) against owned AppKit fixture, TextEdit/editable text, Safari, and Google Chrome (menus, editing, object review, web browse/forms, live regions, modal dialog, password canary zero-leak, emergency stop).
-- [ ] 6.2 Run real native Windows 11 ARM64 Parallels VM verification (`--release`) including structure/source/layer checks, owned WinForms fixture, Notepad/edit, Microsoft Edge web fixture, Win32 Control Center headless/geometry audit, OneCore/SAPI 5 isolated speech, and object review.
-- [ ] 6.3 Capture before/after `--release` performance measurements (median/p95 latencies, native AX/UIA call counts, CPU, RSS) and document generic `xa11y` upstream contribution candidates without submitting unsolicited external PRs.
+- [x] 6.2 Run real native Windows 11 ARM64 Parallels VM verification (`--release`) including structure/source/layer checks, owned WinForms fixture, Notepad/edit, Microsoft Edge web fixture, Win32 Control Center headless/geometry audit, OneCore/SAPI 5 isolated speech, and object review.
+- [x] 6.3 Capture before/after `--release` performance measurements (median/p95 latencies, native AX/UIA call counts, CPU, RSS) and document generic `xa11y` upstream contribution candidates without submitting unsolicited external PRs.
 
 ## 7. Full Qualification, CI & Handoff
 - [ ] 7.1 Run `openspec validate --all --strict`, `check-xa11y-registry.py`, `cargo fmt --all --check`, strict all-target Clippy, workspace/platform tests, and full 7-job hosted CI (Windows x64/ARM64 `--release`, macOS ARM64 `--release`, Linux x64/ARM64 Xvfb, replay, integrity).
