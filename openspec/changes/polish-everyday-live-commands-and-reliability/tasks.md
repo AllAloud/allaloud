@@ -12,4 +12,4 @@
 
 ## 4. Verification, Docs & Refreshed Closed-Beta Packages
 - [x] 4.1 Update in-app Command Reference, `READ-ME-FIRST.txt`, `closed-beta-onboarding-guide.{md,txt,html}`, and run full local gates + macOS Apple Silicon & Windows 11 ARM64 VM `--release` verification (including non-elevated `cargo test -p allaloud-setup`).
-- [ ] 4.2 Push to `integration/xa11y-upstream`, verify full **7/7 green** hosted CI, download/verify refreshed `--release` packages into `dist/`, and update `closed-beta-invitation-email.md`, `handoff.md`, and `roadmap.md`.
+- [x] 4.2 Push to `integration/xa11y-upstream`, verify full **7/7 green** hosted CI, download/verify refreshed `--release` packages into `dist/`, and update `closed-beta-invitation-email.md`, `handoff.md`, and `roadmap.md`.
