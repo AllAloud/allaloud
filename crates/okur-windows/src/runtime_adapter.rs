@@ -49,12 +49,17 @@ use crate::tts::{OneCoreEngine, Sapi5Engine, TtsEngine};
 
 const MAX_WINEVENT_RING: usize = 64;
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
+const EVENT_SYSTEM_MENUSTART: u32 = 0x0004;
+const EVENT_SYSTEM_MENUEND: u32 = 0x0005;
+const EVENT_SYSTEM_MENUPOPUPSTART: u32 = 0x0006;
+const EVENT_SYSTEM_MENUPOPUPEND: u32 = 0x0007;
 const EVENT_OBJECT_CREATE: u32 = 0x8000;
 const EVENT_OBJECT_DESTROY: u32 = 0x8001;
 const EVENT_OBJECT_FOCUS: u32 = 0x8005;
 const EVENT_OBJECT_SELECTION: u32 = 0x8006;
 const EVENT_OBJECT_NAMECHANGE: u32 = 0x800C;
 const EVENT_OBJECT_VALUECHANGE: u32 = 0x800E;
+const EVENT_OBJECT_TEXTSELECTIONCHANGED: u32 = 0x8014;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DiscoveryMode {
@@ -223,8 +228,31 @@ impl WinEventMeta {
     pub fn is_selection_or_change(self) -> bool {
         matches!(
             self.event_id,
-            EVENT_OBJECT_SELECTION | EVENT_OBJECT_NAMECHANGE | EVENT_OBJECT_VALUECHANGE
+            EVENT_OBJECT_SELECTION
+                | EVENT_OBJECT_NAMECHANGE
+                | EVENT_OBJECT_VALUECHANGE
+                | EVENT_OBJECT_TEXTSELECTIONCHANGED
         )
+    }
+
+    pub fn is_menu_start(self) -> bool {
+        self.event_id == EVENT_SYSTEM_MENUSTART
+    }
+
+    pub fn is_menu_end(self) -> bool {
+        self.event_id == EVENT_SYSTEM_MENUEND
+    }
+
+    pub fn is_menu_popup_start(self) -> bool {
+        self.event_id == EVENT_SYSTEM_MENUPOPUPSTART
+    }
+
+    pub fn is_menu_popup_end(self) -> bool {
+        self.event_id == EVENT_SYSTEM_MENUPOPUPEND
+    }
+
+    pub fn is_text_selection(self) -> bool {
+        self.event_id == EVENT_OBJECT_TEXTSELECTIONCHANGED
     }
 }
 
@@ -334,7 +362,7 @@ impl WinEventWorker {
                 let h_fg = unsafe {
                     SetWinEventHook(
                         EVENT_SYSTEM_FOREGROUND,
-                        EVENT_SYSTEM_FOREGROUND,
+                        EVENT_SYSTEM_MENUPOPUPEND,
                         None,
                         Some(on_meta_winevent),
                         target_pid,
@@ -346,7 +374,7 @@ impl WinEventWorker {
                 let h_obj = unsafe {
                     SetWinEventHook(
                         EVENT_OBJECT_CREATE,
-                        EVENT_OBJECT_VALUECHANGE,
+                        EVENT_OBJECT_TEXTSELECTIONCHANGED,
                         None,
                         Some(on_meta_winevent),
                         target_pid,
@@ -690,6 +718,7 @@ pub struct WindowsNativeSpeechSink {
     catalog: Vec<OwnedCatalogVoice>,
     next_stream_id: u64,
     pending_callbacks: VecDeque<NativeCallback>,
+    live_in_flight: Option<(u64, u64, Instant)>,
     pub samples: Vec<WindowsNativeSpeechSample>,
     pub recorded: Vec<RecordedSpeech>,
     pub cancel_ack_samples_us: Vec<u64>,
@@ -717,6 +746,7 @@ impl WindowsNativeSpeechSink {
             catalog,
             next_stream_id: 1,
             pending_callbacks: VecDeque::with_capacity(64),
+            live_in_flight: None,
             samples: Vec::new(),
             recorded: Vec::new(),
             cancel_ack_samples_us: Vec::new(),
@@ -729,7 +759,27 @@ impl WindowsNativeSpeechSink {
     }
 
     pub fn pop_callback(&mut self) -> Option<NativeCallback> {
-        self.pending_callbacks.pop_front()
+        if let Some(cb) = self.pending_callbacks.pop_front() {
+            return Some(cb);
+        }
+        if self.mode == WindowsSpeechMode::LiveAudible {
+            if let Some((stream_id, output_epoch, submitted_at)) = self.live_in_flight {
+                if !self.is_busy() && submitted_at.elapsed() >= Duration::from_millis(60) {
+                    self.live_in_flight = None;
+                    self.pending_callbacks.push_back(NativeCallback {
+                        stream_id,
+                        output_epoch,
+                        kind: NativeCallbackKind::BackingReleased,
+                    });
+                    return Some(NativeCallback {
+                        stream_id,
+                        output_epoch,
+                        kind: NativeCallbackKind::Finished,
+                    });
+                }
+            }
+        }
+        None
     }
 
     pub fn last_stream(&self) -> Option<(u64, u64)> {
@@ -909,6 +959,12 @@ impl NativeSpeechSink for WindowsNativeSpeechSink {
                     device_epoch: dev_epoch,
                     human_audible_verified: false,
                 });
+                self.live_in_flight = Some((stream_id, output_epoch, Instant::now()));
+                self.pending_callbacks.push_back(NativeCallback {
+                    stream_id,
+                    output_epoch,
+                    kind: NativeCallbackKind::Started,
+                });
             }
         }
 
@@ -936,6 +992,18 @@ impl NativeSpeechSink for WindowsNativeSpeechSink {
         };
         self.cancel_ack_samples_us.push(ack_us);
         self.cancel_calls = self.cancel_calls.saturating_add(1);
+        if let Some((stream_id, output_epoch, _)) = self.live_in_flight.take() {
+            self.pending_callbacks.push_back(NativeCallback {
+                stream_id,
+                output_epoch,
+                kind: NativeCallbackKind::Cancelled,
+            });
+            self.pending_callbacks.push_back(NativeCallback {
+                stream_id,
+                output_epoch,
+                kind: NativeCallbackKind::BackingReleased,
+            });
+        }
         Ok(())
     }
 
@@ -953,6 +1021,7 @@ impl NativeSpeechSink for WindowsNativeSpeechSink {
 
     fn suspend(&mut self) -> Result<(), SinkError> {
         self.pending_callbacks.clear();
+        self.live_in_flight = None;
         match &mut self.engine {
             RealWindowsEngine::OneCore(oc) => oc.suspend().map_err(|_| SinkError::CancelFailed),
             RealWindowsEngine::Sapi5(s5) => s5.stop().map_err(|_| SinkError::CancelFailed),

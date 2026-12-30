@@ -58,6 +58,22 @@ pub struct ScopedObservation {
     pub read_ms: u64,
 }
 
+/// Rich, pre-read-private interactive UIA focus + text snapshot for live
+/// desktop reading (Start Menu, Taskbar, menus, Explorer, Notepad classic &
+/// Windows 11 RichEditD2DPT, dialogs, and modern UIA apps).
+#[derive(Clone, Debug)]
+pub struct InteractiveFocusObservation {
+    pub pid: u32,
+    pub fg_hwnd_raw: isize,
+    pub focus_hwnd_raw: isize,
+    pub focus_fingerprint: u64,
+    pub window_title: String,
+    pub is_protected: bool,
+    pub is_menu: bool,
+    pub focus_event: FocusEvent,
+    pub text: Option<TextContext>,
+}
+
 /// Verified, password-redacted UIA web document snapshot scoped to a target process.
 #[derive(Clone, Debug)]
 pub struct ScopedWebSnapshot {
@@ -238,6 +254,196 @@ fn observe_scoped_uia_focus(
         ev.text = None;
     }
     Some(ev)
+}
+
+fn fnv1a_mix(seed: &mut u64, bytes: &[u8]) {
+    const FNV_PRIME: u64 = 1_099_511_628_211;
+    for &b in bytes {
+        *seed = (*seed ^ u64::from(b)).wrapping_mul(FNV_PRIME);
+    }
+}
+
+fn uia_focus_fingerprint(
+    fg_raw: isize,
+    focus_raw: isize,
+    leaf: &okur_windows_model::uia_snapshot::UiaNode,
+) -> u64 {
+    let mut h: u64 = 14_695_981_039_346_656_037u64;
+    fnv1a_mix(&mut h, &(fg_raw as u64).to_le_bytes());
+    fnv1a_mix(&mut h, &(focus_raw as u64).to_le_bytes());
+    fnv1a_mix(&mut h, &leaf.control_type.to_le_bytes());
+    if let Some(ref rid) = leaf.runtime_id {
+        for &part in rid {
+            fnv1a_mix(&mut h, &part.to_le_bytes());
+        }
+    }
+    if let Some(ref name) = leaf.name {
+        fnv1a_mix(&mut h, name.as_bytes());
+    }
+    if let Some(ref aid) = leaf.automation_id {
+        fnv1a_mix(&mut h, aid.as_bytes());
+    }
+    if let Some(pos) = leaf.position_in_set {
+        fnv1a_mix(&mut h, &pos.to_le_bytes());
+    }
+    if h == 0 {
+        1
+    } else {
+        h
+    }
+}
+
+/// Observe live interactive Windows UIA focus (menus, Start Menu, Taskbar,
+/// File Explorer, Notepad classic & Win11 RichEditD2DPT, dialogs, and modern
+/// controls) while strictly enforcing pre-read password/protected refusal and
+/// process-incarnation verification.
+pub fn observe_live_interactive_focus(
+    expected: ProcessIncarnation,
+    require_foreground: bool,
+) -> Result<InteractiveFocusObservation, ScopedError> {
+    let current = process_incarnation(expected.pid).ok_or_else(|| {
+        let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
+        ScopedError::StaleIncarnation
+    })?;
+    if current != expected {
+        let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
+        return Err(ScopedError::StaleIncarnation);
+    }
+
+    // SAFETY: read-only Win32 foreground window & owner PID queries.
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.0.is_null() {
+        let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
+        return Err(ScopedError::WrongTarget);
+    }
+    let mut fg_pid: u32 = 0;
+    // SAFETY: valid out-pointer for PID.
+    let fg_tid = unsafe { GetWindowThreadProcessId(fg, Some(&mut fg_pid)) };
+    if require_foreground && fg_pid != expected.pid {
+        let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
+        return Err(ScopedError::WrongTarget);
+    }
+
+    let focus_hwnd = focused_hwnd_for_thread(fg_tid).unwrap_or(fg);
+
+    // Pre-acquisition Win32 password/protection gate BEFORE any UIA or title read.
+    if (focus_hwnd != fg && !native_window_text_allowed(focus_hwnd))
+        || !crate::uia_bridge::focused_native_window_allowed()
+    {
+        let _ = target_gate::revoke(TargetAuthority::ProtectedFailOpen);
+        return Err(ScopedError::Protected);
+    }
+
+    crate::com::init_mta();
+    let window_class = read_class_name(fg).unwrap_or_default();
+    let focus_class = read_class_name(focus_hwnd).unwrap_or_default();
+    let window_title = read_window_title(fg);
+
+    if let Ok(uia) = crate::uia_capture::automation() {
+        let chain = crate::uia_capture::focus_chain(&uia);
+        if process_incarnation(expected.pid) != Some(expected) {
+            let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
+            return Err(ScopedError::StaleIncarnation);
+        }
+        // SAFETY: read-only foreground check.
+        if require_foreground && unsafe { GetForegroundWindow() } != fg {
+            let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
+            return Err(ScopedError::WrongTarget);
+        }
+        if let Some(leaf) = chain.last() {
+            if leaf.is_password || leaf.content_denied {
+                let _ = target_gate::revoke(TargetAuthority::ProtectedFailOpen);
+                return Err(ScopedError::Protected);
+            }
+            let mut fe = okur_windows_model::event_trace::focus_event_from_chain(
+                &chain,
+                (!window_class.is_empty()).then_some(window_class.as_str()),
+                (!window_title.is_empty()).then_some(window_title.as_str()),
+            )
+            .unwrap_or_else(|| FocusEvent::new(Role::Generic));
+            if fe.password || fe.content_denied {
+                let _ = target_gate::revoke(TargetAuthority::ProtectedFailOpen);
+                return Err(ScopedError::Protected);
+            }
+            if fe.name.is_none() && !window_title.is_empty() {
+                fe.name = Some(window_title.clone());
+            }
+            if is_admitted_native_edit_class(&focus_class)
+                && matches!(fe.role, Role::Edit | Role::Document)
+            {
+                fe.plain_edit = !is_richedit_class(&focus_class);
+            }
+
+            let is_menu = fe.in_menu
+                || fe.in_menu_bar
+                || matches!(fe.role, Role::MenuItem | Role::Menu | Role::MenuBar);
+            let is_text_target = matches!(fe.role, Role::Edit | Role::Document | Role::ComboBox)
+                || is_admitted_native_edit_class(&focus_class);
+
+            let text = if is_text_target {
+                let read = crate::text_context::read_focused(&uia).or_else(|| {
+                    if focus_hwnd != fg && is_admitted_native_edit_class(&focus_class) {
+                        read_native_edit_text(focus_hwnd, is_richedit_class(&focus_class)).ok()
+                    } else {
+                        None
+                    }
+                });
+                // Post-read protection revalidation before returning text.
+                if (focus_hwnd != fg && !native_window_text_allowed(focus_hwnd))
+                    || !crate::uia_bridge::focused_native_window_allowed()
+                {
+                    let _ = target_gate::revoke(TargetAuthority::ProtectedFailOpen);
+                    return Err(ScopedError::Protected);
+                }
+                read
+            } else {
+                None
+            };
+            fe.text = text.clone();
+
+            let focus_fingerprint =
+                uia_focus_fingerprint(fg.0 as isize, focus_hwnd.0 as isize, leaf);
+            return Ok(InteractiveFocusObservation {
+                pid: expected.pid,
+                fg_hwnd_raw: fg.0 as isize,
+                focus_hwnd_raw: focus_hwnd.0 as isize,
+                focus_fingerprint,
+                window_title,
+                is_protected: false,
+                is_menu,
+                focus_event: fe,
+                text,
+            });
+        }
+    }
+
+    // Fallback to scoped Win32 observation if UIA focus_chain returned empty.
+    let obs = observe_scoped(expected, require_foreground)?;
+    if obs.is_protected {
+        return Err(ScopedError::Protected);
+    }
+    let mut fe = obs
+        .explorer_focus
+        .unwrap_or_else(|| FocusEvent::new(Role::Edit));
+    if fe.name.is_none() && !obs.window_title.is_empty() {
+        fe.name = Some(obs.window_title.clone());
+    }
+    fe.text = obs.text.clone();
+    let is_menu = fe.in_menu
+        || fe.in_menu_bar
+        || matches!(fe.role, Role::MenuItem | Role::Menu | Role::MenuBar);
+    let fp = (obs.focus_hwnd_raw as u64).max(1);
+    Ok(InteractiveFocusObservation {
+        pid: obs.pid,
+        fg_hwnd_raw: obs.hwnd_raw,
+        focus_hwnd_raw: obs.focus_hwnd_raw,
+        focus_fingerprint: fp,
+        window_title: obs.window_title,
+        is_protected: false,
+        is_menu,
+        focus_event: fe,
+        text: obs.text,
+    })
 }
 
 /// Query exact kernel process creation time for `pid`.

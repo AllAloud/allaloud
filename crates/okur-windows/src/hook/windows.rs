@@ -557,6 +557,23 @@ unsafe fn handle_keyboard(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT
         | (u32::from(kbd.flags.0 & LLKHF_EXTENDED != 0) << 31);
     event.is_repeat = is_repeat;
     event.caps_lock_on = Some(GetKeyState(i32::from(VK_CAPITAL.0)) & 1 != 0);
+
+    // Always forward bare Control (speech interrupt) and the explicit
+    // fail-open Emergency Stop chords (Ctrl+Alt+Shift+Escape or
+    // Insert/CapsLock+Shift+Escape) without user text and strictly pass-through,
+    // even when focus is in Start Menu, menus, or target_gate is fail-open.
+    let is_control_interrupt = is_down && key == Key::Control && !alt && !shift && !win && !insert;
+    let is_emergency_chord =
+        is_down && key == Key::Escape && ((ctrl && alt && shift) || (insert && shift));
+    if is_control_interrupt || is_emergency_chord {
+        if let Ok(mut cb_guard) = ACTIVE_CALLBACK.try_lock() {
+            if let Some(ref mut cb) = *cb_guard {
+                let _ = cb(event);
+            }
+        }
+        return CallNextHookEx(None, ncode, wparam, lparam);
+    }
+
     // Protected/unknown or out-of-scope target fail-open: verify live foreground
     // HWND, focused child HWND, PID/incarnation, and protection status directly
     // at the hook boundary before translating characters or invoking the callback.

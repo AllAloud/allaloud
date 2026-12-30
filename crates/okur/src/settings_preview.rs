@@ -12,7 +12,8 @@
 //!   and retires `SessionGate` outside any worker lock even if the worker wedges.
 
 use okur_core::aom::Role;
-use okur_core::event::FocusEvent;
+use okur_core::event::{MenuEvent, PopupKind, TextContext};
+use okur_core::input::{Key, KeyAction, KeyEvent};
 use okur_core::settings::multilingual::{Language as ConfigLanguage, Provider};
 use okur_core::settings::Settings;
 use okur_runtime::lifecycle::{
@@ -23,15 +24,21 @@ use okur_runtime::settings_controller::{
     CanonicalIsolatedProfile, CanonicalSettingsController, RuntimeReadinessSummary,
     RuntimeSessionControlPort, RuntimeSessionControlState, SingleOwnerTestSessionControl,
 };
-use okur_runtime::speech::multilingual::{Admission, Availability, OwnedCatalogVoice};
-use okur_runtime::SessionGate;
+use okur_runtime::speech::multilingual::{
+    Admission, Availability, CallbackOutcome, MultilingualSpeechPipeline, OwnedCatalogVoice,
+    SpeechKind,
+};
+use okur_runtime::{KeyboardHook, SessionGate};
 use okur_ui_model::{decode, encode, ControlKind, FromUi, ToUi, Value};
 use okur_windows::hook::target_gate::{self, TargetAuthority};
+use okur_windows::hook::windows::WindowsKeyboardHook;
 use okur_windows::runtime_adapter::{
     WindowsForegroundDiscovery, WindowsInputSafety, WindowsNativeSpeechSink, WindowsSpeechMode,
     WindowsWinEventMetadataSubscriptions,
 };
-use okur_windows::scoped_reader::{observe_scoped, ProcessIncarnation};
+use okur_windows::scoped_reader::{
+    observe_live_interactive_focus, ProcessIncarnation, ScopedError,
+};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -39,6 +46,58 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FocusSignature {
+    app_epoch: u64,
+    focus_fingerprint: u64,
+    role: Role,
+    name: Option<String>,
+    checked: Option<bool>,
+    expanded: Option<bool>,
+    selected: bool,
+    in_menu_bar: bool,
+    in_menu: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TextSignature {
+    app_epoch: u64,
+    focus_fingerprint: u64,
+    text_hash: u64,
+    caret: usize,
+    selection: Option<(usize, usize)>,
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+fn text_signature(app_epoch: u64, focus_fingerprint: u64, tc: &TextContext) -> TextSignature {
+    TextSignature {
+        app_epoch,
+        focus_fingerprint,
+        text_hash: fnv1a_64(tc.text.as_bytes()),
+        caret: tc.caret,
+        selection: tc.selection,
+    }
+}
+
+fn is_sr_reading_chord(ev: &KeyEvent) -> bool {
+    let sr = ev.modifiers.insert || ev.modifiers.caps_lock || ev.modifiers.scroll_lock;
+    if !ev.is_down || !sr || ev.modifiers.alt || ev.modifiers.win {
+        return false;
+    }
+    matches!(
+        ev.key,
+        Key::Alpha('T') | Key::Alpha('B') | Key::Tab | Key::UpArrow | Key::DownArrow | Key::Numpad5
+    )
+}
 
 fn enumerate_windows_catalog() -> (Provider, Vec<OwnedCatalogVoice>) {
     if let Ok(oc) = okur_windows::tts::enumerate_onecore_catalog() {
@@ -97,7 +156,7 @@ fn build_windows_readiness(
             provider.key()
         ),
         shortcuts_and_recovery:
-            "Shortcuts: Tab/Shift+Tab navigate, Space toggle, Control interrupts speech, Esc Cancel/Forms exit, Enter Done. Narrator/NVDA/JAWS stay active independently."
+            "Shortcuts: Control interrupts speech, Insert/CapsLock+T Title, +Tab Focus, +Up Say Line, +Shift+Down Selection, +Down Say All, Ctrl+Alt+Shift+Esc Emergency Stop. Narrator/NVDA/JAWS stay independent."
                 .into(),
         unsupported_notice:
             "Off by default: zero-value WinEvent privacy boundary, no SPI screen-reader flag, no auto-start, no UIAccess elevation, and online Edge/Natural voices blocked."
@@ -129,6 +188,7 @@ pub(crate) struct WindowsLiveRuntimeControl {
     registry: Arc<SessionOwnerRegistry>,
     state: RuntimeSessionControlState,
     active: Option<ActiveWorker>,
+    test_voice_cancel: Option<Arc<AtomicBool>>,
     next_session_id: u64,
     wedge_teardown_ms: u64,
 }
@@ -151,11 +211,18 @@ impl WindowsLiveRuntimeControl {
             registry,
             state: RuntimeSessionControlState::Inactive,
             active: None,
+            test_voice_cancel: None,
             next_session_id: 1,
             wedge_teardown_ms: 0,
         };
         let _ = ctrl.recheck_readiness();
         ctrl
+    }
+
+    fn cancel_pending_test_voice(&mut self) {
+        if let Some(flag) = self.test_voice_cancel.take() {
+            flag.store(true, Ordering::Release);
+        }
     }
 
     pub(crate) fn set_wedge_teardown_ms(&mut self, ms: u64) {
@@ -251,6 +318,116 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
         ))
     }
 
+    fn test_voice(&mut self, settings: &Settings) -> Result<String, String> {
+        self.reap_finished_worker();
+        if self.active.is_some() {
+            return Err("Stop the active AllAloud session before running Test Voice.".into());
+        }
+        self.cancel_pending_test_voice();
+        let provider = self.provider;
+        let speech_mode = self.speech_mode;
+        let voice_settings = settings.voice.clone();
+        if speech_mode != WindowsSpeechMode::LiveAudible {
+            let sink = WindowsNativeSpeechSink::new(provider, speech_mode)
+                .or_else(|_| WindowsNativeSpeechSink::new(Provider::WindowsSapi5, speech_mode))
+                .map_err(|_| "Windows OneCore/SAPI 5 voice test startup failed.".to_owned())?;
+            let gate = SessionGate::new(900_011);
+            let (mut pipe, _notices) =
+                MultilingualSpeechPipeline::new(sink, gate, voice_settings, true).map_err(
+                    |_| "No verified local Windows voice available for voice test.".to_owned(),
+                )?;
+            pipe.enqueue(
+                SpeechKind::Ordinary,
+                Admission::Ordinary,
+                "AllAloud voice ready.",
+                &[],
+                &[],
+                None,
+                true,
+            )
+            .map_err(|_| "Windows voice test synthesis failed.".to_owned())?;
+            return Ok("Voice test verified cleanly (isolated non-audible capture).".into());
+        }
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.test_voice_cancel = Some(Arc::clone(&cancel));
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+        let spawn = thread::Builder::new()
+            .name("allaloud-windows-test-voice".into())
+            .spawn(move || {
+                let sink =
+                    match WindowsNativeSpeechSink::new(provider, WindowsSpeechMode::LiveAudible)
+                        .or_else(|_| {
+                            WindowsNativeSpeechSink::new(
+                                Provider::WindowsSapi5,
+                                WindowsSpeechMode::LiveAudible,
+                            )
+                        }) {
+                        Ok(s) => s,
+                        Err(_) => {
+                            let _ =
+                                ready_tx.send(Err("Windows OneCore/SAPI 5 startup failed.".into()));
+                            return;
+                        }
+                    };
+                let gate = SessionGate::new(900_012);
+                let Ok((mut pipe, _notices)) =
+                    MultilingualSpeechPipeline::new(sink, gate, voice_settings, true)
+                else {
+                    let _ =
+                        ready_tx.send(Err("Selected local Windows voice is unavailable.".into()));
+                    return;
+                };
+                if pipe
+                    .enqueue(
+                        SpeechKind::Ordinary,
+                        Admission::Ordinary,
+                        "AllAloud voice ready.",
+                        &[],
+                        &[],
+                        None,
+                        true,
+                    )
+                    .is_err()
+                {
+                    let _ = ready_tx.send(Err(
+                        "Windows synthesizer failed to speak test phrase.".into()
+                    ));
+                    return;
+                }
+                let _ = ready_tx.send(Ok(()));
+                let deadline = Instant::now() + Duration::from_secs(4);
+                while Instant::now() < deadline {
+                    if cancel.load(Ordering::Acquire) {
+                        let _ = pipe.cancel_all();
+                        break;
+                    }
+                    let mut done = false;
+                    while let Some(cb) = pipe.sink_mut().pop_callback() {
+                        let out = pipe.on_native_callback(cb);
+                        if matches!(
+                            out,
+                            CallbackOutcome::UtteranceCompleted | CallbackOutcome::UtteranceFaulted
+                        ) {
+                            done = true;
+                        }
+                    }
+                    if done {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(25));
+                }
+            });
+        if spawn.is_err() {
+            return Err("Could not start Windows voice test thread.".into());
+        }
+        match ready_rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(Ok(())) => Ok("Speaking voice test (\"AllAloud voice ready.\").".into()),
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err("Windows voice test startup timed out.".into()),
+        }
+    }
+
     fn start_bounded_test_session(&mut self, duration_secs: u64) -> Result<String, String> {
         self.start_with_settings(Some(duration_secs), &Settings::default())
     }
@@ -261,6 +438,7 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
         settings: &Settings,
     ) -> Result<String, String> {
         self.reap_finished_worker();
+        self.cancel_pending_test_voice();
         if let Some(secs) = duration_secs {
             if !(1..=60).contains(&secs) {
                 return Err("Refused: bounded session duration must be 1–60 seconds.".into());
@@ -302,7 +480,7 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
         let provider = self.provider;
         let speech_mode = self.speech_mode;
         let scope_pid = self.scope_pid;
-        let voice_settings = settings.voice.clone();
+        let initial_settings = settings.clone();
         let wedge_ms = self.wedge_teardown_ms;
 
         let handle = match thread::Builder::new()
@@ -339,7 +517,7 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                     WindowsWinEventMetadataSubscriptions::new(),
                     WindowsInputSafety::new(),
                     sink,
-                    voice_settings,
+                    initial_settings.voice.clone(),
                 ) {
                     Ok((rt, _notices)) => rt,
                     Err(_) => {
@@ -351,16 +529,87 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                         return;
                     }
                 };
+                rt.set_typing_echo(initial_settings.typing_echo);
                 if rt.start().is_err() {
                     let _ = ready_tx.send(Err("NativeReaderRuntime failed to start.".into()));
                     st_clone.store(true, Ordering::Release);
                     return;
                 }
+
+                // Install fail-open WH_KEYBOARD_LL only during live interactive
+                // desktop sessions (never during headless checks or scoped unit tests).
+                let protected_flag = Arc::new(AtomicBool::new(false));
+                let (key_tx, key_rx) = mpsc::sync_channel::<KeyEvent>(64);
+                let mut keyboard_hook =
+                    if speech_mode == WindowsSpeechMode::LiveAudible && scope_pid.is_none() {
+                        let mut hook = WindowsKeyboardHook::new();
+                        let em_hook = Arc::clone(&em_clone);
+                        let gate_hook = Arc::clone(&gate_clone);
+                        let prot_hook = Arc::clone(&protected_flag);
+                        let cb = Box::new(move |ev: KeyEvent| -> KeyAction {
+                            if em_hook.load(Ordering::Acquire) || gate_hook.is_retired() {
+                                return KeyAction::PassThrough;
+                            }
+                            if !ev.is_down {
+                                return KeyAction::PassThrough;
+                            }
+                            let sr = ev.modifiers.insert
+                                || ev.modifiers.caps_lock
+                                || ev.modifiers.scroll_lock;
+                            // Independent lock-free Emergency Stop chord: always pass-through.
+                            if ev.key == Key::Escape
+                                && ((ev.modifiers.ctrl && ev.modifiers.alt && ev.modifiers.shift)
+                                    || (sr && ev.modifiers.shift))
+                            {
+                                em_hook.store(true, Ordering::Release);
+                                let _ = target_gate::revoke(TargetAuthority::ProtectedFailOpen);
+                                return KeyAction::PassThrough;
+                            }
+                            // Bare Control interrupts speech immediately and passes through.
+                            if ev.key == Key::Control
+                                && !ev.modifiers.alt
+                                && !ev.modifiers.shift
+                                && !ev.modifiers.win
+                                && !sr
+                            {
+                                let _ = key_tx.try_send(ev);
+                                return KeyAction::PassThrough;
+                            }
+                            // Never capture or echo keystrokes on protected/password controls.
+                            if prot_hook.load(Ordering::Acquire) {
+                                return KeyAction::PassThrough;
+                            }
+                            let consume = is_sr_reading_chord(&ev)
+                                && target_gate::current() == TargetAuthority::Admitted;
+                            let _ = key_tx.try_send(ev);
+                            if consume {
+                                KeyAction::Consume
+                            } else {
+                                KeyAction::PassThrough
+                            }
+                        });
+                        if hook.start(cb).is_ok() {
+                            Some(hook)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+
                 let _ = ready_tx.send(Ok(()));
+                if speech_mode == WindowsSpeechMode::LiveAudible {
+                    let _ = rt.announce_session_status("AllAloud started");
+                }
 
                 let started = Instant::now();
                 let deadline = duration_secs.map(|s| started + Duration::from_secs(s));
-                let mut last_focus_hwnd = 0isize;
+                let mut last_focus_sig: Option<FocusSignature> = None;
+                let mut last_text_sig: Option<TextSignature> = None;
+                let mut last_focus_fp = 0u64;
+                let mut in_menu_mode = false;
+                let mut pending_key_read_deadline: Option<Instant> = None;
+                let mut suppress_next_passive_echo = false;
                 let mut seq = 0u64;
                 loop {
                     if em_clone.load(Ordering::Acquire) || gate_clone.is_retired() {
@@ -374,27 +623,134 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                     while let Ok(cmd) = cmd_rx.try_recv() {
                         match cmd {
                             WorkerCommand::StopNormal => {
-                                let _ = rt.stop_normal();
+                                if let Some(mut hook) = keyboard_hook.take() {
+                                    let _ = hook.stop();
+                                }
                                 let _ = target_gate::revoke(TargetAuthority::UnrelatedFailOpen);
+                                if speech_mode == WindowsSpeechMode::LiveAudible {
+                                    let _ = rt.announce_session_status("AllAloud stopped");
+                                    let stop_dl = Instant::now() + Duration::from_millis(600);
+                                    while Instant::now() < stop_dl {
+                                        let mut finished = false;
+                                        while let Some(cb) =
+                                            rt.speech_mut().sink_mut().pop_callback()
+                                        {
+                                            let out = rt.on_speech_callback(cb);
+                                            if matches!(
+                                                out,
+                                                CallbackOutcome::UtteranceCompleted
+                                                    | CallbackOutcome::UtteranceFaulted
+                                            ) {
+                                                finished = true;
+                                            }
+                                        }
+                                        if finished {
+                                            break;
+                                        }
+                                        thread::sleep(Duration::from_millis(20));
+                                    }
+                                }
+                                let _ = rt.stop_normal();
                                 st_clone.store(true, Ordering::Release);
                                 return;
                             }
                             WorkerCommand::ReloadSettings(new_settings) => {
-                                let _ = rt.reload_settings(new_settings.voice);
+                                let _ = rt.reload_full_settings(&new_settings);
                             }
                         }
                     }
+
+                    // Drain fail-open keyboard events first for snappy Control-interrupt,
+                    // typing echo, and Insert/CapsLock reading chords.
+                    while let Ok(mut ev) = key_rx.try_recv() {
+                        let sr = ev.modifiers.insert
+                            || ev.modifiers.caps_lock
+                            || ev.modifiers.scroll_lock;
+                        if ev.key == Key::Control
+                            && !ev.modifiers.alt
+                            && !ev.modifiers.shift
+                            && !ev.modifiers.win
+                            && !sr
+                        {
+                            let _ = rt.speech_mut().cancel_all();
+                            continue;
+                        }
+                        if is_sr_reading_chord(&ev) && sr {
+                            ev.modifiers.insert = true;
+                        }
+                        if let Some(att) = rt.active_attachment().cloned() {
+                            seq = seq.saturating_add(1);
+                            let typed_char = ev.text.is_some();
+                            let _ = rt.handle_key_command_with_decision(
+                                att.app_epoch,
+                                att.target_generation,
+                                last_focus_fp,
+                                seq,
+                                &ev,
+                            );
+                            pending_key_read_deadline =
+                                Some(Instant::now() + Duration::from_millis(160));
+                            suppress_next_passive_echo = typed_char;
+                        }
+                    }
+                    if em_clone.load(Ordering::Acquire) {
+                        break;
+                    }
+
                     rt.poll_environment();
                     if let Some(att) = rt.active_attachment().cloned() {
+                        let mut popped_meta = Vec::new();
                         while let Some((meta_ev, _dropped)) = rt
                             .lifecycle_mut()
                             .subscriptions_mut()
                             .try_pop_metadata(att.subscription_id)
                         {
+                            popped_meta.push(meta_ev);
+                        }
+                        for meta_ev in popped_meta {
+                            let ts = u64::from(meta_ev.timestamp_ms);
+                            if meta_ev.is_menu_start() {
+                                in_menu_mode = true;
+                                let _ = rt.handle_native_menu_event(
+                                    &att.app,
+                                    att.app_epoch,
+                                    att.subscription_id,
+                                    ts,
+                                    MenuEvent::Start { launcher: false },
+                                );
+                            } else if meta_ev.is_menu_popup_start() {
+                                in_menu_mode = true;
+                                let _ = rt.handle_native_menu_event(
+                                    &att.app,
+                                    att.app_epoch,
+                                    att.subscription_id,
+                                    ts,
+                                    MenuEvent::PopupStart {
+                                        kind: PopupKind::Plain,
+                                    },
+                                );
+                            } else if meta_ev.is_menu_popup_end() {
+                                let _ = rt.handle_native_menu_event(
+                                    &att.app,
+                                    att.app_epoch,
+                                    att.subscription_id,
+                                    ts,
+                                    MenuEvent::PopupEnd,
+                                );
+                            } else if meta_ev.is_menu_end() {
+                                in_menu_mode = false;
+                                let _ = rt.handle_native_menu_event(
+                                    &att.app,
+                                    att.app_epoch,
+                                    att.subscription_id,
+                                    ts,
+                                    MenuEvent::End,
+                                );
+                            }
                             let ev = upstream_metadata_event(
                                 &att,
                                 meta_ev.sequence,
-                                u64::from(meta_ev.timestamp_ms),
+                                ts,
                                 if meta_ev.is_window_opened() {
                                     LifecycleEventKind::WindowOpened
                                 } else {
@@ -404,53 +760,141 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                             );
                             let _ = rt.handle_upstream_metadata_event(ev);
                         }
+
                         let inc = ProcessIncarnation {
                             pid: att.app.pid,
                             creation_time_100ns: att.app.launch_epoch_ms,
                         };
                         let req_fg = scope_pid.is_none();
-                        if let Ok(obs) = observe_scoped(inc, req_fg) {
-                            if obs.focus_hwnd_raw != last_focus_hwnd {
-                                last_focus_hwnd = obs.focus_hwnd_raw;
-                                seq = seq.saturating_add(1);
-                                let mut fe = obs
-                                    .explorer_focus
-                                    .unwrap_or_else(|| FocusEvent::new(Role::Edit));
-                                if fe.name.is_none()
-                                    && !obs.window_title.is_empty()
-                                    && !obs.is_protected
-                                {
-                                    fe.name = Some(obs.window_title.clone());
+                        let now_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
+                        match observe_live_interactive_focus(inc, req_fg) {
+                            Ok(obs) => {
+                                protected_flag.store(obs.is_protected, Ordering::Release);
+                                if obs.is_menu && !in_menu_mode {
+                                    in_menu_mode = true;
+                                    let _ = rt.handle_native_menu_event(
+                                        &att.app,
+                                        att.app_epoch,
+                                        att.subscription_id,
+                                        now_ms,
+                                        MenuEvent::Start { launcher: false },
+                                    );
+                                } else if !obs.is_menu && in_menu_mode {
+                                    in_menu_mode = false;
+                                    let _ = rt.handle_native_menu_event(
+                                        &att.app,
+                                        att.app_epoch,
+                                        att.subscription_id,
+                                        now_ms,
+                                        MenuEvent::End,
+                                    );
                                 }
-                                fe.password = obs.is_protected;
-                                fe.content_denied = obs.is_protected;
-                                if !obs.is_protected {
-                                    fe.text = obs.text;
-                                }
-                                let adm = if obs.is_protected {
-                                    Admission::Protected
-                                } else {
-                                    Admission::Ordinary
+
+                                let sig = FocusSignature {
+                                    app_epoch: att.app_epoch,
+                                    focus_fingerprint: obs.focus_fingerprint,
+                                    role: obs.focus_event.role.clone(),
+                                    name: obs.focus_event.name.clone(),
+                                    checked: obs.focus_event.states.checked,
+                                    expanded: obs.focus_event.states.expanded,
+                                    selected: obs.focus_event.states.selected,
+                                    in_menu_bar: obs.focus_event.in_menu_bar,
+                                    in_menu: obs.focus_event.in_menu,
                                 };
-                                let _ = rt.handle_native_focus(
-                                    &att.app,
-                                    att.app_epoch,
-                                    att.subscription_id,
-                                    obs.focus_hwnd_raw as u64,
-                                    seq,
-                                    u64::try_from(started.elapsed().as_millis()).unwrap_or(0),
-                                    adm,
-                                    fe,
-                                );
+                                if last_focus_sig.as_ref() != Some(&sig) {
+                                    last_focus_sig = Some(sig);
+                                    last_focus_fp = obs.focus_fingerprint;
+                                    last_text_sig = if !obs.is_protected {
+                                        obs.text.as_ref().map(|tc| {
+                                            text_signature(att.app_epoch, obs.focus_fingerprint, tc)
+                                        })
+                                    } else {
+                                        None
+                                    };
+                                    pending_key_read_deadline = None;
+                                    suppress_next_passive_echo = false;
+                                    seq = seq.saturating_add(1);
+                                    let adm = if obs.is_protected {
+                                        Admission::Protected
+                                    } else {
+                                        Admission::Ordinary
+                                    };
+                                    let _ = rt.handle_native_focus(
+                                        &att.app,
+                                        att.app_epoch,
+                                        att.subscription_id,
+                                        obs.focus_fingerprint,
+                                        seq,
+                                        now_ms,
+                                        adm,
+                                        obs.focus_event,
+                                    );
+                                    if !obs.is_protected {
+                                        let _ = rt
+                                            .lifecycle_mut()
+                                            .input_safety_mut()
+                                            .admit_verified_windows_focus(
+                                                att.app.pid,
+                                                att.app.launch_epoch_ms,
+                                                obs.fg_hwnd_raw,
+                                                obs.focus_hwnd_raw,
+                                            );
+                                    }
+                                } else if !obs.is_protected {
+                                    if let Some(tc) = obs.text {
+                                        let tsig = text_signature(
+                                            att.app_epoch,
+                                            obs.focus_fingerprint,
+                                            &tc,
+                                        );
+                                        if last_text_sig != Some(tsig) {
+                                            last_text_sig = Some(tsig);
+                                            let after_key = pending_key_read_deadline
+                                                .is_some_and(|dl| Instant::now() <= dl)
+                                                || suppress_next_passive_echo;
+                                            pending_key_read_deadline = None;
+                                            suppress_next_passive_echo = false;
+                                            seq = seq.saturating_add(1);
+                                            let _ = rt.handle_native_text_context(
+                                                &att.app,
+                                                att.app_epoch,
+                                                att.subscription_id,
+                                                obs.focus_fingerprint,
+                                                seq,
+                                                now_ms,
+                                                Admission::Ordinary,
+                                                tc,
+                                                after_key,
+                                            );
+                                        }
+                                    }
+                                }
                             }
+                            Err(ScopedError::Protected) => {
+                                protected_flag.store(true, Ordering::Release);
+                                let _ = target_gate::revoke(TargetAuthority::ProtectedFailOpen);
+                                last_focus_sig = None;
+                                last_text_sig = None;
+                                pending_key_read_deadline = None;
+                                suppress_next_passive_echo = false;
+                            }
+                            Err(_) => {}
                         }
+                    } else {
+                        protected_flag.store(false, Ordering::Release);
+                        last_focus_sig = None;
+                        last_text_sig = None;
+                        in_menu_mode = false;
                     }
                     while let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
                         let _ = rt.on_speech_callback(cb);
                     }
-                    thread::sleep(Duration::from_millis(25));
+                    thread::sleep(Duration::from_millis(20));
                 }
 
+                if let Some(mut hook) = keyboard_hook.take() {
+                    let _ = hook.stop();
+                }
                 if wedge_ms > 0 && em_clone.load(Ordering::Acquire) {
                     thread::sleep(Duration::from_millis(wedge_ms.min(2000)));
                 }
@@ -563,6 +1007,7 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
     }
 
     fn emergency_stop(&mut self) -> String {
+        self.cancel_pending_test_voice();
         if let Some(mut worker) = self.active.take() {
             // Immediate lock-free recovery BEFORE waiting on any wedged worker:
             worker.emergency_flag.store(true, Ordering::Release);
@@ -838,6 +1283,7 @@ pub(crate) fn run_headless_check() -> i32 {
                         .controls
                         .iter()
                         .any(|c| c.id == "runtime.recheck_readiness")
+                    && dialog.controls.iter().any(|c| c.id == "runtime.test_voice")
                     && dialog
                         .controls
                         .iter()
@@ -864,6 +1310,7 @@ pub(crate) fn run_headless_check() -> i32 {
                     "runtime.stop_session",
                     "runtime.emergency_stop",
                     "runtime.recheck_readiness",
+                    "runtime.test_voice",
                     "voice.default_local",
                     "voice.rate",
                     "voice.volume",
@@ -888,6 +1335,13 @@ pub(crate) fn run_headless_check() -> i32 {
             });
             let stays_off_after_recheck =
                 !ctrl.runtime_state().is_some_and(|s| s.is_active()) && !owner_reg.is_owned();
+            let _ = ctrl.event(&FromUi::DialogPressed {
+                id: 1,
+                control: "runtime.test_voice".into(),
+            });
+            let test_voice_ok = ctrl.status_text().contains("Voice test verified")
+                && !ctrl.runtime_state().is_some_and(|s| s.is_active())
+                && !owner_reg.is_owned();
 
             if desktop_ok {
                 let _ = ctrl.event(&FromUi::DialogPressed {
@@ -917,12 +1371,13 @@ pub(crate) fn run_headless_check() -> i32 {
                     && target_gate::current() != TargetAuthority::Admitted;
                 runtime_control_ok = starts_off
                     && stays_off_after_recheck
+                    && test_voice_ok
                     && active_owned
                     && stopped_released
                     && emergency_released;
                 live_runtime_ok = runtime_control_ok;
             } else {
-                runtime_control_ok = starts_off && stays_off_after_recheck;
+                runtime_control_ok = starts_off && stays_off_after_recheck && test_voice_ok;
                 live_runtime_ok = true;
             }
 

@@ -43,7 +43,7 @@ use okur_runtime::settings_controller::{
 };
 use okur_runtime::speech::multilingual::{
     canonical_multilingual_settings, resolve_with_safe_fallback, Admission, Availability,
-    OwnedCatalogVoice,
+    MultilingualSpeechPipeline, OwnedCatalogVoice, SpeechKind,
 };
 use okur_runtime::SessionGate;
 use okur_ui_model::{decode, encode, ControlKind, FromUi, ToUi, Value};
@@ -266,6 +266,30 @@ impl RuntimeSessionControlPort for LinuxLiveRuntimeControl {
         ))
     }
 
+    fn test_voice(&mut self, settings: &Settings) -> Result<String, String> {
+        self.reap_finished_worker();
+        if self.active.is_some() {
+            return Err("Stop the active AllAloud Linux session before running Test Voice.".into());
+        }
+        let sink = LinuxSpeechDispatcherSink::new(self.speech_mode.clone(), true)
+            .map_err(|_| "Speech Dispatcher (SSIP) voice startup failed.".to_owned())?;
+        let gate = SessionGate::new(900_003);
+        let (mut pipe, _notices) =
+            MultilingualSpeechPipeline::new(sink, gate, settings.voice.clone(), true)
+                .map_err(|_| "No verified local Speech Dispatcher voice available.".to_owned())?;
+        pipe.enqueue(
+            SpeechKind::Ordinary,
+            Admission::Ordinary,
+            "AllAloud voice ready.",
+            &[],
+            &[],
+            None,
+            true,
+        )
+        .map_err(|_| "Speech Dispatcher voice test failed.".to_owned())?;
+        Ok("Voice test submitted cleanly via Speech Dispatcher.".into())
+    }
+
     fn start_bounded_test_session(&mut self, duration_secs: u64) -> Result<String, String> {
         self.start_with_settings(Some(duration_secs), &Settings::default())
     }
@@ -324,7 +348,7 @@ impl RuntimeSessionControlPort for LinuxLiveRuntimeControl {
         let st_clone = Arc::clone(&stopped_flag);
         let speech_mode = self.speech_mode.clone();
         let scope_pid = self.scope_pid;
-        let voice_settings = settings.voice.clone();
+        let initial_settings = settings.clone();
         let wedge_ms = self.wedge_teardown_ms;
 
         let handle = match thread::Builder::new()
@@ -366,7 +390,7 @@ impl RuntimeSessionControlPort for LinuxLiveRuntimeControl {
                     LinuxPerAppSubscriptions::new(ev_tx),
                     LinuxInputSafety::new(Arc::clone(&auth_clone)),
                     sink,
-                    voice_settings,
+                    initial_settings.voice.clone(),
                 ) {
                     Ok((rt, _notices)) => rt,
                     Err(_) => {
@@ -378,6 +402,7 @@ impl RuntimeSessionControlPort for LinuxLiveRuntimeControl {
                         return;
                     }
                 };
+                rt.set_typing_echo(initial_settings.typing_echo);
                 if rt.start().is_err() {
                     let _ = ready_tx.send(Err("NativeReaderRuntime failed to start.".into()));
                     st_clone.store(true, Ordering::Release);
@@ -408,7 +433,7 @@ impl RuntimeSessionControlPort for LinuxLiveRuntimeControl {
                                 return;
                             }
                             WorkerCommand::ReloadSettings(new_settings) => {
-                                let _ = rt.reload_settings(new_settings.voice);
+                                let _ = rt.reload_full_settings(&new_settings);
                             }
                         }
                     }
