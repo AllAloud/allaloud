@@ -60,6 +60,7 @@ const CTRL_READINESS_UNSUPPORTED: &str = "readiness.unsupported";
 const CTRL_ONBOARDING_GUIDE: &str = "onboarding.guide";
 const CTRL_ONBOARDING_REMOVE: &str = "onboarding.uninstall";
 const CTRL_ONBOARDING_RECHECK: &str = "runtime.recheck_readiness";
+const CTRL_SESSION_TEST_VOICE: &str = "runtime.test_voice";
 const CTRL_SESSION_STATE: &str = "runtime.session_state";
 const CTRL_SESSION_DURATION: &str = "runtime.session_duration";
 const CTRL_SESSION_START: &str = "runtime.start_test_session";
@@ -165,6 +166,11 @@ pub trait RuntimeSessionControlPort {
     }
     fn stop_session(&mut self) -> Result<String, String>;
     fn emergency_stop(&mut self) -> String;
+    /// Speak a short, one-shot local voice test utterance using the provided
+    /// draft settings without starting a global reading session or hook.
+    fn test_voice(&mut self, _settings: &Settings) -> Result<String, String> {
+        Err("Voice test is available only in the live AllAloud Control Center.".into())
+    }
     fn recheck_readiness(&mut self) -> Option<RuntimeReadinessSummary> {
         None
     }
@@ -544,12 +550,20 @@ impl CanonicalSettingsController {
                 .unwrap_or((Settings::default(), ProfileLoadStatus::CorruptPreserved)),
             None => (Settings::default(), ProfileLoadStatus::Fresh),
         };
+        let default_duration_idx = if runtime_control
+            .as_ref()
+            .is_some_and(|c| c.is_live_reader_runtime())
+        {
+            3
+        } else {
+            0
+        };
         let mut ctrl = Self {
             provider,
             catalog,
             readiness,
             runtime_control,
-            selected_duration_idx: 0,
+            selected_duration_idx: default_duration_idx,
             committed: settings.clone(),
             draft: settings,
             profile,
@@ -893,6 +907,12 @@ impl CanonicalSettingsController {
                 !active,
             ));
             controls.push(control(
+                CTRL_SESSION_TEST_VOICE,
+                "Test Voice",
+                ControlKind::Button { default: false },
+                !active && !matches!(st, RuntimeSessionControlState::Unavailable { .. }),
+            ));
+            controls.push(control(
                 CTRL_SESSION_START,
                 if is_live_beta {
                     "Start AllAloud Session"
@@ -1201,6 +1221,11 @@ impl CanonicalSettingsController {
             });
             msgs.push(ToUi::DialogEnable {
                 id,
+                control: CTRL_SESSION_TEST_VOICE.into(),
+                enabled: !active && !matches!(st, RuntimeSessionControlState::Unavailable { .. }),
+            });
+            msgs.push(ToUi::DialogEnable {
+                id,
                 control: CTRL_SESSION_START.into(),
                 enabled: can_start,
             });
@@ -1446,10 +1471,23 @@ impl CanonicalSettingsController {
                 self.status_messages(*id)
             }
             FromUi::DialogPressed { id, control }
+                if self.active == Some(*id) && control == CTRL_SESSION_TEST_VOICE =>
+            {
+                let settings_snapshot = self.draft.clone();
+                if let Some(ref mut rt_ctrl) = self.runtime_control {
+                    self.status = match rt_ctrl.test_voice(&settings_snapshot) {
+                        Ok(msg) | Err(msg) => msg,
+                    };
+                } else {
+                    self.status = "Voice test is unavailable in settings-only preview.".into();
+                }
+                self.status_messages(*id)
+            }
+            FromUi::DialogPressed { id, control }
                 if self.active == Some(*id) && control == CTRL_SESSION_START =>
             {
                 let secs = self.selected_duration_secs();
-                let settings_snapshot = self.committed.clone();
+                let settings_snapshot = self.draft.clone();
                 if let Some(ref mut rt_ctrl) = self.runtime_control {
                     self.status = match rt_ctrl.start_with_settings(secs, &settings_snapshot) {
                         Ok(msg) | Err(msg) => msg,
@@ -1999,5 +2037,95 @@ mod tests {
             Some(RuntimeSessionControlState::EmergencyStopped)
         );
         assert!(!reg.is_owned());
+    }
+
+    struct MockLiveControl {
+        state: RuntimeSessionControlState,
+        last_duration: Option<Option<u64>>,
+        last_test_voice_rate: Option<i32>,
+    }
+
+    impl RuntimeSessionControlPort for MockLiveControl {
+        fn status(&self) -> RuntimeSessionControlState {
+            self.state.clone()
+        }
+        fn start_bounded_test_session(&mut self, duration_secs: u64) -> Result<String, String> {
+            self.start_with_settings(Some(duration_secs), &Settings::default())
+        }
+        fn start_with_settings(
+            &mut self,
+            duration_secs: Option<u64>,
+            _settings: &Settings,
+        ) -> Result<String, String> {
+            self.last_duration = Some(duration_secs);
+            self.state = RuntimeSessionControlState::TestSessionActive {
+                duration_secs: duration_secs.unwrap_or(0),
+                scope: "live".into(),
+            };
+            Ok("Started continuous".into())
+        }
+        fn stop_session(&mut self) -> Result<String, String> {
+            self.state = RuntimeSessionControlState::StoppedCleanly;
+            Ok("Stopped".into())
+        }
+        fn emergency_stop(&mut self) -> String {
+            self.state = RuntimeSessionControlState::EmergencyStopped;
+            "Emergency".into()
+        }
+        fn test_voice(&mut self, settings: &Settings) -> Result<String, String> {
+            self.last_test_voice_rate = Some(settings.voice.rate);
+            Ok(format!("Tested voice at rate {}", settings.voice.rate))
+        }
+        fn is_live_reader_runtime(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn live_control_center_defaults_to_continuous_and_exposes_test_voice() {
+        let mut ctrl = CanonicalSettingsController::with_readiness_and_control(
+            Provider::MacAvSpeech,
+            sample_catalog(Provider::MacAvSpeech),
+            None,
+            None,
+            Some(Box::new(MockLiveControl {
+                state: RuntimeSessionControlState::Inactive,
+                last_duration: None,
+                last_test_voice_rate: None,
+            })),
+        );
+        // Must still launch strictly OFF!
+        assert_eq!(
+            ctrl.runtime_state(),
+            Some(RuntimeSessionControlState::Inactive)
+        );
+        let Some(ToUi::DialogShow { dialog }) = ctrl.open() else {
+            return;
+        };
+        let dur = dialog
+            .controls
+            .iter()
+            .find(|c| c.id == CTRL_SESSION_DURATION);
+        assert!(matches!(
+            dur.map(|c| &c.kind),
+            Some(ControlKind::Choice { selected: 3, .. })
+        ));
+        assert!(dialog
+            .controls
+            .iter()
+            .any(|c| c.id == CTRL_SESSION_TEST_VOICE));
+        // Draft rate is passed directly to Test Voice before Apply.
+        ctrl.event(&change(1, "voice.rate", Value::Number(5)));
+        ctrl.event(&press(1, CTRL_SESSION_TEST_VOICE));
+        assert!(ctrl.status_text().contains("Tested voice at rate 5"));
+        // Starting without touching duration starts Continuous (duration_secs == 0).
+        ctrl.event(&press(1, CTRL_SESSION_START));
+        assert_eq!(
+            ctrl.runtime_state(),
+            Some(RuntimeSessionControlState::TestSessionActive {
+                duration_secs: 0,
+                scope: "live".into(),
+            })
+        );
     }
 }

@@ -17,9 +17,9 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use okur_core::aom::{AomNode, Role};
-use okur_core::event::{AccessibilityEvent, FocusEvent};
+use okur_core::event::{AccessibilityEvent, FocusEvent, MenuEvent, TextContext};
 use okur_core::input::KeyEvent;
-use okur_core::settings::VoiceSettings;
+use okur_core::settings::{Settings, TypingEcho, VoiceSettings};
 use okur_core::speech::SpeechOutput;
 use okur_core::{ScreenReaderEngine, VirtualBuffer, VirtualCursor};
 
@@ -321,6 +321,7 @@ where
     semantic_dedup: SemanticDeduplicator,
     last_app_epoch: u64,
     last_doc_hash: Option<u64>,
+    last_native_text: Option<TextContext>,
     metrics: NativeRuntimeMetrics,
 }
 
@@ -369,6 +370,7 @@ where
                 semantic_dedup: SemanticDeduplicator::default(),
                 last_app_epoch: 0,
                 last_doc_hash: None,
+                last_native_text: None,
                 metrics: NativeRuntimeMetrics::default(),
             },
             notices,
@@ -421,6 +423,35 @@ where
         &self.metrics
     }
 
+    /// Update the active typing-echo policy on the single shared engine.
+    pub fn set_typing_echo(&mut self, echo: TypingEcho) {
+        self.engine.settings.typing_echo = echo;
+    }
+
+    /// Speak a concise session lifecycle status cue (e.g. `"AllAloud started"`
+    /// or `"AllAloud stopped"`) through the single speech owner even before a
+    /// foreground application has attached.
+    pub fn announce_session_status(&mut self, message: &str) -> EventDisposition {
+        if message.trim().is_empty() {
+            return EventDisposition::ProcessedMetadataOnly;
+        }
+        if self.lifecycle.gate().is_retired() {
+            return EventDisposition::DroppedInactiveState;
+        }
+        match self.lifecycle.speech_mut().enqueue(
+            SpeechKind::Ordinary,
+            Admission::Ordinary,
+            message,
+            &[],
+            &[],
+            None,
+            true,
+        ) {
+            Ok(_) => EventDisposition::ProcessedSpoken,
+            Err(_) => EventDisposition::SpeechFaulted,
+        }
+    }
+
     /// Poll global foreground discovery, permissions, and secure-input state.
     /// When the foreground app changes or suspends, clears stale engine state,
     /// invalidates Say All, and retires old virtual buffers immediately.
@@ -442,6 +473,7 @@ where
         self.bridge.clear();
         self.semantic_dedup.clear();
         self.last_doc_hash = None;
+        self.last_native_text = None;
         self.engine.forms_mode = false;
         self.engine.app_mode = okur_core::engine::AppMode::NativeControl;
         self.engine.cursor =
@@ -502,6 +534,7 @@ where
         }
         let _ = self.lifecycle.speech_mut().advance_source_revision();
         self.metrics.focus_events_handled = self.metrics.focus_events_handled.saturating_add(1);
+        self.last_native_text = event.text.clone();
 
         self.engine
             .handle_accessibility_event(&AccessibilityEvent::Focus(event));
@@ -514,6 +547,140 @@ where
             &[],
             &[],
         )
+    }
+
+    /// Handle a verified native menu-mode transition (menu bar open, popup menu
+    /// open/close, leaving menus) through the shared `ScreenReaderEngine`.
+    pub fn handle_native_menu_event(
+        &mut self,
+        app: &AppIdentity,
+        app_epoch: u64,
+        subscription_id: u64,
+        timestamp_ms: u64,
+        menu: MenuEvent,
+    ) -> EventDisposition {
+        self.sync_app_epoch();
+        let Some(att) = self.active_attachment().cloned() else {
+            self.metrics.stale_inputs_rejected =
+                self.metrics.stale_inputs_rejected.saturating_add(1);
+            return EventDisposition::DroppedInactiveState;
+        };
+        if app != &att.app || app_epoch != att.app_epoch || subscription_id != att.subscription_id {
+            self.metrics.stale_inputs_rejected =
+                self.metrics.stale_inputs_rejected.saturating_add(1);
+            return EventDisposition::DroppedStaleEpoch;
+        }
+        if self.say_all.is_active() {
+            self.say_all.cancel();
+            let _ = self.lifecycle.speech_mut().cancel_all();
+        }
+        self.engine
+            .handle_accessibility_event(&AccessibilityEvent::Menu(menu));
+        self.flush_engine_speech(
+            SpeechKind::Ordinary,
+            app_epoch,
+            0,
+            timestamp_ms,
+            timestamp_ms,
+            &[],
+            &[],
+        )
+    }
+
+    /// Handle a verified, pre-acquisition-checked `TextContext` update from the
+    /// currently focused native text editor (e.g. macOS TextEdit or Windows
+    /// Notepad). When `after_key` is true, routes through
+    /// `AccessibilityEvent::TextContext` so `ScreenReaderEngine` pairs it with
+    /// the pending edit key (character/word/line/selection/Backspace/Delete).
+    /// When `after_key` is false (e.g. no keyboard tap permission or mouse/IME
+    /// caret move), updates `FieldText` and synthesizes a concise passive diff
+    /// announcement without ever logging or speaking protected text.
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_native_text_context(
+        &mut self,
+        app: &AppIdentity,
+        app_epoch: u64,
+        subscription_id: u64,
+        target_fingerprint: u64,
+        caret_witness: u64,
+        timestamp_ms: u64,
+        admission: Admission,
+        context: TextContext,
+        after_key: bool,
+    ) -> EventDisposition {
+        self.sync_app_epoch();
+        let Some(att) = self.active_attachment().cloned() else {
+            self.metrics.stale_inputs_rejected =
+                self.metrics.stale_inputs_rejected.saturating_add(1);
+            return EventDisposition::DroppedInactiveState;
+        };
+        if app != &att.app || app_epoch != att.app_epoch || subscription_id != att.subscription_id {
+            self.metrics.stale_inputs_rejected =
+                self.metrics.stale_inputs_rejected.saturating_add(1);
+            return EventDisposition::DroppedStaleEpoch;
+        }
+        if admission != Admission::Ordinary {
+            self.metrics.protected_refusals = self.metrics.protected_refusals.saturating_add(1);
+            self.lifecycle.input_safety_mut().revoke_focus_fail_open();
+            self.clear_reading_context();
+            self.lifecycle.suspend_with(SuspendReason::ProtectedFocus);
+            return EventDisposition::DroppedProtected;
+        }
+
+        let prev = self.last_native_text.replace(context.clone());
+        if after_key {
+            self.engine
+                .handle_accessibility_event(&AccessibilityEvent::TextContext(context.clone()));
+            let disp = self.flush_engine_speech(
+                SpeechKind::KeyboardFeedback,
+                app_epoch,
+                target_fingerprint,
+                caret_witness,
+                timestamp_ms,
+                &[],
+                &[],
+            );
+            if disp == EventDisposition::ProcessedSpoken {
+                return disp;
+            }
+        } else {
+            self.engine
+                .handle_accessibility_event(&AccessibilityEvent::FieldText(context.clone()));
+        }
+
+        let Some(passive) = passive_text_diff_announcement(
+            prev.as_ref(),
+            &context,
+            self.engine.settings.typing_echo,
+            !after_key,
+        ) else {
+            return EventDisposition::ProcessedMetadataOnly;
+        };
+        if self.semantic_dedup.is_duplicate(
+            app_epoch,
+            target_fingerprint,
+            caret_witness,
+            &passive,
+            timestamp_ms,
+        ) {
+            self.metrics.semantic_duplicates_suppressed = self
+                .metrics
+                .semantic_duplicates_suppressed
+                .saturating_add(1);
+            return EventDisposition::Deduplicated;
+        }
+        match self.lifecycle.speech_mut().enqueue(
+            SpeechKind::KeyboardFeedback,
+            Admission::Ordinary,
+            &passive,
+            &[],
+            &[],
+            None,
+            true,
+        ) {
+            Ok(_) => EventDisposition::ProcessedSpoken,
+            Err(_) => EventDisposition::SpeechFaulted,
+        }
     }
 
     /// Load or refresh a verified, password-redacted web or document AOM tree
@@ -779,10 +946,16 @@ where
                     .lines
                     .partition_point(|l| l.end_offset < offset);
                 let total = self.engine.cursor.buffer.lines.len();
-                (start_idx..total)
+                let mut buf_lines: Vec<String> = (start_idx..total)
                     .filter_map(|i| self.engine.cursor.line_text(i))
                     .filter(|t| !t.trim().is_empty())
-                    .collect()
+                    .collect();
+                if buf_lines.is_empty() {
+                    if let Some(ref tc) = self.last_native_text {
+                        buf_lines = native_text_lines_from_caret(tc);
+                    }
+                }
+                buf_lines
             }
         };
         if lines.is_empty() {
@@ -872,6 +1045,15 @@ where
     ) -> Result<Vec<VoiceFallbackNotice>, LifecycleError> {
         self.say_all.cancel();
         self.lifecycle.reload_profile(settings)
+    }
+
+    /// Reload full canonical `Settings` live (voice profile AND typing echo).
+    pub fn reload_full_settings(
+        &mut self,
+        settings: &Settings,
+    ) -> Result<Vec<VoiceFallbackNotice>, LifecycleError> {
+        self.set_typing_echo(settings.typing_echo);
+        self.reload_settings(settings.voice.clone())
     }
 
     pub fn suspend_speech(&mut self) -> Result<(), crate::speech::multilingual::PipelineError> {
@@ -994,5 +1176,608 @@ pub fn upstream_metadata_event(
         content_fingerprint: target_fingerprint,
         announcement: None,
         interrupt: false,
+    }
+}
+
+fn line_index_at_caret(text: &str, caret: usize) -> usize {
+    let mut line_idx = 0usize;
+    let mut chars = text.chars().take(caret).peekable();
+    while let Some(c) = chars.next() {
+        if okur_core::editing::is_line_break(c) {
+            if c == '\r' && chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            line_idx = line_idx.saturating_add(1);
+        }
+    }
+    line_idx
+}
+
+fn native_text_lines_from_caret(tc: &TextContext) -> Vec<String> {
+    let start_line = line_index_at_caret(&tc.text, tc.caret);
+    okur_core::editing::text_lines(&tc.text)
+        .into_iter()
+        .skip(start_line)
+        .filter(|l| !l.trim().is_empty())
+        .collect()
+}
+
+fn extract_char_range(text: &str, start: usize, end: usize) -> String {
+    if end <= start {
+        return String::new();
+    }
+    text.chars()
+        .skip(start)
+        .take(end.saturating_sub(start))
+        .collect()
+}
+
+fn preceding_word(chars: &[char], before_idx: usize) -> Option<String> {
+    let mut end = before_idx.min(chars.len());
+    while end > 0
+        && chars
+            .get(end.saturating_sub(1))
+            .is_some_and(|c| c.is_whitespace())
+    {
+        end = end.saturating_sub(1);
+    }
+    let mut start = end;
+    while start > 0
+        && chars
+            .get(start.saturating_sub(1))
+            .is_some_and(|c| !c.is_whitespace())
+    {
+        start = start.saturating_sub(1);
+    }
+    if start < end {
+        let word: String = chars
+            .iter()
+            .skip(start)
+            .take(end.saturating_sub(start))
+            .collect();
+        Some(word)
+    } else {
+        None
+    }
+}
+
+/// Synthesize a concise, safe announcement when a focused ordinary text field's
+/// text, caret, or selection changes without an explicit engine `pending_edit`
+/// (for instance when keyboard interception is unavailable or caret moved by
+/// mouse/IME). Never called for protected controls.
+fn passive_text_diff_announcement(
+    prev: Option<&TextContext>,
+    curr: &TextContext,
+    typing_echo: TypingEcho,
+    allow_typing_echo: bool,
+) -> Option<String> {
+    let prev = prev?;
+    if curr.selection != prev.selection {
+        if let Some((start, end)) = curr.selection {
+            let selected = extract_char_range(&curr.text, start, end);
+            if !selected.is_empty() {
+                return Some(format!("{selected} selected"));
+            }
+        }
+    }
+
+    if curr.text == prev.text {
+        if curr.caret == prev.caret {
+            return None;
+        }
+        let prev_line = line_index_at_caret(&prev.text, prev.caret);
+        let curr_line = line_index_at_caret(&curr.text, curr.caret);
+        if curr_line != prev_line {
+            let lines = okur_core::editing::text_lines(&curr.text);
+            let line_text = lines.get(curr_line).map(String::as_str).unwrap_or("");
+            return Some(if line_text.trim().is_empty() {
+                "blank".to_owned()
+            } else {
+                line_text.to_owned()
+            });
+        }
+        let spoken_char = match curr.text.chars().nth(curr.caret) {
+            Some(ch) if !okur_core::editing::is_line_break(ch) => {
+                okur_core::pronounce::character(&ch.to_string())
+            }
+            _ => "blank".to_owned(),
+        };
+        return Some(spoken_char);
+    }
+
+    let prev_chars: Vec<char> = prev.text.chars().collect();
+    let curr_chars: Vec<char> = curr.text.chars().collect();
+    if curr_chars.len().saturating_add(1) == prev_chars.len() {
+        let deleted = prev_chars
+            .get(curr.caret)
+            .copied()
+            .or_else(|| prev_chars.last().copied())?;
+        return Some(if okur_core::editing::is_line_break(deleted) {
+            "blank".to_owned()
+        } else {
+            okur_core::pronounce::character(&deleted.to_string())
+        });
+    }
+    if allow_typing_echo && prev_chars.len().saturating_add(1) == curr_chars.len() {
+        let idx = curr.caret.saturating_sub(1);
+        let inserted = curr_chars.get(idx).copied()?;
+        if inserted.is_whitespace() && matches!(typing_echo, TypingEcho::Words | TypingEcho::Both) {
+            if let Some(word) = preceding_word(&curr_chars, idx) {
+                return Some(word);
+            }
+        }
+        if matches!(typing_echo, TypingEcho::Characters | TypingEcho::Both) {
+            return Some(if okur_core::editing::is_line_break(inserted) {
+                "enter".to_owned()
+            } else {
+                okur_core::pronounce::character(&inserted.to_string())
+            });
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lifecycle::{InputSafetyPort, LifecycleFailure, PerAppSubscriptionPort};
+    use crate::speech::multilingual::{Availability, OwnedCatalogVoice, SinkError, VerifiedTuning};
+    use okur_core::input::{Key, Modifiers};
+    use okur_core::settings::multilingual::Provider;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct TestDiscovery {
+        app: Option<AppIdentity>,
+    }
+
+    impl ForegroundDiscoveryPort for TestDiscovery {
+        fn current_foreground(&mut self) -> Result<Option<AppIdentity>, LifecycleFailure> {
+            Ok(self.app.clone())
+        }
+        fn permissions_granted(&self) -> bool {
+            true
+        }
+        fn secure_input_or_desktop_active(&self) -> bool {
+            false
+        }
+    }
+
+    #[derive(Default)]
+    struct TestSubs {
+        next_id: u64,
+    }
+
+    impl PerAppSubscriptionPort for TestSubs {
+        fn attach(&mut self, _app: &AppIdentity, _app_epoch: u64) -> Result<u64, LifecycleFailure> {
+            self.next_id = self.next_id.saturating_add(1);
+            Ok(self.next_id)
+        }
+        fn retire(&mut self, _subscription_id: u64) -> Result<(), LifecycleFailure> {
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct TestSafety {
+        fail_open: Arc<AtomicBool>,
+    }
+
+    impl InputSafetyPort for TestSafety {
+        fn admit_app(
+            &mut self,
+            _app: &AppIdentity,
+            _app_epoch: u64,
+            _target_generation: u64,
+        ) -> bool {
+            self.fail_open.store(false, Ordering::Release);
+            true
+        }
+        fn admit_verified_focus(
+            &mut self,
+            _app: &AppIdentity,
+            _app_epoch: u64,
+            _target_generation: u64,
+            target_fingerprint: u64,
+        ) -> bool {
+            let admitted = target_fingerprint != 0;
+            self.fail_open.store(!admitted, Ordering::Release);
+            admitted
+        }
+        fn revoke_fail_open(&mut self) {
+            self.fail_open.store(true, Ordering::Release);
+        }
+        fn is_fail_open(&self) -> bool {
+            self.fail_open.load(Ordering::Acquire)
+        }
+    }
+
+    struct RecordingSink {
+        spoken: Vec<String>,
+        cancels: u64,
+        next_utt: u64,
+    }
+
+    impl RecordingSink {
+        fn new() -> Self {
+            Self {
+                spoken: Vec::new(),
+                cancels: 0,
+                next_utt: 0,
+            }
+        }
+    }
+
+    impl NativeSpeechSink for RecordingSink {
+        fn provider(&self) -> Provider {
+            Provider::MacAvSpeech
+        }
+        fn catalog(&self) -> Vec<OwnedCatalogVoice> {
+            vec![OwnedCatalogVoice {
+                provider: Provider::MacAvSpeech,
+                opaque_id: "en-local".into(),
+                display_name: "Samantha".into(),
+                language_tag: Some("en-US".into()),
+                availability: Availability::VerifiedInstalledLocal,
+                is_novelty: false,
+            }]
+        }
+        fn select_and_verify(
+            &mut self,
+            voice_id: &str,
+            rate: i16,
+            volume: u16,
+        ) -> Result<VerifiedTuning, SinkError> {
+            Ok(VerifiedTuning {
+                provider: Provider::MacAvSpeech,
+                voice_id: voice_id.to_owned(),
+                applied_rate: rate,
+                applied_volume: volume,
+            })
+        }
+        fn submit(
+            &mut self,
+            text: &str,
+            _voice_id: &str,
+            _rate: i16,
+            _volume: u16,
+            _interrupt: bool,
+            _output_epoch: u64,
+            _mark: Option<u64>,
+        ) -> Result<u64, SinkError> {
+            self.spoken.push(text.to_owned());
+            self.next_utt = self.next_utt.saturating_add(1);
+            Ok(self.next_utt)
+        }
+        fn cancel_active(&mut self) -> Result<(), SinkError> {
+            self.cancels = self.cancels.saturating_add(1);
+            Ok(())
+        }
+        fn is_busy(&self) -> bool {
+            false
+        }
+    }
+
+    fn make_runtime(
+        app: Option<AppIdentity>,
+    ) -> Result<
+        NativeReaderRuntime<TestDiscovery, TestSubs, TestSafety, RecordingSink>,
+        LifecycleError,
+    > {
+        let policy = DailyLifecyclePolicy {
+            opt_in_enabled: true,
+            ..DailyLifecyclePolicy::default()
+        };
+        let (mut rt, _) = NativeReaderRuntime::new(
+            policy,
+            SessionOwnerRegistry::new(),
+            SessionGate::new(1),
+            TestDiscovery { app },
+            TestSubs::default(),
+            TestSafety::default(),
+            RecordingSink::new(),
+            VoiceSettings::default(),
+        )?;
+        rt.start()?;
+        Ok(rt)
+    }
+
+    fn sample_app() -> AppIdentity {
+        AppIdentity {
+            pid: 4242,
+            launch_epoch_ms: 1000,
+            app_id: "TextEdit".into(),
+        }
+    }
+
+    #[test]
+    fn session_status_speaks_without_app_and_stops_after_retire() -> Result<(), LifecycleError> {
+        let mut rt = make_runtime(None)?;
+        assert_eq!(
+            rt.announce_session_status("AllAloud started"),
+            EventDisposition::ProcessedSpoken
+        );
+        assert!(rt
+            .speech()
+            .sink()
+            .spoken
+            .iter()
+            .any(|s| s.contains("AllAloud started")));
+        rt.stop_normal()?;
+        assert_eq!(
+            rt.announce_session_status("Should not speak"),
+            EventDisposition::DroppedInactiveState
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn interactive_menu_and_text_editor_flow_speaks_all_steps_and_silences_passwords(
+    ) -> Result<(), LifecycleError> {
+        let mut rt = make_runtime(Some(sample_app()))?;
+        rt.poll_environment();
+        let Some(att) = rt.active_attachment().cloned() else {
+            return Err(LifecycleError::InvalidStateTransition);
+        };
+
+        // 1. Navigate into application menu bar and submenu item.
+        assert!(matches!(
+            rt.handle_native_menu_event(
+                &att.app,
+                att.app_epoch,
+                att.subscription_id,
+                10,
+                MenuEvent::Start { launcher: false },
+            ),
+            EventDisposition::ProcessedMetadataOnly | EventDisposition::ProcessedSpoken
+        ));
+        let mut file_item = FocusEvent::new(Role::MenuItem).with_name("File");
+        file_item.in_menu_bar = true;
+        assert_eq!(
+            rt.handle_native_focus(
+                &att.app,
+                att.app_epoch,
+                att.subscription_id,
+                101,
+                1,
+                20,
+                Admission::Ordinary,
+                file_item,
+            ),
+            EventDisposition::ProcessedSpoken
+        );
+        let mut save_item = FocusEvent::new(Role::MenuItem).with_name("Save");
+        save_item.in_menu = true;
+        assert_eq!(
+            rt.handle_native_focus(
+                &att.app,
+                att.app_epoch,
+                att.subscription_id,
+                102,
+                2,
+                30,
+                Admission::Ordinary,
+                save_item,
+            ),
+            EventDisposition::ProcessedSpoken
+        );
+        let _ = rt.handle_native_menu_event(
+            &att.app,
+            att.app_epoch,
+            att.subscription_id,
+            40,
+            MenuEvent::End,
+        );
+        assert!(rt.speech().sink().spoken.iter().any(|s| s.contains("File")));
+        assert!(rt.speech().sink().spoken.iter().any(|s| s.contains("Save")));
+
+        // 2. Focus TextEdit / Notepad document with two lines.
+        rt.set_typing_echo(TypingEcho::Characters);
+        let initial_tc = TextContext {
+            text: "Hello\nWorld".into(),
+            caret: 0,
+            selection: None,
+            font: None,
+            word: None,
+            misspelled: Vec::new(),
+            structure: None,
+            line: None,
+        };
+        let mut edit_focus = FocusEvent::new(Role::Edit).with_name("Untitled");
+        edit_focus.multi_line = true;
+        edit_focus.text = Some(initial_tc);
+        assert_eq!(
+            rt.handle_native_focus(
+                &att.app,
+                att.app_epoch,
+                att.subscription_id,
+                200,
+                3,
+                50,
+                Admission::Ordinary,
+                edit_focus,
+            ),
+            EventDisposition::ProcessedSpoken
+        );
+
+        // 3. Type 'A' (typing echo speaks "a", pass-through consumed=false).
+        let mut type_a = KeyEvent::new(Key::Alpha('A'), Modifiers::default(), true);
+        type_a.time_ms = 60;
+        type_a.text = Some('a');
+        let out = rt.handle_key_command_with_decision(
+            att.app_epoch,
+            att.target_generation,
+            200,
+            4,
+            &type_a,
+        );
+        assert!(!out.consumed);
+        assert_eq!(out.disposition, EventDisposition::ProcessedSpoken);
+
+        // 4. Right arrow -> character at caret ('e').
+        let mut right = KeyEvent::new(Key::RightArrow, Modifiers::default(), true);
+        right.time_ms = 70;
+        let _ = rt.handle_key_command_with_decision(
+            att.app_epoch,
+            att.target_generation,
+            200,
+            5,
+            &right,
+        );
+        let after_right = TextContext {
+            text: "Hello\nWorld".into(),
+            caret: 1,
+            selection: None,
+            font: None,
+            word: None,
+            misspelled: Vec::new(),
+            structure: None,
+            line: None,
+        };
+        assert_eq!(
+            rt.handle_native_text_context(
+                &att.app,
+                att.app_epoch,
+                att.subscription_id,
+                200,
+                6,
+                75,
+                Admission::Ordinary,
+                after_right,
+                true,
+            ),
+            EventDisposition::ProcessedSpoken
+        );
+        assert!(rt.speech().sink().spoken.last().is_some_and(|s| s == "e"));
+
+        // 5. Passive line move without key hook (after_key = false) speaks "World".
+        let down_passive = TextContext {
+            text: "Hello\nWorld".into(),
+            caret: 6,
+            selection: None,
+            font: None,
+            word: None,
+            misspelled: Vec::new(),
+            structure: None,
+            line: None,
+        };
+        assert_eq!(
+            rt.handle_native_text_context(
+                &att.app,
+                att.app_epoch,
+                att.subscription_id,
+                200,
+                7,
+                90,
+                Admission::Ordinary,
+                down_passive,
+                false,
+            ),
+            EventDisposition::ProcessedSpoken
+        );
+        assert!(rt
+            .speech()
+            .sink()
+            .spoken
+            .last()
+            .is_some_and(|s| s.contains("World")));
+
+        // 6. Passive selection without key hook speaks "World selected".
+        let sel_passive = TextContext {
+            text: "Hello\nWorld".into(),
+            caret: 11,
+            selection: Some((6, 11)),
+            font: None,
+            word: None,
+            misspelled: Vec::new(),
+            structure: None,
+            line: None,
+        };
+        assert_eq!(
+            rt.handle_native_text_context(
+                &att.app,
+                att.app_epoch,
+                att.subscription_id,
+                200,
+                8,
+                100,
+                Admission::Ordinary,
+                sel_passive,
+                false,
+            ),
+            EventDisposition::ProcessedSpoken
+        );
+        assert!(rt
+            .speech()
+            .sink()
+            .spoken
+            .last()
+            .is_some_and(|s| s.contains("World selected")));
+
+        // 7. Say All over native editor reads lines starting at caret, Control cancels.
+        let cancels_before = rt.speech().sink().cancels;
+        assert_eq!(
+            rt.start_say_all(att.app_epoch, None),
+            EventDisposition::ProcessedSpoken
+        );
+        let mut ctrl_key = KeyEvent::new(Key::Control, Modifiers::default(), true);
+        ctrl_key.time_ms = 110;
+        let ctrl_out = rt.handle_key_command_with_decision(
+            att.app_epoch,
+            att.target_generation,
+            200,
+            9,
+            &ctrl_key,
+        );
+        assert!(!ctrl_out.consumed);
+        assert!(rt.speech().sink().cancels > cancels_before);
+
+        // 8. Protected password focus immediately silences and refuses text/echo.
+        let spoken_before = rt.speech().sink().spoken.len();
+        let mut pw = FocusEvent::new(Role::Edit).with_name("Password");
+        pw.password = true;
+        assert_eq!(
+            rt.handle_native_focus(
+                &att.app,
+                att.app_epoch,
+                att.subscription_id,
+                300,
+                10,
+                120,
+                Admission::Protected,
+                pw,
+            ),
+            EventDisposition::DroppedProtected
+        );
+        assert_eq!(
+            rt.handle_native_text_context(
+                &att.app,
+                att.app_epoch,
+                att.subscription_id,
+                300,
+                11,
+                130,
+                Admission::Protected,
+                TextContext {
+                    text: "SuperSecretCanary!".into(),
+                    caret: 18,
+                    selection: None,
+                    font: None,
+                    word: None,
+                    misspelled: Vec::new(),
+                    structure: None,
+                    line: None,
+                },
+                false,
+            ),
+            EventDisposition::DroppedInactiveState
+        );
+        assert_eq!(rt.speech().sink().spoken.len(), spoken_before);
+        assert!(!rt
+            .speech()
+            .sink()
+            .spoken
+            .iter()
+            .any(|s| s.contains("SuperSecretCanary")));
+        Ok(())
     }
 }
