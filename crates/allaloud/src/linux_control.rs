@@ -1643,6 +1643,50 @@ mod productivity_tests {
             .status()
             .map_err(|e| e.to_string())?;
         assert!(activate.success());
+        // A bare foreground WebKit window has no AT-SPI focused accessible.
+        // Establish actual DOM focus with ordinary user keyboard navigation
+        // before asking the production owner to admit it.
+        let client = AtspiBusClient::connect()?;
+        let focus_by_tab = |key: &str, role: u32| -> Result<_, String> {
+            let mut last = String::new();
+            for _ in 0..6 {
+                if !Command::new("xdotool")
+                    .args(["key", key])
+                    .status()
+                    .map_err(|e| e.to_string())?
+                    .success()
+                {
+                    return Err("fixture Tab failed".into());
+                }
+                thread::sleep(Duration::from_millis(100));
+                match client.find_focused_in_pid(pid, epoch, 256) {
+                    Ok(Some(f)) if f.role_num == role => return Ok(f),
+                    Ok(Some(f)) => last = format!("unexpected focus role {}", f.role_num),
+                    Ok(None) => last = "no actual focus".into(),
+                    Err(e) => last = e,
+                }
+            }
+            Err(format!("fixture role {role} not focused: {last}"))
+        };
+        let focus = focus_by_tab("Tab", 88)?;
+        assert_eq!(focus.sensitivity, AtspiSensitivity::Ordinary);
+        let focus_start = Instant::now();
+        assert!(client.still_ordinary_focused(&focus.bus_name, &focus.object_path, pid, epoch));
+        println!(
+            "exact_fixture_focus_validation_us={}",
+            focus_start.elapsed().as_micros()
+        );
+        // The WebKit document/scroll pane may still claim FOCUSED when the
+        // nested password has real focus. Prove the former ordinary bound
+        // identity cannot authorize capture, and no password fields were read.
+        let pw = focus_by_tab("Tab", 40)?;
+        assert_eq!(pw.sensitivity, AtspiSensitivity::Protected);
+        assert!(pw.name.is_none() && pw.text.is_none() && pw.value.is_none());
+        assert!(!client.still_ordinary_focused(&focus.bus_name, &focus.object_path, pid, epoch));
+        assert!(!client.still_ordinary_focused(&pw.bus_name, &pw.object_path, pid, epoch));
+        let focus = focus_by_tab("shift+Tab", 88)?;
+        assert_eq!(focus.sensitivity, AtspiSensitivity::Ordinary);
+        assert!(client.still_ordinary_focused(&focus.bus_name, &focus.object_path, pid, epoch));
         let registry = SessionOwnerRegistry::new();
         let mut owner = LinuxLiveRuntimeControl::new(
             "Owned WebKit fixture",

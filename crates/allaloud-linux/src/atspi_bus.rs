@@ -11,7 +11,7 @@
 //! object attributes when text-like) BEFORE ever invoking `Name`,
 //! `Description`, `Text`, or `Value`.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use allaloud_core::aom::{AomNode, Role as AomRole};
@@ -29,6 +29,28 @@ use zbus::zvariant::OwnedObjectPath;
 /// Bounded per-call timeout on D-Bus session and AT-SPI2 connections so a
 /// hung application never wedges the reader or emergency stop path.
 pub const ATSPI_METHOD_TIMEOUT: Duration = Duration::from_millis(1500);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FocusCandidate {
+    bus: String,
+    path: String,
+    sensitivity: AtspiSensitivity,
+}
+
+/// A selected deepest child can replace its focused ancestor, never a
+/// different focused sibling. Ambiguous branches are not keyboard authority.
+fn merge_focused_branches(
+    selected: &mut Option<FocusCandidate>,
+    other: Option<FocusCandidate>,
+) -> Result<(), String> {
+    if let Some(other) = other {
+        if selected.is_some() {
+            return Err("ambiguous focused AT-SPI branches".into());
+        }
+        *selected = Some(other);
+    }
+    Ok(())
+}
 
 /// Default node cap for bounded AT-SPI2 subtree and document reads.
 pub const DEFAULT_MAX_TREE_NODES: usize = 2_500;
@@ -401,22 +423,22 @@ impl AtspiBusClient {
             .unwrap_or_default()
     }
 
+    fn try_get_children(&self, bus: &str, path: &str) -> Option<Vec<(String, String)>> {
+        let proxy = self.proxy(bus, path, "org.a11y.atspi.Accessible").ok()?;
+        let reply = proxy.call_method("GetChildren", &()).ok()?;
+        let raw = reply
+            .body()
+            .deserialize::<Vec<(String, OwnedObjectPath)>>()
+            .ok()?;
+        Some(
+            raw.into_iter()
+                .map(|(b, p)| (if b.is_empty() { bus.to_owned() } else { b }, p.to_string()))
+                .collect(),
+        )
+    }
+
     fn get_children(&self, bus: &str, path: &str) -> Vec<(String, String)> {
-        let Ok(proxy) = self.proxy(bus, path, "org.a11y.atspi.Accessible") else {
-            return Vec::new();
-        };
-        let Ok(reply) = proxy.call_method("GetChildren", &()) else {
-            return Vec::new();
-        };
-        let Ok(raw) = reply.body().deserialize::<Vec<(String, OwnedObjectPath)>>() else {
-            return Vec::new();
-        };
-        raw.into_iter()
-            .map(|(b, p)| {
-                let child_bus = if b.is_empty() { bus.to_owned() } else { b };
-                (child_bus, p.to_string())
-            })
-            .collect()
+        self.try_get_children(bus, path).unwrap_or_default()
     }
 
     /// Strict two-phase pre-read inspection of a single AT-SPI2 object.
@@ -571,27 +593,16 @@ impl AtspiBusClient {
         })
     }
 
-    /// Key admission reads only metadata of the already identified target.
-    /// A focus move inside the same X11 window must never authorize capture.
+    /// Resolve the same deepest, unambiguous focused object using only
+    /// metadata before consuming a key. A focused ancestor is insufficient:
+    /// WebKit can mark the scroll pane, document and password simultaneously.
     pub fn still_ordinary_focused(&self, bus: &str, path: &str, pid: u32, epoch: u64) -> bool {
-        if process_launch_epoch_ms(pid) != Some(epoch) {
-            return false;
-        }
-        let role = self.get_role(bus, path);
-        let name = self.get_role_name(bus, path, role).unwrap_or_default();
-        let bits = self.get_state_bits(bus, path);
-        if !bits.is_some_and(|b| has_bit(b, state::FOCUSED)) {
-            return false;
-        }
-        let attrs = if should_check_privacy_attributes(role, Some(&name))
-            || bits.is_some_and(|b| has_bit(b, state::EDITABLE))
-        {
-            self.get_attributes(bus, path)
-        } else {
-            None
-        };
-        classify_atspi_pre_read(role, Some(&name), bits, attrs.as_ref())
-            == AtspiSensitivity::Ordinary
+        self.find_focus_candidate(pid, epoch, 256)
+            .ok()
+            .flatten()
+            .is_some_and(|f| {
+                f.bus == bus && f.path == path && f.sensitivity == AtspiSensitivity::Ordinary
+            })
     }
 
     /// Find an actual document ancestor of the admitted focused object using
@@ -612,6 +623,7 @@ impl AtspiBusClient {
                 "document web" | "document frame" | "document text"
             ) {
                 document = Some((bus.clone(), path.clone()));
+                break;
             }
             if path == APP_ROOT_PATH {
                 break;
@@ -640,52 +652,123 @@ impl AtspiBusClient {
         document
     }
 
-    /// Locate the currently focused AT-SPI2 control inside `pid` via a bounded
-    /// breadth-first walk checking ONLY `GetState` for `FOCUSED` before running
-    /// two-phase `inspect_object_pre_read`.
+    /// Traverse only metadata, bounded by nodes and depth. A provider may
+    /// mark both a document and its actual focused child. The unique deepest
+    /// child is authoritative, including a protected child. No content is read
+    /// until the entire visited focus tree establishes a unique candidate.
+    fn scan_focus_branch(
+        &self,
+        bus: &str,
+        path: &str,
+        remaining: &mut usize,
+        depth: usize,
+        seen: &mut HashSet<(String, String)>,
+    ) -> Result<Option<FocusCandidate>, String> {
+        if *remaining == 0 || depth > 64 || !seen.insert((bus.to_owned(), path.to_owned())) {
+            return Err("focus tree exceeds bounds or repeats an object".into());
+        }
+        *remaining -= 1;
+        let bits = self
+            .get_state_bits(bus, path)
+            .ok_or("missing focus state")?;
+        // Child-list and state are metadata. A confirmed unfocused leaf
+        // cannot be a focus candidate or conceal another focus, so avoid
+        // redundant role/attribute round trips there. Never descend until
+        // the parent's ordinary sensitivity has been established.
+        let focused = has_bit(bits, state::FOCUSED);
+        let children = if focused {
+            None
+        } else {
+            let children = self
+                .try_get_children(bus, path)
+                .ok_or("unreadable focus children")?;
+            if children.is_empty() {
+                return Ok(None);
+            }
+            Some(children)
+        };
+        let role = self.get_role(bus, path);
+        let name = self.get_role_name(bus, path, role).unwrap_or_default();
+        let attrs = (should_check_privacy_attributes(role, Some(&name))
+            || has_bit(bits, state::EDITABLE))
+        .then(|| self.get_attributes(bus, path))
+        .flatten();
+        let sensitivity = classify_atspi_pre_read(role, Some(&name), Some(bits), attrs.as_ref());
+        let own = has_bit(bits, state::FOCUSED).then(|| FocusCandidate {
+            bus: bus.to_owned(),
+            path: path.to_owned(),
+            sensitivity,
+        });
+        // Never descend into protected or ambiguous content. Unknown ancestry
+        // cannot establish unambiguous focus, even if another node is marked.
+        if sensitivity == AtspiSensitivity::Unknown {
+            return Err("unknown focus ancestry".into());
+        }
+        if sensitivity == AtspiSensitivity::Protected {
+            // An unfocused protected container can conceal a focused
+            // descendant. Do not descend, and do not let a different ordinary
+            // ancestor/sibling become keyboard authority on that uncertainty.
+            // Unfocused childless nodes already returned above.
+            return own
+                .map(Some)
+                .ok_or_else(|| "protected focus ancestry".into());
+        }
+        let children = match children {
+            Some(children) => children,
+            None => self
+                .try_get_children(bus, path)
+                .ok_or("unreadable focus children")?,
+        };
+        let mut descendant = None;
+        for (cbus, cpath) in children {
+            merge_focused_branches(
+                &mut descendant,
+                self.scan_focus_branch(&cbus, &cpath, remaining, depth + 1, seen)?,
+            )?;
+        }
+        Ok(descendant.or(own))
+    }
+
+    fn find_focus_candidate(
+        &self,
+        pid: u32,
+        epoch: u64,
+        max_nodes: usize,
+    ) -> Result<Option<FocusCandidate>, String> {
+        if process_launch_epoch_ms(pid) != Some(epoch) {
+            return Err("target process incarnation mismatch".into());
+        }
+        let mut remaining = max_nodes.clamp(1, 5_000);
+        let mut seen = HashSet::new();
+        let mut candidate = None;
+        for app in self.find_apps_by_pid(pid)? {
+            merge_focused_branches(
+                &mut candidate,
+                self.scan_focus_branch(&app.bus_name, APP_ROOT_PATH, &mut remaining, 0, &mut seen)?,
+            )?;
+        }
+        if process_launch_epoch_ms(pid) != Some(epoch) {
+            return Err("target process incarnation changed".into());
+        }
+        Ok(candidate)
+    }
+
+    /// Locate actual deepest focused native control, then run the strict
+    /// two-phase content admission only for that verified candidate.
     pub fn find_focused_in_pid(
         &self,
         pid: u32,
         launch_epoch_ms: u64,
         max_nodes: usize,
     ) -> Result<Option<SafeAtspiSnapshot>, String> {
-        let apps = self.find_apps_by_pid(pid)?;
-        if apps.is_empty() {
+        let Some(found) = self.find_focus_candidate(pid, launch_epoch_ms, max_nodes)? else {
+            return Ok(None);
+        };
+        let snap = self.inspect_object_pre_read(&found.bus, &found.path, pid, launch_epoch_ms)?;
+        if !has_bit(snap.state_bits, state::FOCUSED) || snap.sensitivity != found.sensitivity {
             return Ok(None);
         }
-        let limit = max_nodes.clamp(1, 5_000);
-        let mut visited = 0usize;
-        let mut queue = VecDeque::new();
-        for app in apps {
-            queue.push_back((app.bus_name, APP_ROOT_PATH.to_owned()));
-        }
-        while let Some((bus, path)) = queue.pop_front() {
-            if visited >= limit {
-                break;
-            }
-            visited += 1;
-            let bits = self.get_state_bits(&bus, &path);
-            if bits.is_some_and(|b| has_bit(b, state::FOCUSED)) {
-                return self
-                    .inspect_object_pre_read(&bus, &path, pid, launch_epoch_ms)
-                    .map(Some);
-            }
-            let role = self.get_role(&bus, &path);
-            let name = self.get_role_name(&bus, &path, role).unwrap_or_default();
-            let attrs = (should_check_privacy_attributes(role, Some(&name))
-                || bits.is_some_and(|b| has_bit(b, state::EDITABLE)))
-            .then(|| self.get_attributes(&bus, &path))
-            .flatten();
-            if classify_atspi_pre_read(role, Some(&name), bits, attrs.as_ref())
-                != AtspiSensitivity::Ordinary
-            {
-                continue;
-            }
-            for child in self.get_children(&bus, &path) {
-                queue.push_back(child);
-            }
-        }
-        Ok(None)
+        Ok(Some(snap))
     }
 
     /// Locate the first AT-SPI2 object in `pid` matching any role number in
@@ -1215,6 +1298,24 @@ pub fn verify_published_xa11y_linux(target_pid: u32) -> Xa11yUpstreamProbeReport
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focused_ancestor_never_masks_protected_child_or_ambiguous_branch() {
+        let ordinary = FocusCandidate {
+            bus: ":1.2".into(),
+            path: "/doc".into(),
+            sensitivity: AtspiSensitivity::Ordinary,
+        };
+        let protected = FocusCandidate {
+            bus: ":1.2".into(),
+            path: "/pw".into(),
+            sensitivity: AtspiSensitivity::Protected,
+        };
+        let mut child = None;
+        merge_focused_branches(&mut child, Some(protected.clone())).unwrap();
+        assert_eq!(child.clone().or(Some(ordinary.clone())), Some(protected));
+        assert!(merge_focused_branches(&mut child, Some(ordinary)).is_err());
+    }
 
     #[test]
     fn current_process_has_nonzero_incarnation_and_dead_pid_none() {

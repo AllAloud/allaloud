@@ -110,3 +110,45 @@ clippy with the exact hosted `-D warnings -D clippy::indexing_slicing
 1 intentionally ignored. Local full workspace GTK4 lint cannot build
 without system development package graphene-gobject-1.0; the hosted
 workspace gate is unchanged. No native runtime change or relaxed test.
+
+## Hosted browser semantics and protected focus incident (b9662874)
+
+Run 52909265189 passed 5/7 complete jobs. Both Linux runners (x64
+and ARM64) passed all earlier real native GTK/AT-SPI/PCM and recovery
+checks, exact WebKit source/Find/table/privacy/GTK tool/SSIP checks,
+and actual 80 live null-sink utterances (80 completed, raw live text
+records 0, bounded telemetry 64). The one remaining native step on
+both was production keyboard owner admission: the foreground bare
+WebKit window had no accessible marked FOCUSED.
+
+An independent owned WebKitGTK/Fluxbox Xvfb probe reproduced this.
+Actual Tab navigation produces simultaneous focused scrollpane (49),
+document (95), and link (88). Prior BFS returned the first ancestor
+rather than the actual deepest target. The corrected bounded
+metadata-only traversal resolves a unique deepest branch, rejects
+ambiguous sibling focus, unreadable/unknown ancestry, tree bounds,
+and stale process identity. Protected focused descendants are
+redacted; inaccessible protected containers cannot authorize other
+focus. A fresh metadata check precedes both keyboard consumption and
+command dispatch. Ordinary input passes through whenever admission
+is uncertain; content/speech/consumption fail closed. Confirmed
+unfocused childless nodes do not need redundant role/attribute calls.
+The fixture uses real Tab/Shift+Tab to navigate actual ordinary link,
+nested password, and back, verifies redaction and stale identity
+refusal, then invokes Insert+F6 through the real scoped owner.
+
+Local isolated Debian x64 WebKitGTK + Fluxbox + real Speech Dispatcher
+0.12 + PulseAudio private null sink: actual focus validation measured
+25.144 ms and the full cold Insert+F6 command to populated four-heading
+Elements List 1,137 ms; clean owner teardown. This is correctness
+evidence, not a claim of production interactive latency. The
+bounded scan and safe deadlines may refuse capture for large or
+ambiguous trees (no input trapping); further real large-document
+responsiveness qualification remains a separate follow-up. Physical
+audibility, other browsers and real Wayland are not qualified here.
+
+Final repeat after the conservative protected-container guard passed:
+22.179 ms exact metadata validation, 1,153 ms cold command to dialog,
+same four headings and protected/stale refusal. Linux native library
+13/13, strict portable + affected exact CI lint, formatting and
+OpenSpec passed. No production input or audio devices were involved.
