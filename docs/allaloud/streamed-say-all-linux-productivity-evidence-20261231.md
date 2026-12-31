@@ -100,3 +100,13 @@ ignored; runtime all-features 96 unit, 10 native lab, 1 performance,
 1 sustained-stress tests; strict affected Clippy, formatting and
 OpenSpec validation pass. Cross-platform exact hosted gates and the
 full scoped owner/real SSIP/browser workflow remain required.
+
+Workflow 52905466009 (62726ae3) failed six platform jobs uniformly
+at the stricter CI Clippy indexing lint on a new test-only assertion.
+Replace the unchecked child index with checked first-child access,
+retaining exactly the expected assertion. Local portable + affected
+clippy with the exact hosted `-D warnings -D clippy::indexing_slicing
+-D clippy::string_slice` flags passes, and Linux model remains 99 passing,
+1 intentionally ignored. Local full workspace GTK4 lint cannot build
+without system development package graphene-gobject-1.0; the hosted
+workspace gate is unchanged. No native runtime change or relaxed test.

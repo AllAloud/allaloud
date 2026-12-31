@@ -615,7 +615,10 @@ mod tests {
         let web = atspi_to_web(&parent);
         assert_ne!(web.role, WebRole::StaticText);
         assert_eq!(web.name, None);
-        assert_eq!(web.children[0].name.as_deref(), Some(text));
+        assert_eq!(
+            web.children.first().and_then(|child| child.name.as_deref()),
+            Some(text)
+        );
         let protected = AtspiNode {
             role: "password text".into(),
             text: Some(text.into()),
