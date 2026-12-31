@@ -132,7 +132,7 @@ enum WorkerCommand {
     StopNormal,
 }
 
-enum LinuxUiLoopEvent {
+pub(crate) enum LinuxUiLoopEvent {
     UiFromChild(FromUi),
     WorkerToUi(ToUi),
     #[allow(dead_code)]

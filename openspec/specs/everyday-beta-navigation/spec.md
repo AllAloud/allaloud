@@ -1,7 +1,7 @@
 # everyday-beta-navigation Specification
 
 ## Purpose
-TBD - created by archiving change qualify-everyday-screen-reader-beta. Update Purpose after archive.
+Defines everyday screen-reader object review, browser Browse/Forms navigation, live regions, event-driven runtime loops, and accessible Control Center command discovery on macOS and Windows.
 
 ## Requirements
 

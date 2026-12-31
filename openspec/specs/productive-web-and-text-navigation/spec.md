@@ -1,7 +1,7 @@
 # productive-web-and-text-navigation Specification
 
 ## Purpose
-TBD - created by archiving change qualify-productive-web-and-text-navigation. Update Purpose after archive.
+Defines shared Elements List, Unicode/RTL Virtual Find in Page, real semantic table navigation, EN/HE/RU runtime localization, and strict focus/text-context race protection across macOS and Windows.
 
 ## Requirements
 

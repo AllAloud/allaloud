@@ -1,7 +1,7 @@
 # everyday-beta-hardening Specification
 
 ## Purpose
-TBD - created by archiving change harden-everyday-beta-navigation-and-lifecycle. Update Purpose after archive.
+Defines hardened active browser-document selection, incremental accessibility-tree sync, causal live-region deduplication, nested modal focus restoration, and epoch-bound UIA review caching.
 
 ## Requirements
 

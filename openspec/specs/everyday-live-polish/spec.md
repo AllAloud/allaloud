@@ -1,7 +1,7 @@
 # everyday-live-polish Specification
 
 ## Purpose
-TBD - created by archiving change polish-everyday-live-commands-and-reliability. Update Purpose after archive.
+Defines live everyday command scoping (Say Selection vs Say All), web Tab cursor synchronization, automatic audio-device recovery, live rate/time/date/page-summary commands, and non-elevated Windows setup tests.
 
 ## Requirements
 

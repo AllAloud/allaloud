@@ -1,7 +1,7 @@
 # allaloud-identity-rebrand Specification
 
 ## Purpose
-TBD - created by archiving change complete-allaloud-rebranding. Update Purpose after archive.
+Defines consistent AllAloud product, crate, binary, UI, IPC, and packaging naming while preserving required upstream legal notices and unmodified frozen corpus evidence.
 
 ## Requirements
 

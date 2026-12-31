@@ -1,7 +1,7 @@
 # interactive-beta-session Specification
 
 ## Purpose
-TBD - created by archiving change enable-interactive-macos-windows-beta. Update Purpose after archive.
+Defines the interactive private-beta session lifecycle on macOS and Windows: Off-by-default launch, Test Voice, continuous sessions, native menus, text-editor reading/typing echo, and fail-open keyboard safety.
 
 ## Requirements
 

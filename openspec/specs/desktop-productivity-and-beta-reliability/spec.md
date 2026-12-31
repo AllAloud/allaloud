@@ -1,7 +1,7 @@
 # desktop-productivity-and-beta-reliability Specification
 
 ## Purpose
-TBD - created by archiving change harden-desktop-productivity-and-beta-reliability. Update Purpose after archive.
+Defines native desktop control semantics, privacy-safe clipboard cues, IME composition boundaries, fail-open Pause/Resume, and isolated upgrade/recovery rehearsals for AllAloud.
 
 ## Requirements
 
