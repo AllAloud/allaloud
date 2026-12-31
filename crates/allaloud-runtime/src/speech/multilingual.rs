@@ -14,11 +14,11 @@ pub use allaloud_language::{
     Hint, Language, Literal, Mode as LanguageMode, Profile, Provenance, Voice,
 };
 pub use pipeline::{
-    canonical_multilingual_settings, drain_fake_pipeline, AudioDeliveryMetrics,
-    AudioLifecycleState, CallbackOutcome, EnqueueReceipt, FakeNativeSynthesizer,
-    MultilingualSpeechPipeline, NativeCallback, NativeCallbackKind, NativeSpeechSink,
-    PipelineError, PipelineMetrics, PlannedChild, RecordedSpeech, SinkError, SpeechKind,
-    SpeechPriority, VerifiedTuning, MAX_CHILDREN_PER_UTTERANCE, MAX_PIPELINE_QUEUE,
+    canonical_multilingual_settings, drain_fake_pipeline, retain_native_sample,
+    AudioDeliveryMetrics, AudioLifecycleState, CallbackOutcome, EnqueueReceipt,
+    FakeNativeSynthesizer, MultilingualSpeechPipeline, NativeCallback, NativeCallbackKind,
+    NativeSpeechSink, PipelineError, PipelineMetrics, PlannedChild, RecordedSpeech, SinkError,
+    SpeechKind, SpeechPriority, VerifiedTuning, MAX_CHILDREN_PER_UTTERANCE, MAX_PIPELINE_QUEUE,
 };
 pub use profile::{
     classify_linux_ssip_availability, classify_macos_avspeech_availability,

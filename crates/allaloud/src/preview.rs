@@ -1156,7 +1156,7 @@ pub(crate) fn runtime_session(
         std::thread::sleep(Duration::from_millis(25));
     }
 
-    let samples = rt.speech().sink().samples.len();
+    let samples = rt.speech().sink().submitted_streams();
     let pcm_bytes: usize = rt.speech().sink().samples.iter().map(|s| s.pcm_bytes).sum();
     let stopped_cleanly = rt.stop_normal().is_ok()
         && rt.lifecycle_mut().subscriptions_mut().active_count() == 0

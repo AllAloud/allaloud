@@ -1034,7 +1034,7 @@ fn run() -> i32 {
                 std::thread::sleep(Duration::from_millis(25));
             }
 
-            let synth_count = rt.speech().sink().samples.len();
+            let synth_count = rt.speech().sink().submitted_streams();
             let pcm_bytes: u64 = rt.speech().sink().samples.iter().map(|s| s.pcm_bytes).sum();
             let stopped_cleanly = rt.stop_normal().is_ok()
                 && rt.lifecycle_mut().subscriptions_mut().active_count() == 0

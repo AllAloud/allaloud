@@ -348,6 +348,8 @@ pub struct MacAvSpeechSink {
     catalog: Vec<OwnedCatalogVoice>,
     next_stream_id: u64,
     pending_callbacks: VecDeque<NativeCallback>,
+    last_submitted: Option<(u64, u64)>,
+    submitted_streams: u64,
     pub samples: Vec<MacNativeSpeechSample>,
     pub recorded: Vec<RecordedSpeech>,
     pub cancel_ack_samples_us: Vec<u64>,
@@ -364,6 +366,8 @@ impl MacAvSpeechSink {
             catalog,
             next_stream_id: 1,
             pending_callbacks: VecDeque::with_capacity(64),
+            last_submitted: None,
+            submitted_streams: 0,
             samples: Vec::new(),
             recorded: Vec::new(),
             cancel_ack_samples_us: Vec::new(),
@@ -428,7 +432,10 @@ impl MacAvSpeechSink {
     }
 
     pub fn last_stream(&self) -> Option<(u64, u64)> {
-        self.recorded.last().map(|r| (r.output_epoch, r.stream_id))
+        self.last_submitted
+    }
+    pub fn submitted_streams(&self) -> u64 {
+        self.submitted_streams
     }
 
     pub fn shutdown(self) -> bool {
@@ -506,25 +513,29 @@ impl NativeSpeechSink for MacAvSpeechSink {
                         ReaderError::Malformed => SinkError::TuningRejected,
                         _ => SinkError::SubmitFailed,
                     })?;
-                self.samples.push(MacNativeSpeechSample {
-                    stream_id,
-                    output_epoch,
-                    voice_id: receipt.voice_id,
-                    applied_rate_milli: receipt.applied_rate_milli,
-                    applied_volume_milli: receipt.applied_volume_milli,
-                    sample_rate: receipt.sample_rate,
-                    pcm_frames: receipt.pcm_frames,
-                    pcm_bytes: receipt.pcm_bytes,
-                    submit_us: receipt.submit_us,
-                    first_pcm_us: receipt.first_pcm_us,
-                    first_output_buffer_us: receipt.first_output_buffer_us,
-                    synth_us: receipt.synth_us,
-                    non_silent_frames: receipt.non_silent_frames,
-                    rms_energy_milli: receipt.rms_energy_milli,
-                    chunks_delivered: receipt.chunks_delivered,
-                    device_epoch: receipt.device_epoch,
-                    human_audible_verified: false,
-                });
+                allaloud_runtime::speech::multilingual::retain_native_sample(
+                    &mut self.samples,
+                    MacNativeSpeechSample {
+                        stream_id,
+                        output_epoch,
+                        voice_id: receipt.voice_id,
+                        applied_rate_milli: receipt.applied_rate_milli,
+                        applied_volume_milli: receipt.applied_volume_milli,
+                        sample_rate: receipt.sample_rate,
+                        pcm_frames: receipt.pcm_frames,
+                        pcm_bytes: receipt.pcm_bytes,
+                        submit_us: receipt.submit_us,
+                        first_pcm_us: receipt.first_pcm_us,
+                        first_output_buffer_us: receipt.first_output_buffer_us,
+                        synth_us: receipt.synth_us,
+                        non_silent_frames: receipt.non_silent_frames,
+                        rms_energy_milli: receipt.rms_energy_milli,
+                        chunks_delivered: receipt.chunks_delivered,
+                        device_epoch: receipt.device_epoch,
+                        human_audible_verified: false,
+                    },
+                    self.mode == MacAvSpeechMode::LiveAudible,
+                );
                 self.pending_callbacks.push_back(NativeCallback {
                     stream_id,
                     output_epoch,
@@ -560,38 +571,47 @@ impl NativeSpeechSink for MacAvSpeechSink {
                         _ => SinkError::SubmitFailed,
                     })?;
                 let submit_us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
-                self.samples.push(MacNativeSpeechSample {
-                    stream_id,
-                    output_epoch,
-                    voice_id: voice_id.to_owned(),
-                    applied_rate_milli,
-                    applied_volume_milli,
-                    sample_rate: 0,
-                    pcm_frames: 0,
-                    pcm_bytes: 0,
-                    submit_us,
-                    first_pcm_us: 0,
-                    first_output_buffer_us: 0,
-                    synth_us: 0,
-                    non_silent_frames: 0,
-                    rms_energy_milli: 0,
-                    chunks_delivered: 0,
-                    device_epoch: self.driver.device_epoch(),
-                    human_audible_verified: false,
-                });
+                allaloud_runtime::speech::multilingual::retain_native_sample(
+                    &mut self.samples,
+                    MacNativeSpeechSample {
+                        stream_id,
+                        output_epoch,
+                        voice_id: voice_id.to_owned(),
+                        applied_rate_milli,
+                        applied_volume_milli,
+                        sample_rate: 0,
+                        pcm_frames: 0,
+                        pcm_bytes: 0,
+                        submit_us,
+                        first_pcm_us: 0,
+                        first_output_buffer_us: 0,
+                        synth_us: 0,
+                        non_silent_frames: 0,
+                        rms_energy_milli: 0,
+                        chunks_delivered: 0,
+                        device_epoch: self.driver.device_epoch(),
+                        human_audible_verified: false,
+                    },
+                    self.mode == MacAvSpeechMode::LiveAudible,
+                );
             }
         }
 
-        self.recorded.push(RecordedSpeech {
-            stream_id,
-            output_epoch,
-            voice_id: voice_id.to_owned(),
-            rate,
-            volume,
-            text: text.to_owned(),
-            interrupt,
-            mark,
-        });
+        self.last_submitted = Some((output_epoch, stream_id));
+        self.submitted_streams = self.submitted_streams.saturating_add(1);
+        // Raw ordinary text is diagnostic-only, never a live session history.
+        if self.mode != MacAvSpeechMode::LiveAudible {
+            self.recorded.push(RecordedSpeech {
+                stream_id,
+                output_epoch,
+                voice_id: voice_id.to_owned(),
+                rate,
+                volume,
+                text: text.to_owned(),
+                interrupt,
+                mark,
+            });
+        }
         Ok(stream_id)
     }
 
@@ -601,7 +621,11 @@ impl NativeSpeechSink for MacAvSpeechSink {
             .cancel_ack_us()
             .map_err(|_| SinkError::CancelFailed)?;
         self.pending_callbacks.clear();
-        self.cancel_ack_samples_us.push(ack_us);
+        allaloud_runtime::speech::multilingual::retain_native_sample(
+            &mut self.cancel_ack_samples_us,
+            ack_us,
+            self.mode == MacAvSpeechMode::LiveAudible,
+        );
         self.cancel_calls = self.cancel_calls.saturating_add(1);
         Ok(())
     }

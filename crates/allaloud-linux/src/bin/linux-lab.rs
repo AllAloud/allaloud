@@ -69,7 +69,7 @@ fn linux_main() -> i32 {
             eprintln!("--audit-browser-privacy requires --target-pid <PID>");
             return 2;
         };
-        return run_audit_browser_privacy(pid);
+        return run_audit_browser_privacy(pid, arg_value(&args, "--ui-helper"));
     }
     if args.iter().any(|a| a == "--hold-x11-hook") {
         let Some(xid) = arg_value(&args, "--window-xid").and_then(|s| s.parse::<u32>().ok()) else {
@@ -936,8 +936,119 @@ fn run_audit_gtk_a11y(target_pid: u32) -> i32 {
     }
 }
 
+/// Owned GTK helper: exact JSON wire, bounded waits, and process cleanup.
+/// Only invoked by the isolated Xvfb qualification script.
 #[cfg(target_os = "linux")]
-fn run_audit_browser_privacy(target_pid: u32) -> i32 {
+struct OwnedToolUi {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    events: std::sync::mpsc::Receiver<allaloud_ui_model::FromUi>,
+}
+#[cfg(target_os = "linux")]
+impl OwnedToolUi {
+    fn start(executable: &str) -> Result<Self, String> {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(executable)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("missing GTK helper pipes".into());
+        };
+        let (tx, events) = std::sync::mpsc::sync_channel(32);
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Ok(event) = allaloud_ui_model::decode(&line) {
+                    if tx.send(event).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        Ok(Self {
+            child,
+            stdin,
+            events,
+        })
+    }
+    fn send(&mut self, msgs: &[allaloud_ui_model::ToUi]) -> Result<(), String> {
+        use std::io::Write;
+        for msg in msgs {
+            let wire = allaloud_ui_model::encode(msg).map_err(|e| e.to_string())?;
+            writeln!(self.stdin, "{wire}").map_err(|e| e.to_string())?;
+        }
+        self.stdin.flush().map_err(|e| e.to_string())
+    }
+    fn await_event(
+        &self,
+        check: impl Fn(&allaloud_ui_model::FromUi) -> bool,
+    ) -> Result<allaloud_ui_model::FromUi, String> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let ev = self
+                .events
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .map_err(|e| e.to_string())?;
+            if check(&ev) {
+                return Ok(ev);
+            }
+        }
+    }
+    fn verify_focus(
+        &self,
+        bus: &allaloud_linux::atspi_bus::AtspiBusClient,
+        expected: &str,
+    ) -> bool {
+        let pid = self.child.id();
+        let Some(epoch) = allaloud_linux::atspi_bus::process_launch_epoch_ms(pid) else {
+            return false;
+        };
+        (0..20).any(|_| {
+            let focus = bus.find_focused_in_pid(pid, epoch, 500).ok().flatten();
+            let valid = focus.is_some_and(|f| {
+                f.sensitivity == allaloud_linux::atspi_bus::AtspiSensitivity::Ordinary
+                    && f.name
+                        .as_deref()
+                        .is_some_and(|name| name.contains(expected))
+            });
+            if !valid {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            valid
+        })
+    }
+    fn key(&self, key: &str) -> bool {
+        let Ok(Some(xid)) = allaloud_linux::x11_safety::find_window_xid_for_pid(self.child.id())
+        else {
+            return false;
+        };
+        // Verify actual current foreground before any  keyboard operation.
+        let Ok(Some(fg)) = allaloud_linux::x11_safety::query_x11_foreground() else {
+            return false;
+        };
+        if fg.pid != self.child.id() || fg.window_xid != xid {
+            return false;
+        }
+        std::process::Command::new("xdotool")
+            .args(["key", key])
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+}
+#[cfg(target_os = "linux")]
+impl Drop for OwnedToolUi {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn run_audit_browser_privacy(target_pid: u32, ui_helper: Option<&str>) -> i32 {
     use allaloud_linux::atspi_bus::{
         process_launch_epoch_ms, verify_published_xa11y_linux, AtspiBusClient, APP_ROOT_PATH,
     };
@@ -946,16 +1057,26 @@ fn run_audit_browser_privacy(target_pid: u32) -> i32 {
         println!("{{\"passed\":false,\"error\":\"browser_pid_not_running\"}}");
         return 1;
     };
-    let probe = verify_published_xa11y_linux(target_pid);
     let Ok(bus) = AtspiBusClient::connect() else {
         println!("{{\"passed\":false,\"error\":\"atspi_bus_unavailable\"}}");
         return 1;
     };
-    let apps = bus.find_apps_by_pid(target_pid).unwrap_or_default();
+    let apps = (0..30)
+        .find_map(|_| {
+            let apps = bus.find_apps_by_pid(target_pid).ok()?;
+            if apps.is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                None
+            } else {
+                Some(apps)
+            }
+        })
+        .unwrap_or_default();
     let Some(app) = apps.first() else {
         println!("{{\"passed\":false,\"error\":\"browser_not_on_atspi\"}}");
         return 1;
     };
+    let probe = verify_published_xa11y_linux(target_pid);
     let Ok((aom, visited, protected_withheld)) =
         bus.read_bounded_aom_tree(&app.bus_name, APP_ROOT_PATH, target_pid, epoch, 2_500)
     else {
@@ -964,6 +1085,26 @@ fn run_audit_browser_privacy(target_pid: u32) -> i32 {
     };
     let debug = format!("{aom:?}");
     let secret_leaked = debug.contains("synthetic-not-a-real-password");
+    fn protected_node(node: &allaloud_core::aom::AomNode) -> bool {
+        (node.attributes.get("password").is_some_and(|v| v == "true")
+            && node.text.is_none()
+            && node.value.is_none())
+            || node.children.iter().any(protected_node)
+    }
+    let password_withheld = protected_node(&aom);
+    fn table_geometry(node: &allaloud_core::aom::AomNode) -> bool {
+        (node.role == allaloud_core::aom::Role::Table
+            && node
+                .attributes
+                .get("aria_rowcount")
+                .is_some_and(|v| v == "3")
+            && node
+                .attributes
+                .get("aria_colcount")
+                .is_some_and(|v| v == "2"))
+            || node.children.iter().any(table_geometry)
+    }
+    let actual_table_geometry = table_geometry(&aom);
 
     // Verify shared productivity parity (Elements List, Virtual Find, Say All
     // cursor advancement & pause/resume, Pause/Resume reading, privacy-safe
@@ -974,6 +1115,8 @@ fn run_audit_browser_privacy(target_pid: u32) -> i32 {
     let mut pause_and_clipboard_ok = false;
     let mut clock_ok = false;
     let mut speech_secret_leaked = false;
+    let mut native_tool_ui_ok = false;
+    let mut ssip_callbacks = 0u64;
     {
         use allaloud_linux::clock::LinuxClock;
         use allaloud_linux::runtime_adapter::{
@@ -987,8 +1130,7 @@ fn run_audit_browser_privacy(target_pid: u32) -> i32 {
         };
         use allaloud_runtime::native_reader::NativeReaderRuntime;
         use allaloud_runtime::speech::multilingual::{
-            Admission, Availability, FakeNativeSynthesizer, NativeCallback, NativeCallbackKind,
-            OwnedCatalogVoice,
+            Admission, CallbackOutcome, NativeCallbackKind,
         };
         use allaloud_runtime::web_dialogs::ElementCategory;
         use allaloud_runtime::SessionGate;
@@ -1002,17 +1144,14 @@ fn run_audit_browser_privacy(target_pid: u32) -> i32 {
         let mut discovery = LinuxForegroundDiscovery::scoped_to_fixtures(vec![target_pid]);
         discovery.set_owned_fixture_target(Some(app_id.clone()));
         let (ev_tx, _ev_rx) = mpsc::sync_channel(32);
-        let synth = FakeNativeSynthesizer::new(
-            allaloud_core::settings::multilingual::Provider::LinuxSpeechDispatcher,
-            vec![OwnedCatalogVoice {
-                provider: allaloud_core::settings::multilingual::Provider::LinuxSpeechDispatcher,
-                opaque_id: "en-espeak".into(),
-                display_name: "English".into(),
-                language_tag: Some("en-US".into()),
-                availability: Availability::VerifiedInstalledLocal,
-                is_novelty: false,
-            }],
-        );
+        use allaloud_linux::speech_ssip::{LinuxSpeechDispatcherSink, LinuxSpeechMode};
+        use allaloud_runtime::web_dialogs::{WebToolAction, CTRL_ELEM_LIST, CTRL_FIND_QUERY};
+        use allaloud_ui_model::{ControlKind, FromUi, ToUi};
+        let Ok(synth) = LinuxSpeechDispatcherSink::new(LinuxSpeechMode::SsipProtocolOnly, true)
+        else {
+            println!("{{\"passed\":false,\"error\":\"ssip_unavailable\"}}");
+            return 1;
+        };
         if let Ok((mut rt, _)) = NativeReaderRuntime::new(
             DailyLifecyclePolicy {
                 opt_in_enabled: true,
@@ -1043,46 +1182,100 @@ fn run_audit_browser_privacy(target_pid: u32) -> i32 {
                     );
                     let (_disp, ui_msgs) =
                         rt.open_elements_list(att.app_epoch, ElementCategory::Headings);
-                    elements_list_ok = !ui_msgs.is_empty();
+                    elements_list_ok = ui_msgs.iter().any(|msg| matches!(msg,
+                        ToUi::DialogShow { dialog } if dialog.controls.iter().any(|control|
+                            control.id == CTRL_ELEM_LIST && matches!(&control.kind,
+                                ControlKind::ListBox { items, .. } if items.iter().any(|item| item.contains("Mixed Language Reading")) &&
+                                   items.iter().any(|item| item.contains("Platform Matrix")) &&
+                                   items.iter().any(|item| item.contains("Synthetic Controls"))))));
                     if let Some(dialog_id) = rt.web_tools().active_dialog_id() {
-                        let _ = rt.handle_web_tool_ui_event(
-                            &allaloud_runtime::web_dialogs::FromUi::DialogClosed { id: dialog_id },
-                        );
+                        if let Some(executable) = ui_helper {
+                            if let Ok(mut ui) = OwnedToolUi::start(executable) {
+                                if ui.send(&ui_msgs).is_ok() && ui.await_event(|ev| matches!(ev, FromUi::DialogShown { id } if *id == dialog_id)).is_ok()
+                                    && ui.verify_focus(&bus, rt.ui_locale().elements_label_category()) && ui.key("Escape") {
+                                    if let Ok(ev) = ui.await_event(|ev| matches!(ev, FromUi::DialogClosed { id } if *id == dialog_id)) {
+                                        let closed = rt.handle_web_tool_ui_event(&ev).is_some_and(|(_, msgs, action)|
+                                            ui.send(&msgs).is_ok() && action == WebToolAction::RestorePriorFocus && !rt.web_tools().is_open());
+                                        let (_disp, msgs) = rt.open_virtual_find(att.app_epoch);
+                                        if let Some(find_id) = rt.web_tools().active_dialog_id() {
+                                            let shown = ui.send(&msgs).is_ok()
+                                                && ui.await_event(|ev| matches!(ev, FromUi::DialogShown { id } if *id == find_id)).is_ok()
+                                                && ui.verify_focus(&bus, rt.ui_locale().find_label_query());
+                                            // Real query control receives keyboard input, emits the typed event.
+                                            let typed = shown && std::process::Command::new("xdotool").args(["type", "beta"]).status().is_ok_and(|s| s.success());
+                                            if typed {
+                                                if let Ok(ev) = ui.await_event(|ev| matches!(ev, FromUi::DialogChanged { id, control, value: allaloud_ui_model::Value::Text(text) } if *id == find_id && control == CTRL_FIND_QUERY && text == "beta")) {
+                                                    let changed = rt.handle_web_tool_ui_event(&ev).is_some_and(|(_, msgs, _)| ui.send(&msgs).is_ok());
+                                                    if changed && ui.key("Escape") {
+                                                        if let Ok(ev) = ui.await_event(|ev| matches!(ev, FromUi::DialogClosed { id } if *id == find_id)) {
+                                                            native_tool_ui_ok = closed && rt.handle_web_tool_ui_event(&ev).is_some_and(|(_, msgs, action)| ui.send(&msgs).is_ok() && action == WebToolAction::RestorePriorFocus);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // Never leave an unverified open dialog attached to speech.
+                        if let Some(id) = rt.web_tools().active_dialog_id() {
+                            let _ = rt.handle_web_tool_ui_event(&FromUi::DialogClosed { id });
+                        }
                     }
+                    let offsets = rt
+                        .engine()
+                        .cursor
+                        .find_matching_offsets("Alpha beta gamma", true);
+                    let expected = offsets.first().copied();
+                    let found =
+                        rt.find_in_page(att.app_epoch, Some("Alpha beta gamma"), Some(true), true);
+                    virtual_find_ok = expected.is_some()
+                        && expected == Some(rt.engine().cursor.offset)
+                        && found == EventDisposition::ProcessedSpoken
+                        && rt
+                            .engine()
+                            .cursor
+                            .find_matching_offsets("synthetic-not-a-real-password", false)
+                            .is_empty();
 
-                    let _ = rt.find_in_page(att.app_epoch, Some("beta"), None, true);
-                    let find_pw_disp = rt.find_in_page(
-                        att.app_epoch,
-                        Some("synthetic-not-a-real-password"),
-                        None,
-                        true,
-                    );
-                    virtual_find_ok = find_pw_disp != EventDisposition::DroppedProtected;
-
-                    let start_off = rt.engine().cursor.offset;
                     let sa_disp = rt.start_say_all(att.app_epoch, None);
                     if sa_disp == EventDisposition::ProcessedSpoken {
-                        if let Some((sid, ep)) = rt.speech().sink().last_stream() {
-                            let _ = rt.on_speech_callback(NativeCallback {
-                                stream_id: sid,
-                                output_epoch: ep,
-                                kind: NativeCallbackKind::Started,
-                            });
-                            let _ = rt.on_speech_callback(NativeCallback {
-                                stream_id: sid,
-                                output_epoch: ep,
-                                kind: NativeCallbackKind::Finished,
-                            });
-                            let _ = rt.on_speech_callback(NativeCallback {
-                                stream_id: sid,
-                                output_epoch: ep,
-                                kind: NativeCallbackKind::BackingReleased,
-                            });
+                        let first = rt.say_all().current_entry().and_then(|e| e.line_index);
+                        let next = first.and_then(|i| {
+                            (i + 1..rt.engine().cursor.buffer.lines.len()).find(|&j| {
+                                rt.engine()
+                                    .cursor
+                                    .line_text(j)
+                                    .is_some_and(|t| !t.trim().is_empty())
+                            })
+                        });
+                        let deadline =
+                            std::time::Instant::now() + std::time::Duration::from_secs(20);
+                        let mut actual_completed = false;
+                        while std::time::Instant::now() < deadline && !actual_completed {
+                            if let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
+                                if cb.kind == NativeCallbackKind::Started {
+                                    ssip_callbacks += 1;
+                                }
+                                actual_completed = rt.on_speech_callback(cb)
+                                    == CallbackOutcome::UtteranceCompleted;
+                            } else {
+                                std::thread::sleep(std::time::Duration::from_millis(10));
+                            }
                         }
+                        let advanced = next.is_some()
+                            && rt.say_all().current_entry().and_then(|e| e.line_index) == next
+                            && rt.say_all().current_entry().and_then(|e| e.buffer_offset)
+                                == Some(rt.engine().cursor.offset);
                         let paused = rt.pause_say_all();
-                        let _ = rt.resume_say_all();
-                        say_all_cursor_ok = rt.engine().cursor.offset >= start_off
-                            && (paused || rt.say_all().lines_spoken() >= 1);
+                        let resume = rt.resume_say_all();
+                        say_all_cursor_ok = actual_completed
+                            && ssip_callbacks > 0
+                            && advanced
+                            && paused
+                            && resume == EventDisposition::ProcessedSpoken
+                            && rt.say_all().current_entry().and_then(|e| e.line_index) == next;
                     }
 
                     let clip_ok = rt
@@ -1115,6 +1308,10 @@ fn run_audit_browser_privacy(target_pid: u32) -> i32 {
         && visited >= 5
         && !secret_leaked
         && !speech_secret_leaked
+        && protected_withheld > 0
+        && password_withheld
+        && actual_table_geometry
+        && native_tool_ui_ok
         && elements_list_ok
         && virtual_find_ok
         && say_all_cursor_ok
@@ -1128,6 +1325,10 @@ fn run_audit_browser_privacy(target_pid: u32) -> i32 {
         "secret_canary_leaked": secret_leaked,
         "speech_secret_leaked": speech_secret_leaked,
         "elements_list_ok": elements_list_ok,
+        "native_tool_ui_ok": native_tool_ui_ok,
+        "password_withheld": password_withheld,
+        "actual_table_geometry": actual_table_geometry,
+        "real_ssip_begin_callbacks": ssip_callbacks,
         "virtual_find_ok": virtual_find_ok,
         "say_all_cursor_ok": say_all_cursor_ok,
         "pause_and_clipboard_ok": pause_and_clipboard_ok,

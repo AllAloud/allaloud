@@ -136,16 +136,9 @@ impl SpeechOutput for EnginePipelineBridge {
     }
 }
 
-/// Maximum lines queued in a single Say All session to keep memory bounded
-/// even on very large documents.
-const MAX_SAY_ALL_LINES: usize = 512;
-
-/// Maximum completed Say All lines retained for instant backward skipping.
+/// Maximum completed Say All lines retained for backward skipping.
 const MAX_SAY_ALL_HISTORY: usize = 64;
 
-/// One bounded Say All unit with optional virtual-buffer source coordinates so
-/// `VirtualCursor` tracks spoken progress and interrupting/pausing leaves the
-/// user on the exact line that was speaking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SayAllEntry {
     pub text: String,
@@ -153,22 +146,105 @@ pub struct SayAllEntry {
     pub line_index: Option<usize>,
 }
 
-/// Bounded, interruptible Say All continuation state bound to exact app,
-/// document, and speech output epochs. Supports pause/resume, forward/backward
-/// line skipping, and source cursor synchronization; any epoch mismatch
-/// immediately cancels remaining lines so stale multilingual segments can
-/// never resume.
+/// The cursor references the already admitted document or native text. Explicit
+/// lines transfer ownership to the cursor, rather than cloning into a queue.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum SayAllSource {
+    #[default]
+    None,
+    Virtual {
+        next: usize,
+        end: usize,
+    },
+    Native {
+        next_byte: usize,
+        next_line: usize,
+    },
+    Explicit {
+        lines: Vec<String>,
+        next: usize,
+    },
+}
+
+impl SayAllSource {
+    fn remaining(&self) -> usize {
+        match self {
+            Self::Virtual { next, end } => end.saturating_sub(*next),
+            Self::Explicit { lines, next } => lines.len().saturating_sub(*next),
+            // Native text is scanned lazily; no eagerly built line index.
+            Self::Native { .. } | Self::None => 0,
+        }
+    }
+
+    fn next_entry(
+        &mut self,
+        cursor: &VirtualCursor,
+        native: Option<&TextContext>,
+    ) -> Option<SayAllEntry> {
+        loop {
+            let entry = match self {
+                Self::None => return None,
+                Self::Virtual { next, end } => {
+                    if *next >= *end {
+                        return None;
+                    }
+                    let i = *next;
+                    *next += 1;
+                    let line = cursor.buffer.lines.get(i)?;
+                    SayAllEntry {
+                        text: cursor.line_text(i)?,
+                        buffer_offset: Some(line.start_offset),
+                        line_index: Some(i),
+                    }
+                }
+                Self::Native {
+                    next_byte,
+                    next_line,
+                } => {
+                    let (text, end) = native_line(&native?.text, *next_byte)?;
+                    let i = *next_line;
+                    *next_byte = end;
+                    *next_line += 1;
+                    SayAllEntry {
+                        text: text.to_owned(),
+                        buffer_offset: None,
+                        line_index: Some(i),
+                    }
+                }
+                Self::Explicit { lines, next } => {
+                    let i = *next;
+                    let text = lines.get(i)?.clone();
+                    *next += 1;
+                    SayAllEntry {
+                        text,
+                        buffer_offset: None,
+                        line_index: Some(i),
+                    }
+                }
+            };
+            if !entry.text.trim().is_empty() {
+                return Some(entry);
+            }
+        }
+    }
+}
+
+/// One active source, one current line, and a bounded backward replay window.
+/// Source revision and utterance identity are checked before advancing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SayAllCursor {
     active: bool,
     paused: bool,
-    truncated: bool,
     app_epoch: u64,
     document_epoch: u64,
+    doc_revision: u64,
+    source_revision: u64,
     output_epoch: u64,
+    utterance_id: Option<u64>,
     current: Option<SayAllEntry>,
     history: VecDeque<SayAllEntry>,
-    lines: VecDeque<SayAllEntry>,
+    replay: VecDeque<SayAllEntry>,
+    source: SayAllSource,
     lines_spoken: u64,
     lines_cancelled: u64,
 }
@@ -177,171 +253,74 @@ impl SayAllCursor {
     pub fn is_active(&self) -> bool {
         self.active
     }
-
     pub fn is_paused(&self) -> bool {
         self.paused
     }
-
+    /// Compatibility: streaming no longer silently truncates at a line cap.
     pub fn was_truncated(&self) -> bool {
-        self.truncated
+        false
     }
-
     pub fn current_entry(&self) -> Option<&SayAllEntry> {
         self.current.as_ref()
     }
-
+    /// Known remaining entries. Virtual counts include blank slots; native
+    /// streams do not pre-scan their text to compute a total.
     pub fn remaining(&self) -> usize {
-        self.lines.len()
+        self.replay.len().saturating_add(self.source.remaining())
     }
-
     pub fn lines_spoken(&self) -> u64 {
         self.lines_spoken
     }
-
     pub fn lines_cancelled(&self) -> u64 {
         self.lines_cancelled
     }
 
-    fn start(
+    fn next_entry(
         &mut self,
-        app_epoch: u64,
-        document_epoch: u64,
-        output_epoch: u64,
-        entries: Vec<SayAllEntry>,
-    ) {
-        self.cancel();
-        let mut filtered: VecDeque<SayAllEntry> = VecDeque::new();
-        let mut truncated = false;
-        for entry in entries {
-            if entry.text.trim().is_empty() {
-                continue;
-            }
-            if filtered.len() >= MAX_SAY_ALL_LINES {
-                truncated = true;
-                break;
-            }
-            filtered.push_back(entry);
-        }
-        self.lines = filtered;
-        self.truncated = truncated;
-        self.active = !self.lines.is_empty();
-        self.paused = false;
-        self.app_epoch = app_epoch;
-        self.document_epoch = document_epoch;
-        self.output_epoch = output_epoch;
-    }
-
-    fn next_entry_if_current(
-        &mut self,
-        app_epoch: u64,
-        document_epoch: u64,
-        output_epoch: u64,
+        cursor: &VirtualCursor,
+        native: Option<&TextContext>,
     ) -> Option<SayAllEntry> {
-        if !self.active || self.paused {
-            return None;
-        }
-        if self.app_epoch != app_epoch
-            || self.document_epoch != document_epoch
-            || self.output_epoch != output_epoch
-        {
-            self.cancel();
-            return None;
-        }
-        if let Some(prev) = self.current.take() {
-            if self.history.len() >= MAX_SAY_ALL_HISTORY {
-                self.history.pop_front();
-            }
-            self.history.push_back(prev);
-        }
-        let next = self.lines.pop_front();
-        if let Some(ref entry) = next {
-            self.lines_spoken = self.lines_spoken.saturating_add(1);
-            self.current = Some(entry.clone());
-        } else {
-            self.active = false;
-        }
-        next
-    }
-
-    fn pause(&mut self) -> bool {
-        if !self.active || self.paused {
-            return false;
-        }
-        self.paused = true;
-        true
-    }
-
-    fn resume_if_current(&mut self, app_epoch: u64, document_epoch: u64) -> Option<SayAllEntry> {
-        if !self.active || !self.paused {
-            return None;
-        }
-        if self.app_epoch != app_epoch || self.document_epoch != document_epoch {
-            self.cancel();
-            return None;
-        }
-        self.paused = false;
-        if let Some(cur) = self.current.clone() {
-            return Some(cur);
-        }
-        let next = self.lines.pop_front();
-        if let Some(ref entry) = next {
-            self.lines_spoken = self.lines_spoken.saturating_add(1);
-            self.current = Some(entry.clone());
-        } else {
-            self.active = false;
-        }
-        next
-    }
-
-    fn skip_if_current(
-        &mut self,
-        app_epoch: u64,
-        document_epoch: u64,
-        forward: bool,
-    ) -> Option<SayAllEntry> {
-        if !self.active {
-            return None;
-        }
-        if self.app_epoch != app_epoch || self.document_epoch != document_epoch {
-            self.cancel();
-            return None;
-        }
-        self.paused = false;
-        if forward {
-            if let Some(prev) = self.current.take() {
+        let next = self
+            .replay
+            .pop_front()
+            .or_else(|| self.source.next_entry(cursor, native));
+        if let Some(entry) = next {
+            if let Some(prev) = self.current.replace(entry.clone()) {
                 if self.history.len() >= MAX_SAY_ALL_HISTORY {
                     self.history.pop_front();
                 }
                 self.history.push_back(prev);
             }
-            let next = self.lines.pop_front();
-            if let Some(ref entry) = next {
-                self.lines_spoken = self.lines_spoken.saturating_add(1);
-                self.current = Some(entry.clone());
-            } else {
-                self.active = false;
-            }
-            next
+            self.lines_spoken = self.lines_spoken.saturating_add(1);
+            self.paused = false;
+            Some(entry)
         } else {
-            let prev = self.history.pop_back()?;
-            if let Some(cur) = self.current.take() {
-                self.lines.push_front(cur);
-            }
-            self.current = Some(prev.clone());
-            Some(prev)
+            self.finish();
+            None
         }
     }
 
-    fn cancel(&mut self) {
-        if !self.lines.is_empty() {
-            self.lines_cancelled = self.lines_cancelled.saturating_add(self.lines.len() as u64);
-            self.lines.clear();
+    fn previous_entry(&mut self) -> Option<SayAllEntry> {
+        let prev = self.history.pop_back()?;
+        if let Some(cur) = self.current.replace(prev.clone()) {
+            self.replay.push_front(cur);
         }
+        self.paused = false;
+        Some(prev)
+    }
+
+    fn finish(&mut self) {
         self.current = None;
         self.history.clear();
+        self.replay.clear();
+        self.source = SayAllSource::None;
         self.active = false;
         self.paused = false;
-        self.truncated = false;
+        self.utterance_id = None;
+    }
+    fn cancel(&mut self) {
+        self.lines_cancelled = self.lines_cancelled.saturating_add(self.remaining() as u64);
+        self.finish();
     }
 }
 
@@ -662,8 +641,40 @@ where
     /// text-reading chords whenever a fresh native observation fails, shifts
     /// focus, or yields `text == None`.
     pub fn clear_stale_native_text(&mut self) {
+        if matches!(self.say_all.source, SayAllSource::Native { .. }) {
+            self.say_all.cancel();
+            let _ = self.lifecycle.speech_mut().cancel_all();
+        }
         self.last_native_text = None;
         self.engine.clear_cached_text();
+    }
+
+    /// Retire an unavailable or exited native document without reusing its
+    /// virtual cursor for an unrelated editor. Native focus text remains owned
+    /// by the freshly admitted focus event.
+    pub fn invalidate_native_document(&mut self) {
+        if self.say_all.is_active() {
+            self.say_all.cancel();
+            let _ = self.lifecycle.speech_mut().cancel_all();
+        }
+        self.doc_sync.invalidate();
+        self.last_doc_hash = None;
+        self.modal_stack.clear();
+        self.live_regions.clear();
+        self.pending_tool_ui.extend(self.web_tools.close_active());
+        self.engine.cursor =
+            VirtualCursor::new(VirtualBuffer::from_aom(&AomNode::new(0, Role::Document)));
+        self.engine.app_mode = allaloud_core::engine::AppMode::NativeControl;
+        self.engine.forms_mode = false;
+    }
+
+    /// Check an admitted editor snapshot without retaining a second document.
+    pub fn native_text_changed(&self, context: &TextContext) -> bool {
+        self.last_native_text.as_ref().is_none_or(|old| {
+            old.text != context.text
+                || old.caret != context.caret
+                || old.selection != context.selection
+        })
     }
 
     /// Whether reading is currently paused (keyboard interception fail-open,
@@ -1927,9 +1938,23 @@ where
         }
 
         if self.ime_composing {
+            if self.say_all.is_active() {
+                self.say_all.cancel();
+                let _ = self.lifecycle.speech_mut().cancel_all();
+            }
             self.engine
                 .handle_accessibility_event(&AccessibilityEvent::FieldText(context));
             return EventDisposition::ProcessedMetadataOnly;
+        }
+        if self.say_all.is_active()
+            && matches!(self.say_all.source, SayAllSource::Native { .. })
+            && self
+                .last_native_text
+                .as_ref()
+                .is_none_or(|old| old.text != context.text || old.caret != context.caret)
+        {
+            self.say_all.cancel();
+            let _ = self.lifecycle.speech_mut().cancel_all();
         }
         let prev = self.last_native_text.replace(context.clone());
         if self.ime_commit_pending {
@@ -2051,6 +2076,10 @@ where
         match action {
             FullSyncAction::Unchanged => EventDisposition::Deduplicated,
             FullSyncAction::SameDocumentRebuild { .. } => {
+                if self.say_all.is_active() {
+                    self.say_all.cancel();
+                    let _ = self.lifecycle.speech_mut().cancel_all();
+                }
                 let effective_root = self.doc_sync.cached_tree().unwrap_or(root);
                 let mut new_cursor = VirtualCursor::new(VirtualBuffer::from_aom(effective_root));
                 if let Some(ref anchor) = prev_anchor {
@@ -2151,6 +2180,10 @@ where
             new_doc_hash,
         ) {
             SubtreePatchOutcome::Patched { .. } => {
+                if self.say_all.is_active() {
+                    self.say_all.cancel();
+                    let _ = self.lifecycle.speech_mut().cancel_all();
+                }
                 if let Some(updated_root) = self.doc_sync.cached_tree() {
                     let mut new_cursor = VirtualCursor::new(VirtualBuffer::from_aom(updated_root));
                     if let Some(ref anchor) = prev_anchor {
@@ -2348,8 +2381,9 @@ where
         if key.is_down {
             self.note_user_action();
         }
-        if self.say_all.is_active() {
+        if key.is_down && self.say_all.is_active() {
             self.say_all.cancel();
+            let _ = self.lifecycle.speech_mut().cancel_all();
         }
         self.metrics.keys_handled = self.metrics.keys_handled.saturating_add(1);
         let action = self.engine.handle_key_event(key);
@@ -2405,86 +2439,83 @@ where
         if app_epoch != att.app_epoch {
             return EventDisposition::DroppedStaleEpoch;
         }
-        let entries: Vec<SayAllEntry> = match explicit_lines {
-            Some(l) => l
-                .into_iter()
-                .enumerate()
-                .map(|(idx, text)| SayAllEntry {
-                    text,
-                    buffer_offset: None,
-                    line_index: Some(idx),
-                })
-                .collect(),
-            None => {
-                let mut buf_entries =
-                    if self.engine.app_mode == allaloud_core::engine::AppMode::VirtualBuffer {
-                        let offset = self.engine.cursor.offset;
-                        let start_idx = self
-                            .engine
-                            .cursor
-                            .buffer
-                            .lines
-                            .partition_point(|l| l.end_offset < offset);
-                        let total = self.engine.cursor.buffer.lines.len();
-                        (start_idx..total)
-                            .filter_map(|i| {
-                                let text = self.engine.cursor.line_text(i)?;
-                                if text.trim().is_empty() {
-                                    return None;
-                                }
-                                let start_off = self
-                                    .engine
-                                    .cursor
-                                    .buffer
-                                    .lines
-                                    .get(i)
-                                    .map(|l| l.start_offset);
-                                Some(SayAllEntry {
-                                    text,
-                                    buffer_offset: start_off,
-                                    line_index: Some(i),
-                                })
-                            })
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
-                if buf_entries.is_empty() {
-                    if let Some(ref tc) = self.last_native_text {
-                        buf_entries = native_text_lines_from_caret(tc)
-                            .into_iter()
-                            .enumerate()
-                            .map(|(idx, text)| SayAllEntry {
-                                text,
-                                buffer_offset: None,
-                                line_index: Some(idx),
-                            })
-                            .collect();
+        if self.reading_paused {
+            return EventDisposition::DroppedInactiveState;
+        }
+        let source = match explicit_lines {
+            Some(mut lines) => {
+                lines.retain(|line| !line.trim().is_empty());
+                SayAllSource::Explicit { lines, next: 0 }
+            }
+            None if self.engine.app_mode == allaloud_core::engine::AppMode::VirtualBuffer => {
+                let lines = &self.engine.cursor.buffer.lines;
+                let next = lines.partition_point(|l| l.end_offset < self.engine.cursor.offset);
+                SayAllSource::Virtual {
+                    next,
+                    end: lines.len(),
+                }
+            }
+            None => match self.last_native_text.as_ref() {
+                Some(tc) => {
+                    let next_line = line_index_at_caret(&tc.text, tc.caret);
+                    let mut next_byte = 0;
+                    for _ in 0..next_line {
+                        let Some((_, end)) = native_line(&tc.text, next_byte) else {
+                            break;
+                        };
+                        next_byte = end;
+                    }
+                    SayAllSource::Native {
+                        next_byte,
+                        next_line,
                     }
                 }
-                buf_entries
-            }
+                None => SayAllSource::None,
+            },
         };
-        if entries.is_empty() {
-            let msg = self.ui_locale().no_text_to_read();
-            return self.announce_unsupported_guidance(msg);
-        }
+        self.say_all.cancel();
+        self.say_all.source = source;
+        self.say_all.active = true;
+        self.say_all.app_epoch = app_epoch;
+        self.say_all.document_epoch = self.lifecycle.gate().document_epoch();
+        self.say_all.doc_revision = self.doc_sync.doc_revision();
+        self.say_all.source_revision = self.lifecycle.speech().source_revision();
+        let Some(entry) = self
+            .say_all
+            .next_entry(&self.engine.cursor, self.last_native_text.as_ref())
+        else {
+            return self.announce_unsupported_guidance(self.ui_locale().no_text_to_read());
+        };
         let _ = self.lifecycle.speech_mut().cancel_all();
-        let doc_epoch = self.lifecycle.gate().document_epoch();
-        let out_epoch = self.lifecycle.gate().output_epoch();
-        self.say_all.start(app_epoch, doc_epoch, out_epoch, entries);
-        self.advance_say_all_next(true)
+        self.enqueue_say_all_entry(&entry, true)
+    }
+
+    /// Reject rather than rebind a retained cursor onto a changed source.
+    fn say_all_source_current(&mut self) -> bool {
+        self.sync_app_epoch();
+        let valid = self.say_all.active
+            && !self.reading_paused
+            && self
+                .active_attachment()
+                .is_some_and(|att| att.app_epoch == self.say_all.app_epoch)
+            && self.lifecycle.gate().document_epoch() == self.say_all.document_epoch
+            && self.doc_sync.doc_revision() == self.say_all.doc_revision
+            && self.lifecycle.speech().source_revision() == self.say_all.source_revision
+            && self.lifecycle.gate().output_epoch() == self.say_all.output_epoch;
+        if !valid && self.say_all.active {
+            // Another speech owner action may have interrupted this stream.
+            // Retire our cursor without stopping unrelated newer speech.
+            self.say_all.cancel();
+        }
+        valid
     }
 
     fn sync_cursor_to_say_all_entry(&mut self, entry: &SayAllEntry) {
         if self.engine.app_mode == allaloud_core::engine::AppMode::VirtualBuffer {
             if let Some(off) = entry.buffer_offset {
                 if off <= self.engine.cursor.buffer.text.len() {
-                    self.engine.cursor.offset = off;
                     if let Some(idx) = entry.line_index {
-                        if let Some(line) = self.engine.cursor.buffer.lines.get(idx) {
-                            self.engine.cursor.current_node_id = Some(line.node_id);
-                        }
+                        self.engine.cursor.move_to_line(idx);
                     }
                 }
             }
@@ -2504,6 +2535,7 @@ where
         ) {
             Ok(receipt) => {
                 self.say_all.output_epoch = receipt.output_epoch;
+                self.say_all.utterance_id = Some(receipt.utterance_id);
                 EventDisposition::ProcessedSpoken
             }
             Err(_) => {
@@ -2514,76 +2546,74 @@ where
     }
 
     fn advance_say_all_next(&mut self, interrupt: bool) -> EventDisposition {
-        let Some(att) = self.active_attachment().cloned() else {
-            self.say_all.cancel();
-            return EventDisposition::DroppedInactiveState;
-        };
-        let doc_epoch = self.lifecycle.gate().document_epoch();
-        let out_epoch = self.lifecycle.gate().output_epoch();
+        if !self.say_all_source_current() || self.say_all.paused {
+            return EventDisposition::ProcessedMetadataOnly;
+        }
         let Some(entry) = self
             .say_all
-            .next_entry_if_current(att.app_epoch, doc_epoch, out_epoch)
+            .next_entry(&self.engine.cursor, self.last_native_text.as_ref())
         else {
             return EventDisposition::ProcessedMetadataOnly;
         };
         self.enqueue_say_all_entry(&entry, interrupt)
     }
 
-    /// Pause continuous Say All cleanly without losing the current line or
-    /// virtual-buffer cursor position.
+    /// Pause continuous Say All, retaining the current line for explicit resume.
     pub fn pause_say_all(&mut self) -> bool {
-        if self.say_all.pause() {
-            let _ = self.lifecycle.speech_mut().cancel_all();
-            true
-        } else {
-            false
+        if !self.say_all_source_current() || self.say_all.paused {
+            return false;
         }
+        self.say_all.paused = true;
+        self.say_all.utterance_id = None;
+        let _ = self.lifecycle.speech_mut().cancel_all();
+        self.say_all.output_epoch = self.lifecycle.gate().output_epoch();
+        true
     }
 
-    /// Resume a paused Say All session from the exact paused line if the app
-    /// and document epochs are still current; cancels cleanly if stale.
+    /// Resume the interrupted line only if its source still exists unchanged.
     pub fn resume_say_all(&mut self) -> EventDisposition {
-        self.sync_app_epoch();
-        let Some(att) = self.active_attachment().cloned() else {
-            self.say_all.cancel();
-            return EventDisposition::DroppedInactiveState;
-        };
-        let doc_epoch = self.lifecycle.gate().document_epoch();
-        let Some(entry) = self.say_all.resume_if_current(att.app_epoch, doc_epoch) else {
+        if !self.say_all_source_current() || !self.say_all.paused {
+            return EventDisposition::ProcessedMetadataOnly;
+        }
+        let Some(entry) = self.say_all.current.clone() else {
             return EventDisposition::ProcessedMetadataOnly;
         };
+        self.say_all.paused = false;
         self.enqueue_say_all_entry(&entry, true)
     }
 
-    /// Skip forward or backward one line during active Say All, synchronizing
-    /// the virtual cursor and invalidating in-flight audio from the skipped line.
+    /// Skip forward/backward; a forward skip past the end cancels the audio.
+    /// A backward skip at the start is a no-op, including when paused.
     pub fn skip_say_all(&mut self, forward: bool) -> EventDisposition {
-        self.sync_app_epoch();
-        let Some(att) = self.active_attachment().cloned() else {
-            self.say_all.cancel();
-            return EventDisposition::DroppedInactiveState;
+        if !self.say_all_source_current() {
+            return EventDisposition::ProcessedMetadataOnly;
+        }
+        let entry = if forward {
+            self.say_all
+                .next_entry(&self.engine.cursor, self.last_native_text.as_ref())
+        } else {
+            self.say_all.previous_entry()
         };
-        let doc_epoch = self.lifecycle.gate().document_epoch();
-        let Some(entry) = self
-            .say_all
-            .skip_if_current(att.app_epoch, doc_epoch, forward)
-        else {
+        let Some(entry) = entry else {
+            if forward {
+                let _ = self.lifecycle.speech_mut().cancel_all();
+            }
             return EventDisposition::ProcessedMetadataOnly;
         };
         self.enqueue_say_all_entry(&entry, true)
     }
 
-    /// Deliver a native speech callback through the single speech owner and,
-    /// ONLY if the completed utterance matches the live Say All cursor epochs
-    /// and Say All is not paused, enqueue the next bounded Say All line.
+    /// An unrelated utterance may complete in the same output epoch (for
+    /// example a polite live region). Only the Say All utterance can advance.
     pub fn on_speech_callback(&mut self, cb: NativeCallback) -> CallbackOutcome {
+        let own = self.say_all.utterance_id.is_some()
+            && self.say_all.utterance_id == self.lifecycle.speech().active_utterance_id()
+            && cb.output_epoch == self.say_all.output_epoch;
         let outcome = self.lifecycle.on_speech_callback(cb);
-        if outcome == CallbackOutcome::UtteranceCompleted
-            && self.say_all.is_active()
-            && !self.say_all.is_paused()
-        {
+        if own && outcome == CallbackOutcome::UtteranceCompleted && !self.say_all.paused {
+            self.say_all.utterance_id = None;
             let _ = self.advance_say_all_next(false);
-        } else if outcome == CallbackOutcome::UtteranceFaulted && self.say_all.is_active() {
+        } else if own && outcome == CallbackOutcome::UtteranceFaulted {
             self.say_all.cancel();
         }
         outcome
@@ -2764,13 +2794,21 @@ fn line_index_at_caret(text: &str, caret: usize) -> usize {
     line_idx
 }
 
-fn native_text_lines_from_caret(tc: &TextContext) -> Vec<String> {
-    let start_line = line_index_at_caret(&tc.text, tc.caret);
-    allaloud_core::editing::text_lines(&tc.text)
-        .into_iter()
-        .skip(start_line)
-        .filter(|l| !l.trim().is_empty())
-        .collect()
+/// Returns one borrowed native text line and the next byte boundary. CRLF and
+/// Unicode separators follow the same contract as core editing::text_lines.
+fn native_line(text: &str, at: usize) -> Option<(&str, usize)> {
+    if at >= text.len() {
+        return None;
+    }
+    let tail = text.get(at..)?;
+    for (i, c) in tail.char_indices() {
+        if allaloud_core::editing::is_line_break(c) {
+            let end = i + c.len_utf8();
+            let crlf = c == '\r' && tail.get(end..).is_some_and(|s| s.starts_with('\n'));
+            return Some((tail.get(..i)?, at + end + usize::from(crlf)));
+        }
+    }
+    Some((tail, text.len()))
 }
 
 fn extract_char_range(text: &str, start: usize, end: usize) -> String {
@@ -4548,14 +4586,221 @@ mod tests {
         assert_eq!(rt.skip_say_all(false), EventDisposition::ProcessedSpoken);
         assert_eq!(rt.engine().cursor.offset, line2_off);
 
-        // Bounded queue cap: 600 lines truncates cleanly at MAX_SAY_ALL_LINES (512).
+        // Ownership-transfer explicit source must not truncate 600 lines.
         let huge: Vec<String> = (0..600).map(|i| format!("Paragraph {i}")).collect();
         assert_eq!(
             rt.start_say_all(att.app_epoch, Some(huge)),
             EventDisposition::ProcessedSpoken
         );
-        assert!(rt.say_all().was_truncated());
-        assert_eq!(rt.say_all().remaining(), MAX_SAY_ALL_LINES - 1);
+        assert!(!rt.say_all().was_truncated());
+        assert_eq!(rt.say_all().remaining(), 599);
+        for i in 0..600 {
+            assert_eq!(
+                rt.say_all().current_entry().map(|e| e.text.clone()),
+                Some(format!("Paragraph {i}"))
+            );
+            assert_eq!(
+                complete_current_say_all(&mut rt)?,
+                CallbackOutcome::UtteranceCompleted
+            );
+        }
+        assert!(!rt.say_all().is_active());
+        Ok(())
+    }
+
+    fn complete_current_say_all(
+        rt: &mut NativeReaderRuntime<TestDiscovery, TestSubs, TestSafety, RecordingSink>,
+    ) -> Result<CallbackOutcome, String> {
+        use crate::speech::multilingual::NativeCallbackKind;
+        let (stream_id, output_epoch) = rt
+            .speech()
+            .sink()
+            .last_stream
+            .ok_or("missing active stream")?;
+        for kind in [NativeCallbackKind::Started, NativeCallbackKind::Finished] {
+            assert_eq!(
+                rt.on_speech_callback(NativeCallback {
+                    stream_id,
+                    output_epoch,
+                    kind
+                }),
+                CallbackOutcome::Accepted
+            );
+        }
+        Ok(rt.on_speech_callback(NativeCallback {
+            stream_id,
+            output_epoch,
+            kind: NativeCallbackKind::BackingReleased,
+        }))
+    }
+
+    #[test]
+    fn say_all_streams_every_virtual_line_without_a_copy_and_retires_on_revision(
+    ) -> Result<(), String> {
+        let mut rt = make_runtime(Some(AppIdentity {
+            pid: 24,
+            launch_epoch_ms: 1,
+            app_id: "Large Browser".into(),
+        }))
+        .map_err(|e| format!("{e:?}"))?;
+        let att = rt
+            .active_attachment()
+            .cloned()
+            .ok_or("missing attachment")?;
+        let mut doc = AomNode::new(0, Role::Document);
+        doc.children = (1..=10_000)
+            .map(|i| {
+                let mut node = AomNode::new(i, Role::Heading { level: 2 });
+                node.name = Some(format!("Line {i:05}"));
+                node
+            })
+            .collect();
+        let identity = DocumentIdentity::from_root(&att.app, "large", None, &doc);
+        let _ = rt.handle_document_tree_sync(
+            &att.app,
+            att.app_epoch,
+            identity.clone(),
+            1,
+            10,
+            &doc,
+            false,
+            false,
+        );
+        let count = rt.engine().cursor.buffer.lines.len();
+        assert!(
+            count > 10_000 - 1,
+            "fixture must actually exceed old cap: {count}"
+        );
+        assert_eq!(
+            rt.start_say_all(att.app_epoch, None),
+            EventDisposition::ProcessedSpoken
+        );
+        let mut completed = 0;
+        for i in 0..count {
+            let expected = rt.engine().cursor.line_text(i).ok_or("line missing")?;
+            if expected.trim().is_empty() {
+                continue;
+            }
+            let entry = rt.say_all().current_entry().ok_or("early end")?;
+            assert_eq!(entry.line_index, Some(i));
+            assert_eq!(entry.text, expected);
+            assert_eq!(entry.buffer_offset, Some(rt.engine().cursor.offset));
+            assert!(matches!(rt.say_all.source, SayAllSource::Virtual { .. }));
+            assert!(rt.say_all.history.len() + rt.say_all.replay.len() <= MAX_SAY_ALL_HISTORY);
+            assert_eq!(
+                complete_current_say_all(&mut rt)?,
+                CallbackOutcome::UtteranceCompleted
+            );
+            completed += 1;
+            // Keep the recording test sink bounded independently of the reader.
+            rt.speech_mut().sink_mut().spoken.clear();
+        }
+        assert!(!rt.say_all().is_active());
+        assert_eq!(rt.say_all().lines_spoken(), completed);
+        assert!(!rt.say_all().was_truncated());
+
+        assert_eq!(
+            rt.start_say_all(att.app_epoch, Some(vec!["one".into(), "two".into()])),
+            EventDisposition::ProcessedSpoken
+        );
+        let old = rt
+            .speech()
+            .sink()
+            .last_stream
+            .ok_or("missing stale stream")?;
+        let _ = rt.handle_document_tree_sync(
+            &att.app,
+            att.app_epoch,
+            identity,
+            2,
+            20,
+            &doc,
+            false,
+            false,
+        );
+        assert!(
+            !rt.say_all().is_active(),
+            "same document revision must retire source"
+        );
+        assert_eq!(
+            rt.on_speech_callback(NativeCallback {
+                stream_id: old.0,
+                output_epoch: old.1,
+                kind: crate::speech::multilingual::NativeCallbackKind::BackingReleased
+            }),
+            CallbackOutcome::RejectedStale
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn say_all_native_unicode_boundaries_and_skip_ends() -> Result<(), String> {
+        let mut rt = make_runtime(Some(AppIdentity {
+            pid: 25,
+            launch_epoch_ms: 1,
+            app_id: "Editor".into(),
+        }))
+        .map_err(|e| format!("{e:?}"))?;
+        let att = rt
+            .active_attachment()
+            .cloned()
+            .ok_or("missing attachment")?;
+        let mut focus = FocusEvent::new(Role::Edit);
+        focus.text = Some(TextContext {
+            text: "intro\r\nשלום\u{2028}\nПривет\u{2029}A😀e\u{0301}".into(),
+            caret: 7,
+            selection: None,
+            font: None,
+            word: None,
+            misspelled: Vec::new(),
+            structure: None,
+            line: None,
+        });
+        let _ = rt.handle_native_focus(
+            &att.app,
+            att.app_epoch,
+            att.subscription_id,
+            1,
+            1,
+            1,
+            Admission::Ordinary,
+            focus,
+        );
+        assert_eq!(
+            rt.start_say_all(att.app_epoch, None),
+            EventDisposition::ProcessedSpoken
+        );
+        assert_eq!(
+            rt.say_all().current_entry().map(|e| e.text.as_str()),
+            Some("שלום")
+        );
+        assert!(rt.pause_say_all());
+        assert_eq!(
+            rt.skip_say_all(false),
+            EventDisposition::ProcessedMetadataOnly
+        );
+        assert!(
+            rt.say_all().is_paused(),
+            "backward at beginning preserves pause"
+        );
+        assert_eq!(rt.resume_say_all(), EventDisposition::ProcessedSpoken);
+        assert_eq!(rt.skip_say_all(true), EventDisposition::ProcessedSpoken);
+        assert_eq!(
+            rt.say_all().current_entry().map(|e| e.text.as_str()),
+            Some("Привет")
+        );
+        assert_eq!(rt.skip_say_all(true), EventDisposition::ProcessedSpoken);
+        assert_eq!(
+            rt.say_all().current_entry().map(|e| e.text.as_str()),
+            Some("A😀e\u{0301}")
+        );
+        let cancels = rt.speech().sink().cancels;
+        assert_eq!(
+            rt.skip_say_all(true),
+            EventDisposition::ProcessedMetadataOnly
+        );
+        assert!(!rt.say_all().is_active());
+        assert!(rt.speech().sink().cancels > cancels);
         Ok(())
     }
 

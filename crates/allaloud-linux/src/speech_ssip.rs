@@ -498,6 +498,8 @@ pub struct LinuxSpeechDispatcherSink {
     pending_callbacks: VecDeque<NativeCallback>,
     device_epoch: u64,
     suspended: bool,
+    last_submitted: Option<(u64, u64)>,
+    submitted_streams: u64,
     pub samples: Vec<LinuxSpeechSample>,
     pub recorded: Vec<RecordedSpeech>,
     pub cancel_ack_samples_us: Vec<u64>,
@@ -521,6 +523,8 @@ impl LinuxSpeechDispatcherSink {
             pending_callbacks: VecDeque::with_capacity(64),
             device_epoch: 1,
             suspended: false,
+            last_submitted: None,
+            submitted_streams: 0,
             samples: Vec::new(),
             recorded: Vec::new(),
             cancel_ack_samples_us: Vec::new(),
@@ -547,6 +551,8 @@ impl LinuxSpeechDispatcherSink {
             pending_callbacks: VecDeque::with_capacity(64),
             device_epoch: 1,
             suspended: false,
+            last_submitted: None,
+            submitted_streams: 0,
             samples: Vec::new(),
             recorded: Vec::new(),
             cancel_ack_samples_us: Vec::new(),
@@ -633,7 +639,10 @@ impl LinuxSpeechDispatcherSink {
     }
 
     pub fn last_stream(&self) -> Option<(u64, u64)> {
-        self.recorded.last().map(|r| (r.stream_id, r.output_epoch))
+        self.last_submitted
+    }
+    pub fn submitted_streams(&self) -> u64 {
+        self.submitted_streams
     }
 }
 
@@ -803,37 +812,46 @@ impl NativeSpeechSink for LinuxSpeechDispatcherSink {
             self.active_stream = Some((stream_id, output_epoch, msg_id));
         }
 
-        self.samples.push(LinuxSpeechSample {
-            stream_id,
-            output_epoch,
-            ssip_msg_id: msg_id,
-            voice_id: voice_id.to_owned(),
-            applied_rate: rate,
-            applied_volume: volume,
-            submit_us,
-            ssip_begin_us,
-            ssip_end_us,
-            pcm_observable,
-            first_pcm_us: pcm_stats.first_pcm_us,
-            first_output_buffer_us: pcm_stats.first_pcm_us,
-            sample_rate: if pcm_observable { 16_000 } else { 0 },
-            pcm_bytes: pcm_stats.pcm_bytes,
-            pcm_frames: pcm_stats.pcm_frames,
-            non_silent_frames: pcm_stats.non_silent_frames,
-            rms_energy_milli: pcm_stats.rms_energy_milli,
-            device_epoch: self.device_epoch,
-            human_audible_verified: false,
-        });
-        self.recorded.push(RecordedSpeech {
-            stream_id,
-            output_epoch,
-            voice_id: voice_id.to_owned(),
-            rate,
-            volume,
-            text: text.to_owned(),
-            interrupt,
-            mark,
-        });
+        allaloud_runtime::speech::multilingual::retain_native_sample(
+            &mut self.samples,
+            LinuxSpeechSample {
+                stream_id,
+                output_epoch,
+                ssip_msg_id: msg_id,
+                voice_id: voice_id.to_owned(),
+                applied_rate: rate,
+                applied_volume: volume,
+                submit_us,
+                ssip_begin_us,
+                ssip_end_us,
+                pcm_observable,
+                first_pcm_us: pcm_stats.first_pcm_us,
+                first_output_buffer_us: pcm_stats.first_pcm_us,
+                sample_rate: if pcm_observable { 16_000 } else { 0 },
+                pcm_bytes: pcm_stats.pcm_bytes,
+                pcm_frames: pcm_stats.pcm_frames,
+                non_silent_frames: pcm_stats.non_silent_frames,
+                rms_energy_milli: pcm_stats.rms_energy_milli,
+                device_epoch: self.device_epoch,
+                human_audible_verified: false,
+            },
+            self.mode == LinuxSpeechMode::LiveAudible,
+        );
+        self.last_submitted = Some((stream_id, output_epoch));
+        self.submitted_streams = self.submitted_streams.saturating_add(1);
+        // Raw ordinary text is diagnostic-only, never a live session history.
+        if self.mode != LinuxSpeechMode::LiveAudible {
+            self.recorded.push(RecordedSpeech {
+                stream_id,
+                output_epoch,
+                voice_id: voice_id.to_owned(),
+                rate,
+                volume,
+                text: text.to_owned(),
+                interrupt,
+                mark,
+            });
+        }
         Ok(stream_id)
     }
 
@@ -848,7 +866,11 @@ impl NativeSpeechSink for LinuxSpeechDispatcherSink {
             }
         }
         let ack_us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
-        self.cancel_ack_samples_us.push(ack_us);
+        allaloud_runtime::speech::multilingual::retain_native_sample(
+            &mut self.cancel_ack_samples_us,
+            ack_us,
+            self.mode == LinuxSpeechMode::LiveAudible,
+        );
         self.cancel_calls = self.cancel_calls.saturating_add(1);
         Ok(())
     }

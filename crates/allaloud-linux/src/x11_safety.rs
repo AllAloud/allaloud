@@ -453,6 +453,9 @@ pub struct X11ScopedKeyHook {
     threads: Vec<JoinHandle<()>>,
 }
 
+pub type ConfirmedHookCallback =
+    Box<dyn FnMut(KeyEvent) -> (KeyAction, Option<Box<dyn FnOnce() + Send>>) + Send>;
+
 impl X11ScopedKeyHook {
     /// Install a strictly scoped XInput2 passive grab on `target_window` bound
     /// to `authority`. Any key received while `authority.is_fail_open()` or
@@ -461,6 +464,21 @@ impl X11ScopedKeyHook {
         target_window: u32,
         authority: Arc<X11InputAuthority>,
         mut callback: HookCallback,
+    ) -> Result<Self, String> {
+        Self::start_scoped_confirmed(
+            target_window,
+            authority,
+            Box::new(move |event| (callback(event), None)),
+        )
+    }
+
+    /// A runtime action is queued only after this grab is actually released
+    /// as consumed, not after the independent watchdog has replayed it.
+    /// The decision callback must not perform reader side effects itself.
+    pub fn start_scoped_confirmed(
+        target_window: u32,
+        authority: Arc<X11InputAuthority>,
+        mut callback: ConfirmedHookCallback,
     ) -> Result<Self, String> {
         if target_window == 0 {
             return Err("refused: X11 scoped hook requires non-zero target window XID".into());
@@ -617,6 +635,22 @@ impl X11ScopedKeyHook {
                                         Key::Insert => held.insert = is_down,
                                         Key::CapsLock => held.caps_lock = is_down,
                                         Key::ScrollLock => held.scroll_lock = is_down,
+                                        Key::Control if is_down && !auth.is_fail_open() => {
+                                            let snap = auth.snapshot();
+                                            let event = KeyEvent::new(
+                                                Key::Control,
+                                                allaloud_core::input::Modifiers::none(),
+                                                true,
+                                            );
+                                            let (action, after) = callback(event);
+                                            if action == KeyAction::PassThrough
+                                                && auth.snapshot().generation == snap.generation
+                                            {
+                                                if let Some(action) = after {
+                                                    action();
+                                                }
+                                            }
+                                        }
                                         _ => {}
                                     }
                                 }
@@ -664,11 +698,16 @@ impl X11ScopedKeyHook {
                                     true,
                                     kp.time,
                                 );
-                                let action = callback(ke);
+                                let (action, after_consume) = callback(ke);
                                 let ours = pending.lock().ok().and_then(|mut s| s.take());
                                 if let Some(p) = ours {
+                                    let current = auth.snapshot();
                                     let mode = match action {
-                                        KeyAction::Consume if !auth.is_fail_open() => {
+                                        KeyAction::Consume
+                                            if current.admitted
+                                                && current.generation == snap.generation
+                                                && !current.emergency_revoked =>
+                                        {
                                             counters.keys_consumed.fetch_add(1, Ordering::AcqRel);
                                             xinput::EventMode::ASYNC_DEVICE
                                         }
@@ -679,14 +718,26 @@ impl X11ScopedKeyHook {
                                             xinput::EventMode::REPLAY_DEVICE
                                         }
                                     };
-                                    let _ = conn.xinput_xi_allow_events(
-                                        p.time,
-                                        p.device,
-                                        mode,
-                                        0,
-                                        x11rb::NONE,
-                                    );
+                                    let released = conn
+                                        .xinput_xi_allow_events(
+                                            p.time,
+                                            p.device,
+                                            mode,
+                                            0,
+                                            x11rb::NONE,
+                                        )
+                                        .ok()
+                                        .is_some_and(|cookie| cookie.check().is_ok());
                                     let _ = conn.flush();
+                                    if released
+                                        && (mode == xinput::EventMode::ASYNC_DEVICE
+                                            || (action == KeyAction::PassThrough
+                                                && current.generation == snap.generation))
+                                    {
+                                        if let Some(action) = after_consume {
+                                            action();
+                                        }
+                                    }
                                 }
                             }
                             Event::ClientMessage(_) if stop.load(Ordering::Acquire) => return,

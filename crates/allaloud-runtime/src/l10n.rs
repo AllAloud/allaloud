@@ -595,7 +595,7 @@ impl UiLocale {
                     .into()
             }
             (Self::En, Provider::LinuxSpeechDispatcher) => {
-                "Linux X11 Commands (SR = Insert or CapsLock): Control stops speech & Say All. SR + Shift+P Pause/Resume, T Title, Tab Focus, Up Line, Down Say All, Shift+Down Selection, F12 Time/Date (2x), Ctrl+I Page Summary, F7 Elements List (F6 Headings, F5 Form Controls), Ctrl+F Virtual Find, F3/Shift+F3 Find Next/Prev, Ctrl+Alt+PageUp/PageDown Faster/Slower rate, Ctrl+Alt+Arrows Table cells. Browser Ctrl+F and clipboard shortcuts pass through. Emergency Stop restores ordinary X11 input immediately."
+                "Linux X11 Commands (SR = Insert, verified window only): Control stops speech. SR + Down Say All; Left/Right skip, Shift+P pauses/resumes Say All. SR + T Title, Tab Focus, Up Line, Shift+Down Selection, F12 Time/Date, Ctrl+I Page Summary, F7 Links, F6 Headings, F5 Forms, Ctrl+F Virtual Find, F3/Shift+F3 Find Next/Prev. Browse H/U/R/T/F; Ctrl+Alt+Arrows within tables, Ctrl+Alt+PageUp/PageDown change rate. Browser Ctrl+F and clipboard shortcuts pass through. Stop or Emergency Stop in Control Center restores ordinary input."
                     .into()
             }
             (Self::He, Provider::MacAvSpeech) => {
@@ -607,7 +607,7 @@ impl UiLocale {
                     .into()
             }
             (Self::He, Provider::LinuxSpeechDispatcher) => {
-                "פקודות Linux X11 (SR = Insert או CapsLock): Control עוצר דיבור. SR + Shift+P השהיה/המשך, T כותרת, Tab מוקד, Up שורה, Down קריאה רציפה, Shift+Down בחירה, F12 שעה/תאריך, Ctrl+I סיכום עמוד, F7 רשימת רכיבים, Ctrl+F חיפוש וירטואלי, F3/Shift+F3 הבא/קודם, Ctrl+Alt+PageUp/PageDown מהירות, Ctrl+Alt+חצים תאי טבלה."
+                "פקודות Linux X11 (SR = Insert, חלון מאומת בלבד): Control עוצר דיבור. SR + Down קריאה רציפה; חצים שמאלה/ימינה דילוג, SR + Shift+P השהיה/המשך הקריאה. SR + T כותרת, Tab מוקד, Up שורה, Shift+Down בחירה, F12 שעה/תאריך, Ctrl+I סיכום עמוד, F7 קישורים, F6 כותרות, F5 טפסים, Ctrl+F חיפוש וירטואלי, F3/Shift+F3 הבא/קודם. גלישה H/U/R/T/F, Ctrl+Alt+חצים בתוך טבלה, Ctrl+Alt+PageUp/PageDown מהירות. עצירה או עצירת חירום במרכז הבקרה משחררות מקלדת."
                     .into()
             }
             (Self::Ru, Provider::MacAvSpeech) => {
@@ -619,7 +619,7 @@ impl UiLocale {
                     .into()
             }
             (Self::Ru, Provider::LinuxSpeechDispatcher) => {
-                "Команды Linux X11 (SR = Insert или CapsLock): Control останавливает речь. SR + Shift+P пауза/продолжить, T заголовок, Tab фокус, Up строка, Down читать всё, Shift+Down выделение, F12 время/дата, Ctrl+I сводка страницы, F7 список элементов, Ctrl+F виртуальный поиск, F3/Shift+F3 далее/ранее, Ctrl+Alt+PageUp/PageDown скорость, Ctrl+Alt+стрелки ячейки таблицы."
+                "Команды Linux X11 (SR = Insert, только проверенное окно): Control останавливает речь. SR + Down читать всё; Влево/Вправо пропуск строки, SR + Shift+P пауза/продолжение чтения. SR + T заголовок, Tab фокус, Up строка, Shift+Down выделение, F12 время/дата, Ctrl+I сводка страницы, F7 ссылки, F6 заголовки, F5 формы, Ctrl+F виртуальный поиск, F3/Shift+F3 далее/ранее. Навигация H/U/R/T/F, Ctrl+Alt+стрелки внутри таблиц, Ctrl+Alt+PageUp/PageDown скорость. Стоп или аварийный стоп в Центре управления освобождает клавиатуру."
                     .into()
             }
         }

@@ -385,6 +385,11 @@ impl<S: NativeSpeechSink> MultilingualSpeechPipeline<S> {
         self.source_revision
     }
 
+    /// Current utterance identity, before processing a provider callback.
+    pub(crate) fn active_utterance_id(&self) -> Option<u64> {
+        self.active.as_ref().map(|active| active.utterance_id)
+    }
+
     pub fn pending_len(&self) -> usize {
         self.pending.len()
     }
@@ -1167,6 +1172,33 @@ fn validate_voice_settings(settings: &VoiceSettings) -> Result<(), PipelineError
         return Err(PipelineError::InvalidSettings);
     }
     Ok(())
+}
+
+/// The native live session keeps a short content-free telemetry tail. Owned
+/// diagnostic modes retain their explicitly requested complete fixture data.
+pub const MAX_LIVE_NATIVE_SAMPLES: usize = 64;
+pub fn retain_native_sample<T>(samples: &mut Vec<T>, sample: T, live: bool) {
+    if live && samples.len() >= MAX_LIVE_NATIVE_SAMPLES {
+        samples.remove(0);
+    }
+    samples.push(sample);
+}
+
+#[cfg(test)]
+#[test]
+fn live_native_telemetry_retains_only_bounded_tail() {
+    let mut samples = Vec::new();
+    for i in 0..10_000 {
+        retain_native_sample(&mut samples, i, true);
+    }
+    assert_eq!(samples.len(), MAX_LIVE_NATIVE_SAMPLES);
+    assert_eq!(samples.first(), Some(&(10_000 - MAX_LIVE_NATIVE_SAMPLES)));
+    assert_eq!(samples.last(), Some(&9999));
+    let mut diagnostic = Vec::new();
+    for i in 0..100 {
+        retain_native_sample(&mut diagnostic, i, false);
+    }
+    assert_eq!(diagnostic.len(), 100);
 }
 
 /// Deterministic recorded speech event emitted by [`FakeNativeSynthesizer`].

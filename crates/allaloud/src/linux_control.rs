@@ -17,11 +17,12 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use allaloud_core::input::{Key, KeyAction, KeyEvent, Modifiers};
 use allaloud_core::settings::multilingual::{Language as ConfigLanguage, Mode, Provider};
 use allaloud_core::settings::Settings;
 use allaloud_linux::atspi_bus::{process_launch_epoch_ms, AtspiBusClient, AtspiSensitivity};
@@ -33,7 +34,8 @@ use allaloud_linux::speech_ssip::{
     enumerate_ssip_catalog, LinuxSpeechDispatcherSink, LinuxSpeechMode,
 };
 use allaloud_linux::wayland_probe::{assess_wayland_and_session, WaylandCapabilityAssessment};
-use allaloud_linux::x11_safety::X11InputAuthority;
+use allaloud_linux::x11_safety::{query_x11_foreground, X11InputAuthority, X11ScopedKeyHook};
+use allaloud_runtime::document_sync::DocumentIdentity;
 use allaloud_runtime::lifecycle::{
     AppIdentity, DailyLifecyclePolicy, EmergencyReason, SessionOwnerRegistry,
 };
@@ -47,6 +49,7 @@ use allaloud_runtime::speech::multilingual::{
     canonical_multilingual_settings, resolve_with_safe_fallback, Admission, Availability,
     MultilingualSpeechPipeline, OwnedCatalogVoice, SpeechKind,
 };
+use allaloud_runtime::web_dialogs::{ElementCategory, WebToolAction};
 use allaloud_runtime::SessionGate;
 use allaloud_ui_model::{decode, encode, ControlKind, FromUi, ToUi, Value};
 
@@ -126,6 +129,255 @@ fn build_linux_readiness(
     }
 }
 
+/// Only explicit, documented reader chords (and active Say All steering)
+/// are admitted. All other keys are replayed to the focused application.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProductivityCommand {
+    SayAll,
+    SayAllForward,
+    SayAllBackward,
+    SayAllPause,
+    Interrupt,
+    Clipboard(allaloud_runtime::l10n::ClipboardAction),
+    ReadKey(Key, Modifiers),
+    Rate(i32),
+    Elements(ElementCategory),
+    Find,
+    FindNext,
+    FindPrior,
+    Time,
+    PageSummary,
+}
+fn productivity_command(
+    event: &KeyEvent,
+    say_all: bool,
+    virtual_document: bool,
+    in_table: bool,
+) -> Option<ProductivityCommand> {
+    if !event.is_down {
+        return None;
+    }
+    let m = &event.modifiers;
+    if event.key == Key::Control {
+        return Some(ProductivityCommand::Interrupt);
+    }
+    if m.ctrl && !m.alt && !m.win && !m.shift && !m.insert && !m.caps_lock {
+        use allaloud_runtime::l10n::ClipboardAction;
+        let cue = match event.key {
+            Key::Alpha('C' | 'c') => Some(ClipboardAction::Copy),
+            Key::Alpha('X' | 'x') => Some(ClipboardAction::Cut),
+            Key::Alpha('V' | 'v') => Some(ClipboardAction::Paste),
+            Key::Alpha('A' | 'a') => Some(ClipboardAction::SelectAll),
+            Key::Alpha('Z' | 'z') => Some(ClipboardAction::Undo),
+            _ => None,
+        };
+        if let Some(cue) = cue {
+            return Some(ProductivityCommand::Clipboard(cue));
+        }
+    }
+    if m.ctrl && m.alt && !m.win && !m.shift && !m.insert {
+        match event.key {
+            Key::PageUp => return Some(ProductivityCommand::Rate(1)),
+            Key::PageDown => return Some(ProductivityCommand::Rate(-1)),
+            Key::LeftArrow | Key::RightArrow | Key::UpArrow | Key::DownArrow if in_table => {
+                return Some(ProductivityCommand::ReadKey(event.key, *m))
+            }
+            _ => {}
+        }
+    }
+    if virtual_document
+        && m.is_empty()
+        && !m.shift
+        && !m.caps_lock
+        && matches!(
+            event.key,
+            Key::Alpha('H' | 'h' | 'U' | 'u' | 'R' | 'r' | 'T' | 't' | 'F' | 'f')
+        )
+    {
+        return Some(ProductivityCommand::ReadKey(event.key, *m));
+    }
+    if m.alt || m.win {
+        return None;
+    }
+    if say_all && m.is_empty() && !m.caps_lock && !m.shift {
+        match event.key {
+            Key::RightArrow => return Some(ProductivityCommand::SayAllForward),
+            Key::LeftArrow => return Some(ProductivityCommand::SayAllBackward),
+            _ => {}
+        }
+    }
+    // Insert is the admitted desktop SR key. Unqualified laptop/CapsLock
+    // capture remains pass-through rather than guessing settings.
+    if !m.insert {
+        return None;
+    }
+    match (event.key, m.ctrl, m.shift) {
+        (Key::DownArrow, false, false) => Some(ProductivityCommand::SayAll),
+        (Key::Alpha('P' | 'p'), false, true) if say_all => Some(ProductivityCommand::SayAllPause),
+        (Key::F(7), false, false) if virtual_document => {
+            Some(ProductivityCommand::Elements(ElementCategory::Links))
+        }
+        (Key::F(6), false, false) if virtual_document => {
+            Some(ProductivityCommand::Elements(ElementCategory::Headings))
+        }
+        (Key::F(5), false, false) if virtual_document => {
+            Some(ProductivityCommand::Elements(ElementCategory::FormControls))
+        }
+        (Key::Alpha('F' | 'f'), true, false) if virtual_document => Some(ProductivityCommand::Find),
+        (Key::F(3), false, false) if virtual_document => Some(ProductivityCommand::FindNext),
+        (Key::F(3), false, true) if virtual_document => Some(ProductivityCommand::FindPrior),
+        (Key::F(12), false, false) => Some(ProductivityCommand::Time),
+        (Key::Alpha('T' | 't') | Key::Tab | Key::UpArrow, false, false)
+        | (Key::DownArrow, false, true) => Some(ProductivityCommand::ReadKey(event.key, *m)),
+        (Key::Alpha('I' | 'i'), true, false) if virtual_document => {
+            Some(ProductivityCommand::PageSummary)
+        }
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ProductivityFocus {
+    pid: u32,
+    epoch: u64,
+    window: u32,
+    element: u64,
+    generation: u64,
+    app_epoch: u64,
+    target_generation: u64,
+    bus: String,
+    path: String,
+    virtual_document: bool,
+    in_table: bool,
+    say_all: bool,
+}
+struct ConfirmedKey {
+    command: ProductivityCommand,
+    focus: ProductivityFocus,
+    pending: Arc<AtomicBool>,
+}
+impl Drop for ConfirmedKey {
+    fn drop(&mut self) {
+        self.pending.store(false, Ordering::Release);
+    }
+}
+
+struct FocusValidation {
+    focus: ProductivityFocus,
+    answer: mpsc::SyncSender<bool>,
+    deadline: Instant,
+}
+
+/// One bounded metadata verifier per session, never on the synchronous grab
+/// thread. A wedged AT-SPI provider cannot stall later keyboard grabs.
+fn spawn_focus_verifier() -> mpsc::SyncSender<FocusValidation> {
+    let (tx, rx) = mpsc::sync_channel::<FocusValidation>(1);
+    let _ = thread::Builder::new()
+        .name("allaloud-linux-key-admission".into())
+        .spawn(move || {
+            let mut client = None;
+            while let Ok(request) = rx.recv() {
+                if Instant::now() >= request.deadline {
+                    continue;
+                }
+                if client.is_none() {
+                    client = AtspiBusClient::connect().ok();
+                }
+                let f = request.focus;
+                let valid = query_x11_foreground().ok().flatten().is_some_and(|fg| {
+                    fg.pid == f.pid && fg.launch_epoch_ms == f.epoch && fg.window_xid == f.window
+                }) && client
+                    .as_ref()
+                    .is_some_and(|bus| bus.still_ordinary_focused(&f.bus, &f.path, f.pid, f.epoch))
+                    && Instant::now() < request.deadline;
+                let _ = request.answer.try_send(valid);
+            }
+        });
+    tx
+}
+
+fn install_productivity_hook(
+    window: u32,
+    authority: Arc<X11InputAuthority>,
+    focus: Arc<Mutex<Option<ProductivityFocus>>>,
+    tx: mpsc::SyncSender<ConfirmedKey>,
+    verifier: mpsc::SyncSender<FocusValidation>,
+) -> Result<X11ScopedKeyHook, String> {
+    let pending = Arc::new(AtomicBool::new(false));
+    let callback_authority = Arc::clone(&authority);
+    X11ScopedKeyHook::start_scoped_confirmed(
+        window,
+        authority,
+        Box::new(move |event| {
+            let start = Instant::now();
+            let Some(binding) = focus.try_lock().ok().and_then(|slot| slot.clone()) else {
+                return (KeyAction::PassThrough, None);
+            };
+            let Some(command) = productivity_command(
+                &event,
+                binding.say_all,
+                binding.virtual_document,
+                binding.in_table,
+            ) else {
+                return (KeyAction::PassThrough, None);
+            };
+            // Control is pass-through and stops speech without requesting
+            // any content. Every other key must pass independent current-focus
+            // validation before it is consumed or emits a clipboard cue.
+            if command != ProductivityCommand::Interrupt {
+                let (answer, checked) = mpsc::sync_channel(1);
+                let deadline = start + Duration::from_millis(100);
+                if verifier
+                    .try_send(FocusValidation {
+                        focus: binding.clone(),
+                        answer,
+                        deadline,
+                    })
+                    .is_err()
+                    || checked
+                        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                        .ok()
+                        != Some(true)
+                {
+                    return (KeyAction::PassThrough, None);
+                }
+            }
+            if callback_authority.snapshot().window_xid != binding.window
+                || callback_authority.verify_live(
+                    binding.pid,
+                    binding.epoch,
+                    binding.window,
+                    binding.element,
+                ) != Some(binding.generation)
+                || start.elapsed() >= Duration::from_millis(140)
+                || pending.swap(true, Ordering::AcqRel)
+            {
+                return (KeyAction::PassThrough, None);
+            }
+            let pass = matches!(
+                command,
+                ProductivityCommand::Interrupt | ProductivityCommand::Clipboard(_)
+            );
+            let delivery = ConfirmedKey {
+                command,
+                focus: binding,
+                pending: Arc::clone(&pending),
+            };
+            let tx = tx.clone();
+            (
+                if pass {
+                    KeyAction::PassThrough
+                } else {
+                    KeyAction::Consume
+                },
+                Some(Box::new(move || {
+                    let _ = tx.try_send(delivery);
+                })),
+            )
+        }),
+    )
+}
+
 enum WorkerCommand {
     ReloadSettings(Box<Settings>),
     ToolUiEvent(FromUi),
@@ -159,6 +411,7 @@ pub(crate) struct LinuxLiveRuntimeControl {
     scope_pid: Option<u32>,
     registry: Arc<SessionOwnerRegistry>,
     ui_tx: Option<mpsc::Sender<LinuxUiLoopEvent>>,
+    ui_pid: Arc<AtomicU32>,
     state: RuntimeSessionControlState,
     active: Option<ActiveWorker>,
     next_session_id: u64,
@@ -182,6 +435,7 @@ impl LinuxLiveRuntimeControl {
             scope_pid,
             registry,
             ui_tx: None,
+            ui_pid: Arc::new(AtomicU32::new(0)),
             state: RuntimeSessionControlState::Inactive,
             active: None,
             next_session_id: 1,
@@ -369,6 +623,7 @@ impl RuntimeSessionControlPort for LinuxLiveRuntimeControl {
         let wedge_ms = self.wedge_teardown_ms;
 
         let ui_tx_clone = self.ui_tx.clone();
+        let ui_pid = Arc::clone(&self.ui_pid);
         let handle = match thread::Builder::new()
             .name("allaloud-linux-runtime".into())
             .spawn(move || {
@@ -434,6 +689,16 @@ impl RuntimeSessionControlPort for LinuxLiveRuntimeControl {
                 let deadline = duration_secs.map(|s| started + Duration::from_secs(s));
                 let mut last_elem = 0u64;
                 let mut seq = 0u64;
+                let (key_tx, key_rx) = mpsc::sync_channel::<ConfirmedKey>(1);
+                let key_verifier = spawn_focus_verifier();
+                let key_focus = Arc::new(Mutex::new(None::<ProductivityFocus>));
+                let mut hook: Option<(u32, X11ScopedKeyHook)> = None;
+                let mut last_epoch = 0u64;
+                let mut last_document: Option<(String, String)> = None;
+                let mut prior_focus: Option<ProductivityFocus> = None;
+                let mut doc_dirty = true;
+                let mut doc_revision = 0u64;
+                let mut last_probe = Instant::now() - Duration::from_secs(1);
                 loop {
                     if em_clone.load(Ordering::Acquire) || gate_clone.is_retired() {
                         break;
@@ -455,9 +720,57 @@ impl RuntimeSessionControlPort for LinuxLiveRuntimeControl {
                                 let _ = rt.reload_full_settings(&new_settings);
                             }
                             WorkerCommand::ToolUiEvent(ui_ev) => {
-                                if let Some((_disp, ui_msgs, _action)) =
+                                let allowed = rt.active_attachment().is_some_and(|att| {
+                                    query_x11_foreground().ok().flatten().is_some_and(|fg|
+                                        fg.pid == ui_pid.load(Ordering::Acquire)
+                                        || (fg.pid == att.app.pid && fg.launch_epoch_ms == att.app.launch_epoch_ms
+                                            && prior_focus.as_ref().is_some_and(|f| f.window == fg.window_xid)))
+                                });
+                                if !allowed || !assess_wayland_and_session().classification.can_activate_x11_keyboard() {
+                                    rt.invalidate_native_document();
+                                    continue;
+                                }
+                                let mut stale_document = false;
+                                while let Ok(meta) = ev_rx.try_recv() {
+                                    use allaloud_runtime::lifecycle::LifecycleEventKind;
+                                    if rt.active_attachment().is_some_and(|att| meta.app_pid == att.app.pid && meta.subscription_id == att.subscription_id)
+                                        && matches!(meta.kind, LifecycleEventKind::TextChanged | LifecycleEventKind::WindowOpened | LifecycleEventKind::Announcement) {
+                                        stale_document = true;
+                                    }
+                                }
+                                if stale_document { rt.invalidate_native_document(); doc_dirty = true; prior_focus = None; continue; }
+                                if let Some((_disp, ui_msgs, action)) =
                                     rt.handle_web_tool_ui_event(&ui_ev)
                                 {
+                                    // Act only against the admitted app's exact live bus/path identity.
+                                    if let Some(att) = rt.active_attachment().cloned() {
+                                        if let Some(ref client) = bus {
+                                            let target = match &action {
+                                                WebToolAction::FocusNative { runtime_id, .. } | WebToolAction::ActivateNative { runtime_id, .. } => runtime_id.as_deref(),
+                                                _ => None,
+                                            };
+                                            let restore_id = prior_focus.as_ref().and_then(|f|
+                                                (f.pid == att.app.pid && f.epoch == att.app.launch_epoch_ms).then(|| format!("atspi|{}|{}", f.bus, f.path)));
+                                            let requested = if action == WebToolAction::RestorePriorFocus { restore_id.as_deref() } else { target };
+                                            if let Some((name, path)) = requested.and_then(|id| id.strip_prefix("atspi|")).and_then(|id| id.split_once('|')) {
+                                                let same_app = client.find_apps_by_pid(att.app.pid).is_ok_and(|apps| apps.iter().any(|a| a.bus_name == name));
+                                                if same_app {
+                                                    let result = if matches!(action, WebToolAction::ActivateNative { .. }) {
+                                                        client.inspect_object_pre_read(name, path, att.app.pid, att.app.launch_epoch_ms).ok()
+                                                            .filter(|snap| snap.sensitivity == AtspiSensitivity::Ordinary)
+                                                            .and_then(|snap| snap.actions.iter().position(|action| matches!(action.to_ascii_lowercase().as_str(), "click" | "press" | "activate" | "toggle")))
+                                                            .and_then(|i| i32::try_from(i).ok())
+                                                            .map_or(allaloud_linux::atspi_bus::ActionOutcome::NotSupported, |i| client.do_action(name, path, att.app.pid, att.app.launch_epoch_ms, i))
+                                                    } else {
+                                                        client.grab_focus(name, path, att.app.pid, att.app.launch_epoch_ms)
+                                                    };
+                                                    if result != allaloud_linux::atspi_bus::ActionOutcome::Delivered {
+                                                        let _ = rt.announce_unsupported_guidance("Native action unavailable.");
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                     if let Some(ref tx) = ui_tx_clone {
                                         for msg in ui_msgs {
                                             let _ = tx.send(LinuxUiLoopEvent::WorkerToUi(msg));
@@ -472,49 +785,175 @@ impl RuntimeSessionControlPort for LinuxLiveRuntimeControl {
                             let _ = tx.send(LinuxUiLoopEvent::WorkerToUi(pending_msg));
                         }
                     }
-                    rt.poll_environment();
-                    if let Some(att) = rt.active_attachment().cloned() {
-                        while let Ok(meta) = ev_rx.try_recv() {
-                            let kind = meta.kind;
-                            let ev = upstream_metadata_event(
-                                &att,
-                                meta.sequence,
-                                meta.timestamp_ms,
-                                kind,
-                                meta.element_hash,
-                            );
-                            let _ = rt.handle_upstream_metadata_event(ev);
+                    let foreground = query_x11_foreground().ok().flatten();
+                    let helper_owns_focus = foreground.as_ref().is_some_and(|f| f.pid == ui_pid.load(Ordering::Acquire));
+                    if helper_owns_focus {
+                        if !assess_wayland_and_session().classification.can_activate_x11_keyboard() {
+                            rt.on_protected_observation();
                         }
-                        if let Some(ref mut client) = bus {
-                            if let Ok(Some(snap)) = client.find_focused_in_pid(
-                                att.app.pid,
-                                att.app.launch_epoch_ms,
-                                256,
-                            ) {
-                                if snap.element_hash != last_elem {
-                                    last_elem = snap.element_hash;
-                                    seq = seq.saturating_add(1);
-                                    let adm = match snap.sensitivity {
-                                        AtspiSensitivity::Ordinary => Admission::Ordinary,
-                                        AtspiSensitivity::Protected => Admission::Protected,
-                                        AtspiSensitivity::Unknown => Admission::Unknown,
-                                    };
-                                    let _ = rt.handle_native_focus(
-                                        &att.app,
-                                        att.app_epoch,
-                                        att.subscription_id,
-                                        snap.element_hash,
-                                        seq,
-                                        u64::try_from(started.elapsed().as_millis()).unwrap_or(0),
-                                        adm,
-                                        snap.to_focus_event(),
-                                    );
+                        // Tool UI is not a new reading source. Keep the admitted
+                        // document, but immediately release all keyboard claims.
+                        auth_clone.revoke_fail_open();
+                        if let Ok(mut focus) = key_focus.lock() { *focus = None; }
+                        if !rt.web_tools().is_open() {
+                            rt.lifecycle_mut().suspend_with(allaloud_runtime::lifecycle::SuspendReason::NoForegroundApp);
+                            prior_focus = None;
+                        }
+                    } else {
+                        rt.poll_environment();
+                        if let (Some(att), Some(fg)) = (rt.active_attachment().cloned(), foreground) {
+                            if fg.pid == att.app.pid && fg.launch_epoch_ms == att.app.launch_epoch_ms {
+                                if last_epoch != att.app_epoch || hook.as_ref().is_none_or(|(window, _)| *window != fg.window_xid) {
+                                    auth_clone.revoke_fail_open();
+                                    hook = None;
+                                    if let Ok(mut focus) = key_focus.lock() { *focus = None; }
+                                    rt.lifecycle_mut().input_safety_mut().set_scoped_window_xid(fg.window_xid);
+                                    last_elem = 0; last_epoch = att.app_epoch; last_document = None; prior_focus = None; doc_dirty = true;
+                                    last_probe = Instant::now() - Duration::from_secs(1);
+                                    if let Ok(h) = install_productivity_hook(fg.window_xid, Arc::clone(&auth_clone), Arc::clone(&key_focus), key_tx.clone(), key_verifier.clone()) {
+                                        hook = Some((fg.window_xid, h));
+                                    }
                                 }
+                                let mut requested_probe = false;
+                                while let Ok(meta) = ev_rx.try_recv() {
+                                    if meta.app_pid != att.app.pid || meta.subscription_id != att.subscription_id { continue; }
+                                    requested_probe = true;
+                                    use allaloud_runtime::lifecycle::LifecycleEventKind;
+                                    if matches!(meta.kind, LifecycleEventKind::TextChanged | LifecycleEventKind::WindowActivated | LifecycleEventKind::WindowOpened | LifecycleEventKind::WindowClosed | LifecycleEventKind::Announcement | LifecycleEventKind::FocusChanged) { doc_dirty = true; }
+                                    let ev = upstream_metadata_event(&att, meta.sequence, meta.timestamp_ms, meta.kind, meta.element_hash);
+                                    let _ = rt.handle_upstream_metadata_event(ev);
+                                }
+                                if requested_probe || last_probe.elapsed() >= Duration::from_millis(250) || auth_clone.is_fail_open() {
+                                    last_probe = Instant::now();
+                                    if bus.is_none() { bus = AtspiBusClient::connect().ok(); }
+                                    let snapshot = bus.as_ref().and_then(|client| client.find_focused_in_pid(att.app.pid, att.app.launch_epoch_ms, 256).ok().flatten());
+                                    if let Some(snap) = snapshot {
+                                        let changed = snap.element_hash != last_elem;
+                                        let admission = match snap.sensitivity {
+                                            AtspiSensitivity::Ordinary => Admission::Ordinary,
+                                            AtspiSensitivity::Protected => Admission::Protected,
+                                            AtspiSensitivity::Unknown => Admission::Unknown,
+                                        };
+                                        if changed || auth_clone.is_fail_open() || admission != Admission::Ordinary {
+                                            last_elem = snap.element_hash;
+                                            seq = seq.saturating_add(1);
+                                            let _ = rt.handle_native_focus(&att.app, att.app_epoch, att.subscription_id, snap.element_hash, seq,
+                                                u64::try_from(started.elapsed().as_millis()).unwrap_or(0), admission, snap.to_focus_event());
+                                        }
+                                        if !changed && admission == Admission::Ordinary {
+                                            if let Some(context) = snap.to_focus_event().text {
+                                                if rt.native_text_changed(&context) {
+                                                    seq = seq.saturating_add(1);
+                                                    let _ = rt.handle_native_text_context(&att.app, att.app_epoch, att.subscription_id, snap.element_hash, seq, u64::try_from(started.elapsed().as_millis()).unwrap_or(0), admission, context, false);
+                                                }
+                                            }
+                                        }
+                                        if admission == Admission::Ordinary && hook.is_some() && !rt.is_paused() {
+                                            let document = bus.as_ref().and_then(|client| client.document_ancestor(&snap));
+                                            if document != last_document || doc_dirty {
+                                                if let Some((name, path)) = document.as_ref() {
+                                                    if let Some(tree) = bus.as_ref().and_then(|client| client.read_bounded_aom_tree(name, path, att.app.pid, att.app.launch_epoch_ms, 512).ok()) {
+                                                        let identity = DocumentIdentity::from_root(&att.app, fg.window_xid.to_string(), None, &tree.0);
+                                                        if rt.document_sync().cached_tree() != Some(&tree.0) || rt.document_sync().identity() != Some(&identity) {
+                                                            doc_revision = doc_revision.saturating_add(1);
+                                                            let _ = rt.handle_document_tree_sync(&att.app, att.app_epoch, identity, doc_revision, seq, &tree.0, false, false);
+                                                        }
+                                                        last_document = document;
+                                                        doc_dirty = false;
+                                                    } else {
+                                                        rt.invalidate_native_document();
+                                                        last_document = None;
+                                                        doc_dirty = true;
+                                                    }
+                                                } else {
+                                                    last_document = None;
+                                                    if rt.engine().app_mode == allaloud_core::engine::AppMode::VirtualBuffer {
+                                                        rt.invalidate_native_document();
+                                                    }
+                                                    doc_dirty = false;
+                                                }
+                                            }
+                                            let generation = auth_clone.verify_live(att.app.pid, att.app.launch_epoch_ms, fg.window_xid, snap.element_hash);
+                                            if let Ok(mut slot) = key_focus.lock() {
+                                                *slot = generation.map(|generation| ProductivityFocus {
+                                                    pid: att.app.pid, epoch: att.app.launch_epoch_ms, window: fg.window_xid, element: snap.element_hash,
+                                                    generation, app_epoch: att.app_epoch, target_generation: att.target_generation,
+                                                    bus: snap.bus_name, path: snap.object_path,
+                                                    virtual_document: last_document.is_some() && !doc_dirty && rt.is_web_browse_mode(),
+                                                    in_table: rt.is_web_browse_mode() && rt.engine().cursor.buffer.table_at_offset(rt.engine().cursor.offset).is_some(),
+                                                    say_all: rt.say_all().is_active(),
+                                                });
+                                                prior_focus = slot.clone();
+                                            }
+                                        } else {
+                                            auth_clone.revoke_fail_open();
+                                            if let Ok(mut slot) = key_focus.lock() { *slot = None; }
+                                            last_document = None;
+                                        }
+                                    } else {
+                                        auth_clone.revoke_fail_open();
+                                        if let Ok(mut slot) = key_focus.lock() { *slot = None; }
+                                        rt.clear_stale_native_text();
+                                        rt.invalidate_native_document();
+                                        prior_focus = None;
+                                        last_elem = 0; doc_dirty = true;
+                                    }
+                                }
+                            } else {
+                                auth_clone.revoke_fail_open(); hook = None; last_elem = 0; doc_dirty = true;
+                                if let Ok(mut slot) = key_focus.lock() { *slot = None; }
                             }
+                        } else {
+                            auth_clone.revoke_fail_open(); hook = None; last_elem = 0; doc_dirty = true;
+                            if let Ok(mut slot) = key_focus.lock() { *slot = None; }
                         }
+                    }
+                    while let Ok(key) = key_rx.try_recv() {
+                        let f = &key.focus;
+                        let current = rt.active_attachment().is_some_and(|att| att.app_epoch == f.app_epoch && att.target_generation == f.target_generation)
+                            && auth_clone.verify_live(f.pid, f.epoch, f.window, f.element) == Some(f.generation)
+                            && query_x11_foreground().ok().flatten().is_some_and(|fg| fg.pid == f.pid && fg.launch_epoch_ms == f.epoch && fg.window_xid == f.window)
+                            && bus.as_ref().is_some_and(|client| client.still_ordinary_focused(&f.bus, &f.path, f.pid, f.epoch));
+                        if !current { continue; }
+                        let msgs = match key.command {
+                            ProductivityCommand::SayAll => { let _ = rt.start_say_all(f.app_epoch, None); Vec::new() }
+                            ProductivityCommand::SayAllForward => { let _ = rt.skip_say_all(true); Vec::new() }
+                            ProductivityCommand::SayAllBackward => { let _ = rt.skip_say_all(false); Vec::new() }
+                            ProductivityCommand::Interrupt => { let _ = rt.interrupt_speech(); Vec::new() }
+                            ProductivityCommand::Clipboard(cue) => { let _ = rt.announce_clipboard_action(cue, Admission::Ordinary); Vec::new() }
+                            ProductivityCommand::ReadKey(key, modifiers) => {
+                                seq = seq.saturating_add(1);
+                                let mut event = KeyEvent::new(key, modifiers, true);
+                                event.time_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
+                                let _ = rt.handle_key_command_with_decision(f.app_epoch, f.target_generation, f.element, seq, &event); Vec::new()
+                            }
+                            ProductivityCommand::Rate(delta) => {
+                                let (_, updated) = rt.adjust_speech_rate_with_settings(delta);
+                                if let (Some(tx), Some(voice)) = (&ui_tx_clone, updated) { let _ = tx.send(LinuxUiLoopEvent::LiveVoiceRate(voice)); }
+                                Vec::new()
+                            }
+                            ProductivityCommand::SayAllPause => {
+                                if rt.say_all().is_paused() { let _ = rt.resume_say_all(); } else { let _ = rt.pause_say_all(); }
+                                Vec::new()
+                            }
+                            ProductivityCommand::Elements(category) => rt.open_elements_list(f.app_epoch, category).1,
+                            ProductivityCommand::Find => rt.open_virtual_find(f.app_epoch).1,
+                            ProductivityCommand::FindNext | ProductivityCommand::FindPrior => { let _ = rt.find_in_page(f.app_epoch, None, None, key.command == ProductivityCommand::FindNext); Vec::new() }
+                            ProductivityCommand::Time => { let _ = rt.announce_time_or_date(u64::try_from(started.elapsed().as_millis()).unwrap_or(0)); Vec::new() }
+                            ProductivityCommand::PageSummary => { let _ = rt.announce_page_summary(); Vec::new() }
+                        };
+                        if let Some(ref tx) = ui_tx_clone { for msg in msgs { let _ = tx.send(LinuxUiLoopEvent::WorkerToUi(msg)); } }
+                        if let Ok(mut slot) = key_focus.lock() { if let Some(binding) = slot.as_mut() { binding.say_all = rt.say_all().is_active();
+                            binding.virtual_document = last_document.is_some() && !doc_dirty && rt.is_web_browse_mode();
+                            binding.in_table = binding.virtual_document && rt.engine().cursor.buffer.table_at_offset(rt.engine().cursor.offset).is_some(); } }
                     }
                     while let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
                         let _ = rt.on_speech_callback(cb);
+                    }
+                    if let Ok(mut slot) = key_focus.lock() {
+                        if let Some(binding) = slot.as_mut() { binding.say_all = rt.say_all().is_active();
+                            binding.virtual_document = last_document.is_some() && !doc_dirty && rt.is_web_browse_mode();
+                            binding.in_table = binding.virtual_document && rt.engine().cursor.buffer.table_at_offset(rt.engine().cursor.offset).is_some(); }
                     }
                     thread::sleep(Duration::from_millis(25));
                 }
@@ -711,6 +1150,7 @@ pub(crate) fn run_interactive(
     let catalog = enumerate_ssip_catalog(true).unwrap_or_default();
     let owner_reg = SessionOwnerRegistry::new();
     let (ui_loop_tx, ui_loop_rx) = mpsc::channel::<LinuxUiLoopEvent>();
+    let helper_pid = Arc::new(AtomicU32::new(0));
     let (readiness, rt_ctrl): (RuntimeReadinessSummary, Box<dyn RuntimeSessionControlPort>) =
         if live_beta {
             let speech_mode = if diagnostic_mode {
@@ -731,6 +1171,7 @@ pub(crate) fn run_interactive(
                 owner_reg,
             );
             live.set_ui_event_sender(ui_loop_tx.clone());
+            live.ui_pid = Arc::clone(&helper_pid);
             let r = live.recheck_readiness().unwrap_or_else(|| {
                 build_linux_readiness(
                     &assessment,
@@ -776,6 +1217,7 @@ pub(crate) fn run_interactive(
         }
     };
 
+    helper_pid.store(child.id(), Ordering::Release);
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         let _ = child.kill();
         let _ = child.wait();
@@ -1149,5 +1591,133 @@ pub(crate) fn run_qualify_multilingual_catalog() -> i32 {
         0
     } else {
         1
+    }
+}
+
+#[cfg(test)]
+mod productivity_tests {
+    use super::*;
+    use allaloud_core::input::Modifiers;
+
+    #[test]
+    fn scoped_productivity_policy_never_consumes_ordinary_editor_input() {
+        for key in [Key::Alpha('A'), Key::LeftArrow, Key::F(3), Key::DownArrow] {
+            let e = KeyEvent::new(key, Modifiers::none(), true);
+            assert_eq!(productivity_command(&e, false, false, false), None);
+        }
+        let sr = Modifiers {
+            insert: true,
+            ..Modifiers::none()
+        };
+        let read = KeyEvent::new(Key::DownArrow, sr, true);
+        assert_eq!(
+            productivity_command(&read, false, false, false),
+            Some(ProductivityCommand::SayAll)
+        );
+        let heading = KeyEvent::new(Key::F(6), sr, true);
+        assert_eq!(productivity_command(&heading, false, false, false), None);
+        assert_eq!(
+            productivity_command(&heading, false, true, false),
+            Some(ProductivityCommand::Elements(ElementCategory::Headings))
+        );
+        let right = KeyEvent::new(Key::RightArrow, Modifiers::none(), true);
+        assert_eq!(
+            productivity_command(&right, true, true, false),
+            Some(ProductivityCommand::SayAllForward)
+        );
+        let release = KeyEvent::new(Key::DownArrow, sr, false);
+        assert_eq!(productivity_command(&release, false, true, false), None);
+    }
+    #[test]
+    #[ignore = "requires explicitly owned WebKit fixture and isolated Xvfb/SSIP session"]
+    fn production_linux_owner_real_scoped_key_opens_elements_list() -> Result<(), String> {
+        let pid = std::env::var("ALLALOUD_OWNED_WEBKIT_PID")
+            .map_err(|e| e.to_string())?
+            .parse::<u32>()
+            .map_err(|e| e.to_string())?;
+        let epoch = process_launch_epoch_ms(pid).ok_or("fixture exited")?;
+        let xid = allaloud_linux::x11_safety::find_window_xid_for_pid(pid)?
+            .ok_or("fixture window missing")?;
+        let activate = Command::new("xdotool")
+            .args(["windowactivate", "--sync", &xid.to_string()])
+            .status()
+            .map_err(|e| e.to_string())?;
+        assert!(activate.success());
+        let registry = SessionOwnerRegistry::new();
+        let mut owner = LinuxLiveRuntimeControl::new(
+            "Owned WebKit fixture",
+            false,
+            true,
+            LinuxSpeechMode::SsipProtocolOnly,
+            Some(pid),
+            Arc::clone(&registry),
+        );
+        let (tx, rx) = mpsc::channel();
+        owner.set_ui_event_sender(tx);
+        let _ = owner.start_with_settings(Some(45), &Settings::default())?;
+        let result = (|| -> Result<(), String> {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            let mut ready = false;
+            while Instant::now() < deadline {
+                if let Some(active) = owner.active.as_ref() {
+                    let a = active.authority.snapshot();
+                    if a.admitted
+                        && a.pid == pid
+                        && a.launch_epoch_ms == epoch
+                        && a.window_xid == xid
+                    {
+                        ready = true;
+                        break;
+                    }
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            if !ready {
+                return Err("production owner never admitted actual fixture focus".into());
+            }
+            // Allow the initial bounded AT-SPI document capture to finish.
+            thread::sleep(Duration::from_secs(2));
+            let foreground = query_x11_foreground()?.ok_or("fixture not foreground")?;
+            if foreground.pid != pid || foreground.window_xid != xid {
+                return Err("fixture focus changed".into());
+            }
+            let start = Instant::now();
+            let sent = Command::new("xdotool")
+                .args(["key", "Insert+F6"])
+                .status()
+                .map_err(|e| e.to_string())?;
+            if !sent.success() {
+                return Err("fixture key delivery failed".into());
+            }
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                let msg = rx
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .map_err(|e| format!("production owner did not open Elements List: {e}"))?;
+                if let LinuxUiLoopEvent::WorkerToUi(ToUi::DialogShow { dialog }) = msg {
+                    let exact = dialog.controls.iter().any(|c| c.id == allaloud_runtime::web_dialogs::CTRL_ELEM_LIST
+                        && matches!(&c.kind, ControlKind::ListBox { items, .. } if items.iter().any(|i| i.contains("Mixed Language Reading")) && items.iter().any(|i| i.contains("Platform Matrix"))));
+                    if !exact {
+                        return Err("production key opened an incorrect or empty list".into());
+                    }
+                    println!(
+                        "production_scoped_x11_elements_passed=true command_to_dialog_ms={}",
+                        start.elapsed().as_millis()
+                    );
+                    if !owner.route_tool_ui_event(&FromUi::DialogClosed { id: dialog.id }) {
+                        return Err("owner close route failed".into());
+                    }
+                    return Ok(());
+                }
+            }
+        })();
+        let stop = owner.stop_session();
+        if stop.is_err() {
+            let _ = owner.emergency_stop();
+        }
+        result?;
+        stop?;
+        assert!(!registry.is_owned());
+        Ok(())
     }
 }

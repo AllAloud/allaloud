@@ -377,6 +377,23 @@ fn convert(node: &WebNode, next_id: &mut usize, by_id: &HashMap<i32, &WebNode>) 
     let mut set_attr = |key: &str, value: String| {
         aom.attributes.insert(key.to_owned(), value);
     };
+    // Only native, positively admitted AT-SPI adapter metadata uses these
+    // namespaced keys. Do not treat arbitrary provider attributes as action IDs.
+    if let Some(runtime_id) = attr("allaloud_atspi_runtime_id") {
+        set_attr("runtime_id", runtime_id);
+    }
+    for (source, target) in [
+        ("allaloud_atspi_rowcount", "aria_rowcount"),
+        ("allaloud_atspi_colcount", "aria_colcount"),
+        ("allaloud_atspi_rowindex", "aria_rowindex"),
+        ("allaloud_atspi_colindex", "aria_colindex"),
+        ("allaloud_atspi_rowspan", "aria_rowspan"),
+        ("allaloud_atspi_colspan", "aria_colspan"),
+    ] {
+        if let Some(value) = attr(source).filter(|v| v.parse::<usize>().is_ok_and(|n| n > 0)) {
+            set_attr(target, value);
+        }
+    }
     match (&role, node.role) {
         (Role::Group, WebRole::Document) => set_attr("aria_role", "article".to_owned()),
         // A fieldset: a named grouping. An unnamed one (a form, a section) keeps its xml-roles.

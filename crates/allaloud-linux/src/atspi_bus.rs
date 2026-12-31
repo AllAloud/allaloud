@@ -564,6 +564,73 @@ impl AtspiBusClient {
         })
     }
 
+    /// Key admission reads only metadata of the already identified target.
+    /// A focus move inside the same X11 window must never authorize capture.
+    pub fn still_ordinary_focused(&self, bus: &str, path: &str, pid: u32, epoch: u64) -> bool {
+        if process_launch_epoch_ms(pid) != Some(epoch) {
+            return false;
+        }
+        let role = self.get_role(bus, path);
+        let name = self.get_role_name(bus, path).unwrap_or_default();
+        let bits = self.get_state_bits(bus, path);
+        if !bits.is_some_and(|b| has_bit(b, state::FOCUSED)) {
+            return false;
+        }
+        let attrs = if should_check_privacy_attributes(role, Some(&name)) {
+            self.get_attributes(bus, path)
+        } else {
+            None
+        };
+        classify_atspi_pre_read(role, Some(&name), bits, attrs.as_ref())
+            == AtspiSensitivity::Ordinary
+    }
+
+    /// Find an actual document ancestor of the admitted focused object using
+    /// only role and parent metadata. No arbitrary first document in another tab.
+    pub fn document_ancestor(&self, focus: &SafeAtspiSnapshot) -> Option<(String, String)> {
+        if focus.sensitivity != AtspiSensitivity::Ordinary
+            || process_launch_epoch_ms(focus.pid) != Some(focus.launch_epoch_ms)
+        {
+            return None;
+        }
+        let mut bus = focus.bus_name.clone();
+        let mut path = focus.object_path.clone();
+        let mut document = None;
+        for _ in 0..32 {
+            let role = self.get_role_name(&bus, &path)?;
+            if matches!(
+                role.to_ascii_lowercase().as_str(),
+                "document web" | "document frame" | "document text"
+            ) {
+                document = Some((bus.clone(), path.clone()));
+            }
+            if path == APP_ROOT_PATH {
+                break;
+            }
+            let proxy = self.proxy(&bus, &path, "org.a11y.atspi.Accessible").ok()?;
+            let Ok((parent_bus, parent_path)) =
+                proxy.get_property::<(String, OwnedObjectPath)>("Parent")
+            else {
+                break;
+            };
+            let parent_bus = if parent_bus.is_empty() {
+                bus.clone()
+            } else {
+                parent_bus
+            };
+            let parent_path = parent_path.to_string();
+            if parent_path == path
+                || parent_path == "/org/a11y/atspi/null"
+                || parent_bus != focus.bus_name
+            {
+                break;
+            }
+            bus = parent_bus;
+            path = parent_path;
+        }
+        document
+    }
+
     /// Locate the currently focused AT-SPI2 control inside `pid` via a bounded
     /// breadth-first walk checking ONLY `GetState` for `FOCUSED` before running
     /// two-phase `inspect_object_pre_read`.
@@ -731,6 +798,11 @@ impl AtspiBusClient {
         let mut attributes =
             attrs.unwrap_or_else(|| self.get_attributes(bus, path).unwrap_or_default());
         let ifaces = self.get_interfaces(bus, path);
+        attributes.retain(|key, _| !key.starts_with("allaloud_atspi_"));
+        attributes.insert(
+            "allaloud_atspi_runtime_id".to_owned(),
+            format!("atspi|{bus}|{path}"),
+        );
         // Pre-read-safe AT-SPI2 semantic table metadata (queried ONLY on admitted
         // Ordinary nodes; never queried on Protected/Unknown controls).
         if ifaces.iter().any(|i| i == "org.a11y.atspi.Table") {
@@ -738,14 +810,14 @@ impl AtspiBusClient {
                 if let Ok(rows) = tp.get_property::<i32>("NRows") {
                     if rows > 0 {
                         attributes
-                            .entry("rowcount".to_owned())
+                            .entry("allaloud_atspi_rowcount".to_owned())
                             .or_insert_with(|| rows.to_string());
                     }
                 }
                 if let Ok(cols) = tp.get_property::<i32>("NColumns") {
                     if cols > 0 {
                         attributes
-                            .entry("colcount".to_owned())
+                            .entry("allaloud_atspi_colcount".to_owned())
                             .or_insert_with(|| cols.to_string());
                     }
                 }
@@ -754,28 +826,28 @@ impl AtspiBusClient {
         if ifaces.iter().any(|i| i == "org.a11y.atspi.TableCell") {
             if let Ok(cp) = self.proxy(bus, path, "org.a11y.atspi.TableCell") {
                 if let Ok((r, c)) = cp.get_property::<(i32, i32)>("Position") {
-                    if r >= 0 {
+                    if let Some(r) = r.checked_add(1).filter(|&n| n > 0) {
                         attributes
-                            .entry("rowindex".to_owned())
-                            .or_insert_with(|| (r + 1).to_string());
+                            .entry("allaloud_atspi_rowindex".to_owned())
+                            .or_insert_with(|| r.to_string());
                     }
-                    if c >= 0 {
+                    if let Some(c) = c.checked_add(1).filter(|&n| n > 0) {
                         attributes
-                            .entry("colindex".to_owned())
-                            .or_insert_with(|| (c + 1).to_string());
+                            .entry("allaloud_atspi_colindex".to_owned())
+                            .or_insert_with(|| c.to_string());
                     }
                 }
                 if let Ok(rs) = cp.get_property::<i32>("RowSpan") {
                     if rs > 1 {
                         attributes
-                            .entry("rowspan".to_owned())
+                            .entry("allaloud_atspi_rowspan".to_owned())
                             .or_insert_with(|| rs.to_string());
                     }
                 }
                 if let Ok(cs) = cp.get_property::<i32>("ColumnSpan") {
                     if cs > 1 {
                         attributes
-                            .entry("colspan".to_owned())
+                            .entry("allaloud_atspi_colspan".to_owned())
                             .or_insert_with(|| cs.to_string());
                     }
                 }

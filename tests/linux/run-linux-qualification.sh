@@ -30,7 +30,7 @@ fi
 
 cleanup() {
     set +e
-    for pid in ${FIXTURE_A_PID:-} ${FIXTURE_B_PID:-} ${UI_CTRL_PID:-} ${WM_PID:-} ${REG_PID:-} ${BUS_PID:-}; do
+    for pid in ${FIXTURE_A_PID:-} ${FIXTURE_B_PID:-} ${UI_CTRL_PID:-} ${WEBKIT_PID:-} ${WM_PID:-} ${REG_PID:-} ${BUS_PID:-}; do
         [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
     done
     pkill -f "speech-dispatcher" 2>/dev/null || true
@@ -224,27 +224,20 @@ wait "$KILL_PID" 2>/dev/null || true
 "$LAB_BIN" --runtime-session --duration-ms 1200 --scope-pid "$FIXTURE_A_PID" \
     | tee "$OUT_DIR/runtime-relaunch-after-sigkill.json"
 
-echo "=== [6/7] Optional real browser fixture check (if Chromium/Chrome present) ==="
-CHROME_BIN="$(command -v google-chrome || command -v chromium || command -v chromium-browser || true)"
-if [ -n "$CHROME_BIN" ]; then
-    CHROME_PROFILE="${OUT_DIR}-chrome-profile"
-    mkdir -p "$CHROME_PROFILE"
-    "$CHROME_BIN" \
-        --user-data-dir="$CHROME_PROFILE" \
-        --no-first-run --no-default-browser-check --disable-gpu --no-sandbox \
-        --force-renderer-accessibility \
-        "file://$ROOT/tests/fixtures/web-beta-fixture.html" \
-        >"$OUT_DIR/chrome.log" 2>&1 &
-    CHROME_PID=$!
-    sleep 4.0
-    if kill -0 "$CHROME_PID" 2>/dev/null; then
-        "$LAB_BIN" --audit-browser-privacy --target-pid "$CHROME_PID" \
-            | tee "$OUT_DIR/browser-xa11y-probe.json" || true
-        kill "$CHROME_PID" 2>/dev/null || true
-        wait "$CHROME_PID" 2>/dev/null || true
-    fi
-else
-    echo "INFO: No Chromium/Chrome binary installed on runner; skipping live browser probe."
-fi
-
+echo "=== [6/7] Owned real WebKitGTK fixture and actual GTK/SSIP productivity ==="
+GTK_MODULES=atk-bridge python3 "$ROOT/tests/linux/webkit_beta_fixture.py" "$ROOT/tests/fixtures/web-beta-fixture.html" >"$OUT_DIR/webkit.log" 2>&1 &
+WEBKIT_PID=$!
+for _ in $(seq 1 80); do
+    if grep -q '^READY' "$OUT_DIR/webkit.log"; then break; fi
+    if ! kill -0 "$WEBKIT_PID" 2>/dev/null; then cat "$OUT_DIR/webkit.log" >&2; exit 1; fi
+    sleep 0.25
+done
+grep -q '^READY' "$OUT_DIR/webkit.log"
+"$LAB_BIN" --audit-browser-privacy --target-pid "$WEBKIT_PID" --ui-helper "$(dirname "$ALLALOUD_BIN")/AllAloudUI" | tee "$OUT_DIR/browser-xa11y-probe.json"
+ALLALOUD_OWNED_WEBKIT_PID="$WEBKIT_PID" cargo test --locked -p allaloud --lib production_linux_owner_real_scoped_key_opens_elements_list -- --ignored --nocapture | tee "$OUT_DIR/production-scoped-key.log"
+kill "$WEBKIT_PID" 2>/dev/null || true
+wait "$WEBKIT_PID" 2>/dev/null || true
+WEBKIT_PID=""
+# No Chromium claim: prior optional probe did not establish a usable
+# AT-SPI browser registration. This gate exercises actual WebKitGTK instead.
 echo "=== [7/7] All Linux Xvfb native qualification gates PASSED ==="
