@@ -5,6 +5,8 @@ Add-Type @'
 using System.Runtime.InteropServices;
 public static class AllAloudInstallerSafety {
  [DllImport("user32.dll", SetLastError=true)] public static extern bool SystemParametersInfo(uint action, uint param, out bool value, uint flags);
+ [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+ [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
 }
 '@
 $install = Join-Path $env:LOCALAPPDATA 'Programs\AllAloud Private Beta'
@@ -47,7 +49,7 @@ function Controls($Window) {
     @($Window.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition))
 }
 function Button($Window,[string]$Pattern,[bool]$Enabled=$true) {
-    @(Controls $Window | Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $_.Current.Name -match $Pattern -and (!$Enabled -or $_.Current.IsEnabled) }) | Select-Object -First 1
+    @(Controls $Window | Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and !$_.Current.IsOffscreen -and $_.Current.Name -match $Pattern -and (!$Enabled -or $_.Current.IsEnabled) }) | Select-Object -First 1
 }
 function InvokeButton($Button) {
     if (!$Button) { throw 'Required accessible button missing' }
@@ -97,19 +99,62 @@ function CloseCenter($Window) {
     $null = WaitFor { (OwnedProcesses).Count -eq 0 } 'Control Center or launcher failed to retire' 30
     AssertIdle 'Control Center close'
 }
+function WizardState($Process,[string]$Stage) {
+    $Process.Refresh()
+    if ($Process.HasExited) {
+        Write-Host "NATIVE_SETUP $Stage exited code=$($Process.ExitCode)"
+        return
+    }
+    $w = WindowFor $Process.Id
+    if (!$w) { Write-Host "NATIVE_SETUP $Stage process alive without top-level window"; return }
+    $buttons = @(Controls $w | Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button } | ForEach-Object {
+        "$($_.Current.Name) enabled=$($_.Current.IsEnabled) offscreen=$($_.Current.IsOffscreen) id=$($_.Current.AutomationId)"
+    })
+    Write-Host "NATIVE_SETUP $Stage window=$($w.Current.Name) buttons=$($buttons -join '; ')"
+}
+function FinishSetup($Process,$Finish) {
+    InvokeButton $Finish
+    if (!$Process.WaitForExit(4000)) {
+        # On Win32 MUI, a provider's Invoke can return while the Finish
+        # control remains visible. Exercise the actual keyboard path rather
+        # than terminate a running installer or substitute a silent test.
+        WizardState $Process 'after Finish Invoke'
+        $w = WindowFor $Process.Id
+        $visibleFinish = if ($w) { Button $w '^(&?Finish|&?Close)$' }
+        if ($visibleFinish) {
+            $visibleFinish.SetFocus()
+            [uint32]$foregroundPid = 0
+            $null = [AllAloudInstallerSafety]::GetWindowThreadProcessId([AllAloudInstallerSafety]::GetForegroundWindow(), [ref]$foregroundPid)
+            if ($foregroundPid -ne $Process.Id) { throw "Refused keyboard fallback to unexpected foreground process $foregroundPid" }
+            Write-Host 'NATIVE_SETUP accessible Finish keyboard Enter fallback'
+            (New-Object -ComObject WScript.Shell).SendKeys('{ENTER}')
+        }
+    }
+    if (!$Process.WaitForExit(20000)) {
+        WizardState $Process 'timed out after Finish'
+        throw 'Interactive native Setup did not exit after accessible Finish'
+    }
+    if ($Process.ExitCode -ne 0) {
+        WizardState $Process 'failed after Finish'
+        throw "Interactive native Setup exited with code $($Process.ExitCode)"
+    }
+}
 # Actual native wizard via accessible Win32 controls, not silent-only qualification.
 $p = Start-Process -FilePath $fixture -PassThru
 try {
     $window = WaitFor { WindowFor $p.Id } 'Setup window did not open' 30
-    $next = WaitFor { Button $window '^(&?Next|&?Install)' } 'Welcome Next unavailable' 30
+    $next = WaitFor { Button $window '^(&?Next)' } 'Welcome Next unavailable' 30
+    WizardState $p 'welcome'
     InvokeButton $next
-    $agree = WaitFor { Button $window '^(&?I Agree|&?Next|&?Install)' } 'License page action unavailable' 30
+    $agree = WaitFor { Button $window '^(&?I Agree)' } 'Visible license acceptance unavailable' 30
+    WizardState $p 'license'
     InvokeButton $agree
     # Modern UI license action starts installation directly. If a separate Install
     # action is present, invoke it, then explicitly click accessible Finish.
     $finish = WaitFor { Button $window '^(&?Finish|&?Close)$' } 'Setup Finish unavailable' 45
-    InvokeButton $finish
-    if (!$p.WaitForExit(20000) -or $p.ExitCode -ne 0) { throw 'Interactive native Setup failed' }
+    WizardState $p 'finish'
+    if (!(Test-Path "$install\INSTALLER-MANIFEST.json")) { throw 'Wizard reached Finish without installed manifest' }
+    FinishSetup $p $finish
     Write-Host 'NATIVE_SETUP welcome license finish via UI Automation'
     AssertIdle 'Initial installation'
     $lnk = VerifyInstalled
