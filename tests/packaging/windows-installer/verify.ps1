@@ -51,6 +51,16 @@ function Controls($Window) {
 function Button($Window,[string]$Pattern,[bool]$Enabled=$true) {
     @(Controls $Window | Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and !$_.Current.IsOffscreen -and $_.Current.Name -match $Pattern -and (!$Enabled -or $_.Current.IsEnabled) }) | Select-Object -First 1
 }
+function WizardPrimaryButton($Window,[string]$Pattern) {
+    # NSIS native wizard's forward action is control ID 1. The standard
+    # top-level caption Close button also has a visible accessible name,
+    # so it must never be mistaken for the wizard's Finish.
+    @(Controls $Window | Where-Object {
+        $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
+        $_.Current.AutomationId -eq '1' -and $_.Current.IsEnabled -and
+        !$_.Current.IsOffscreen -and $_.Current.Name -match $Pattern
+    }) | Select-Object -First 1
+}
 function InvokeButton($Button) {
     if (!$Button) { throw 'Required accessible button missing' }
     $Button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
@@ -120,7 +130,7 @@ function FinishSetup($Process,$Finish) {
         # than terminate a running installer or substitute a silent test.
         WizardState $Process 'after Finish Invoke'
         $w = WindowFor $Process.Id
-        $visibleFinish = if ($w) { Button $w '^(&?Finish|&?Close)$' }
+        $visibleFinish = if ($w) { WizardPrimaryButton $w '^(&?Finish|&?Close)$' }
         if ($visibleFinish) {
             $visibleFinish.SetFocus()
             [uint32]$foregroundPid = 0
@@ -143,15 +153,15 @@ function FinishSetup($Process,$Finish) {
 $p = Start-Process -FilePath $fixture -PassThru
 try {
     $window = WaitFor { WindowFor $p.Id } 'Setup window did not open' 30
-    $next = WaitFor { Button $window '^(&?Next)' } 'Welcome Next unavailable' 30
+    $next = WaitFor { WizardPrimaryButton $window '^(&?Next)' } 'Welcome Next unavailable' 30
     WizardState $p 'welcome'
     InvokeButton $next
-    $agree = WaitFor { Button $window '^(&?I Agree)' } 'Visible license acceptance unavailable' 30
+    $agree = WaitFor { WizardPrimaryButton $window '^(&?I Agree)' } 'Visible license acceptance unavailable' 30
     WizardState $p 'license'
     InvokeButton $agree
     # Modern UI license action starts installation directly. If a separate Install
     # action is present, invoke it, then explicitly click accessible Finish.
-    $finish = WaitFor { Button $window '^(&?Finish|&?Close)$' } 'Setup Finish unavailable' 45
+    $finish = WaitFor { WizardPrimaryButton $window '^(&?Finish|&?Close)$' } 'Setup Finish unavailable' 45
     WizardState $p 'finish'
     if (!(Test-Path "$install\INSTALLER-MANIFEST.json")) { throw 'Wizard reached Finish without installed manifest' }
     FinishSetup $p $finish
