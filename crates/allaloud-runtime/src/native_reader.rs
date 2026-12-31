@@ -2356,6 +2356,28 @@ where
             };
         }
 
+        // Unmodified left/right steer an active virtual Say All only in
+        // browse mode. Native-editor arrows must still pass through to the OS;
+        // those require a platform-owned, explicitly admitted steering chord.
+        if key.is_down
+            && self.say_all.is_active()
+            && self.is_web_browse_mode()
+            && key.modifiers.is_empty()
+            && !key.modifiers.shift
+            && !key.modifiers.caps_lock
+            && matches!(
+                key.key,
+                allaloud_core::input::Key::LeftArrow | allaloud_core::input::Key::RightArrow
+            )
+        {
+            let disposition = self.skip_say_all(key.key == allaloud_core::input::Key::RightArrow);
+            self.metrics.keys_handled = self.metrics.keys_handled.saturating_add(1);
+            return KeyCommandOutcome {
+                disposition,
+                consumed: !self.lifecycle.input_safety().is_fail_open(),
+            };
+        }
+
         // Screen-reader Say All chord (unmodified Insert/SR + Down) routes
         // through the bounded epoch-fenced SayAllCursor. Modified chords such
         // as Insert+Shift+Down (SaySelectedText) MUST fall through to the
@@ -2523,7 +2545,6 @@ where
     }
 
     fn enqueue_say_all_entry(&mut self, entry: &SayAllEntry, interrupt: bool) -> EventDisposition {
-        self.sync_cursor_to_say_all_entry(entry);
         match self.lifecycle.speech_mut().enqueue(
             SpeechKind::SayAll,
             Admission::Ordinary,
@@ -2536,6 +2557,11 @@ where
             Ok(receipt) => {
                 self.say_all.output_epoch = receipt.output_epoch;
                 self.say_all.utterance_id = Some(receipt.utterance_id);
+                // A polite announcement may be ahead of the next line in the
+                // queue. Do not move the cursor to a line not yet dispatched.
+                if self.lifecycle.speech().active_utterance_id() == Some(receipt.utterance_id) {
+                    self.sync_cursor_to_say_all_entry(entry);
+                }
                 EventDisposition::ProcessedSpoken
             }
             Err(_) => {
@@ -2567,6 +2593,21 @@ where
         self.say_all.utterance_id = None;
         let _ = self.lifecycle.speech_mut().cancel_all();
         self.say_all.output_epoch = self.lifecycle.gate().output_epoch();
+        true
+    }
+
+    /// Existing pause commands may pause/resume the active continuous reading
+    /// instead of retiring the entire reader. No active Say All means the
+    /// platform's existing whole-reader pause policy remains in charge.
+    pub fn toggle_active_say_all_pause(&mut self) -> bool {
+        if !self.say_all.is_active() {
+            return false;
+        }
+        if self.say_all.is_paused() {
+            let _ = self.resume_say_all();
+        } else {
+            let _ = self.pause_say_all();
+        }
         true
     }
 
@@ -2610,6 +2651,15 @@ where
             && self.say_all.utterance_id == self.lifecycle.speech().active_utterance_id()
             && cb.output_epoch == self.say_all.output_epoch;
         let outcome = self.lifecycle.on_speech_callback(cb);
+        if own
+            && cb.kind == crate::speech::multilingual::NativeCallbackKind::Started
+            && outcome == CallbackOutcome::Accepted
+            && self.say_all_source_current()
+        {
+            if let Some(entry) = self.say_all.current.clone() {
+                self.sync_cursor_to_say_all_entry(&entry);
+            }
+        }
         if own && outcome == CallbackOutcome::UtteranceCompleted && !self.say_all.paused {
             self.say_all.utterance_id = None;
             let _ = self.advance_say_all_next(false);
@@ -4734,6 +4784,100 @@ mod tests {
     }
 
     #[test]
+    fn say_all_unrelated_utterance_cannot_advance_cursor_or_skip_line() -> Result<(), String> {
+        let mut rt = make_runtime(Some(AppIdentity {
+            pid: 26,
+            launch_epoch_ms: 1,
+            app_id: "Browser".into(),
+        }))
+        .map_err(|e| format!("{e:?}"))?;
+        let att = rt
+            .active_attachment()
+            .cloned()
+            .ok_or("missing attachment")?;
+        let mut doc = AomNode::new(0, Role::Document);
+        doc.children = (1..=3)
+            .map(|i| AomNode::new(i, Role::Heading { level: 2 }).with_name(format!("Line {i}")))
+            .collect();
+        let _ = rt.handle_document_tree(&att.app, att.app_epoch, 1, 1, &doc, false);
+        assert_eq!(
+            rt.start_say_all(att.app_epoch, None),
+            EventDisposition::ProcessedSpoken
+        );
+        let start = rt.engine().cursor.offset;
+        // Key release must not cancel continuous reading.
+        let release = KeyEvent::new(
+            allaloud_core::input::Key::DownArrow,
+            allaloud_core::input::Modifiers {
+                insert: true,
+                ..allaloud_core::input::Modifiers::none()
+            },
+            false,
+        );
+        let _ = rt.handle_key_command_with_decision(
+            att.app_epoch,
+            att.target_generation,
+            1,
+            2,
+            &release,
+        );
+        assert!(rt.say_all().is_active());
+        let _ = rt
+            .speech_mut()
+            .enqueue(
+                SpeechKind::Ordinary,
+                Admission::Ordinary,
+                "Polite alert",
+                &[],
+                &[],
+                None,
+                false,
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(
+            complete_current_say_all(&mut rt)?,
+            CallbackOutcome::UtteranceCompleted
+        );
+        assert_eq!(rt.say_all().lines_spoken(), 2);
+        let next_offset = rt
+            .say_all()
+            .current_entry()
+            .and_then(|e| e.buffer_offset)
+            .ok_or("next line missing")?;
+        assert!(next_offset > start);
+        assert_eq!(
+            rt.engine().cursor.offset,
+            start,
+            "next line queued behind polite alert"
+        );
+        assert_eq!(
+            complete_current_say_all(&mut rt)?,
+            CallbackOutcome::UtteranceCompleted
+        );
+        assert_eq!(
+            rt.say_all().lines_spoken(),
+            2,
+            "polite callback must not consume a line"
+        );
+        let (stream_id, output_epoch) = rt.speech().sink().last_stream.ok_or("line two missing")?;
+        assert_eq!(
+            rt.on_speech_callback(NativeCallback {
+                stream_id,
+                output_epoch,
+                kind: crate::speech::multilingual::NativeCallbackKind::Started
+            }),
+            CallbackOutcome::Accepted
+        );
+        assert_eq!(rt.engine().cursor.offset, next_offset);
+        assert_eq!(
+            complete_current_say_all(&mut rt)?,
+            CallbackOutcome::UtteranceCompleted
+        );
+        assert_eq!(rt.say_all().lines_spoken(), 3);
+        Ok(())
+    }
+
+    #[test]
     fn say_all_native_unicode_boundaries_and_skip_ends() -> Result<(), String> {
         let mut rt = make_runtime(Some(AppIdentity {
             pid: 25,
@@ -4801,6 +4945,74 @@ mod tests {
         );
         assert!(!rt.say_all().is_active());
         assert!(rt.speech().sink().cancels > cancels);
+        Ok(())
+    }
+
+    #[test]
+    fn say_all_native_source_streams_ten_thousand_exact_lines() -> Result<(), String> {
+        let mut rt = make_runtime(Some(AppIdentity {
+            pid: 27,
+            launch_epoch_ms: 1,
+            app_id: "Large Ordinary Editor".into(),
+        }))
+        .map_err(|e| format!("{e:?}"))?;
+        let att = rt
+            .active_attachment()
+            .cloned()
+            .ok_or("missing attachment")?;
+        let mut focus = FocusEvent::new(Role::Edit);
+        let mut text = String::new();
+        for i in 0..10_000 {
+            use std::fmt::Write;
+            writeln!(&mut text, "L{i}").map_err(|e| e.to_string())?;
+        }
+        focus.text = Some(TextContext {
+            text,
+            caret: 0,
+            selection: None,
+            font: None,
+            word: None,
+            misspelled: Vec::new(),
+            structure: None,
+            line: None,
+        });
+        let _ = rt.handle_native_focus(
+            &att.app,
+            att.app_epoch,
+            att.subscription_id,
+            1,
+            1,
+            1,
+            Admission::Ordinary,
+            focus,
+        );
+        let started = std::time::Instant::now();
+        assert_eq!(
+            rt.start_say_all(att.app_epoch, None),
+            EventDisposition::ProcessedSpoken
+        );
+        let start_us = started.elapsed().as_micros();
+        for i in 0..10_000 {
+            let entry = rt
+                .say_all()
+                .current_entry()
+                .ok_or("native stream ended early")?;
+            assert_eq!(entry.line_index, Some(i));
+            assert_eq!(entry.text, format!("L{i}"));
+            assert!(matches!(rt.say_all.source, SayAllSource::Native { .. }));
+            assert!(rt.say_all.history.len() + rt.say_all.replay.len() <= MAX_SAY_ALL_HISTORY);
+            assert_eq!(
+                complete_current_say_all(&mut rt)?,
+                CallbackOutcome::UtteranceCompleted
+            );
+            rt.speech_mut().sink_mut().spoken.clear();
+        }
+        assert!(!rt.say_all().is_active());
+        assert_eq!(rt.say_all().lines_spoken(), 10_000);
+        println!(
+            "native_say_all_10000 start_us={start_us} total_us={}",
+            started.elapsed().as_micros()
+        );
         Ok(())
     }
 

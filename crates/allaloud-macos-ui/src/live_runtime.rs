@@ -747,6 +747,10 @@ impl RuntimeSessionControlPort for MacLiveRuntimeControl {
                                 ev_clone.fetch_add(1, Ordering::AcqRel);
                             }
                             TapSignalKind::Command(Command::TogglePause) => {
+                                if rt.toggle_active_say_all_pause() {
+                                    ev_clone.fetch_add(1, Ordering::AcqRel);
+                                    continue;
+                                }
                                 let paused = rt.toggle_pause_reading();
                                 if paused {
                                     let _ = auth_clone.revoke();

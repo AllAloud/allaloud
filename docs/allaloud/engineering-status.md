@@ -2,7 +2,9 @@
 
 This snapshot describes exact evidence, not release qualification. No runtime source was changed in this documentation consolidation. See the [roadmap](roadmap.md) for the sole implementation sequence and [handoff](handoff.md) for starting work.
 
-## What exists today
+> **Current checkpoint (2026-12-31):** The table below is the December 27 historical disposition. For current integration and the precise correction to prior Linux browser qualification, see the [current streaming/native Linux checkpoint](streamed-say-all-linux-productivity-evidence-20261231.md) and [active roadmap](roadmap.md).
+
+## Historical evidence at the December 27 snapshot
 
 | Source or evidence | Exact identity | Disposition |
 |---|---|---|

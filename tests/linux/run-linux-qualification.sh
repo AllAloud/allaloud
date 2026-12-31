@@ -233,7 +233,8 @@ for _ in $(seq 1 80); do
     sleep 0.25
 done
 grep -q '^READY' "$OUT_DIR/webkit.log"
-"$LAB_BIN" --audit-browser-privacy --target-pid "$WEBKIT_PID" --ui-helper "$(dirname "$ALLALOUD_BIN")/AllAloudUI" | tee "$OUT_DIR/browser-xa11y-probe.json"
+"$LAB_BIN" --audit-browser-source --target-pid "$WEBKIT_PID" | tee "$OUT_DIR/browser-exact-source.json"
+ALLALOUD_ISOLATED_XVFB=1 "$LAB_BIN" --audit-browser-privacy --target-pid "$WEBKIT_PID" --ui-helper "$(dirname "$ALLALOUD_BIN")/AllAloudUI" | tee "$OUT_DIR/browser-xa11y-probe.json"
 ALLALOUD_OWNED_WEBKIT_PID="$WEBKIT_PID" cargo test --locked -p allaloud --lib production_linux_owner_real_scoped_key_opens_elements_list -- --ignored --nocapture | tee "$OUT_DIR/production-scoped-key.log"
 kill "$WEBKIT_PID" 2>/dev/null || true
 wait "$WEBKIT_PID" 2>/dev/null || true

@@ -18,7 +18,9 @@ use allaloud_core::aom::{AomNode, Role as AomRole};
 use allaloud_core::event::{FocusEvent, TextContext};
 use allaloud_linux_model::page::{atspi_to_web, state, AtspiNode};
 pub use allaloud_linux_model::privacy::AtspiSensitivity;
-use allaloud_linux_model::privacy::{classify_atspi_pre_read, should_check_privacy_attributes};
+use allaloud_linux_model::privacy::{
+    classify_atspi_pre_read, resolve_role_name, should_check_privacy_attributes,
+};
 use allaloud_model::web::web_to_aom;
 use serde::Serialize;
 use zbus::blocking::{Connection, Proxy};
@@ -178,37 +180,35 @@ fn bits_from_words(words: &[u32]) -> u64 {
     low | (high << 32)
 }
 
-fn map_atspi_role_to_aom(role_num: u32, role_name: &str) -> AomRole {
-    let lower = role_name.trim().to_ascii_lowercase();
-    match (role_num, lower.as_str()) {
-        (40, _) | (_, "password text") => AomRole::Edit,
-        (17 | 61, _) | (_, "entry" | "text") => AomRole::Edit,
-        (43, _) | (_, "push button" | "button") => AomRole::Button,
-        (7, _) | (_, "check box" | "check menu item" | "switch") => AomRole::CheckBox,
-        (44, _) | (_, "radio button" | "radio menu item") => AomRole::RadioButton,
-        (11, _) | (_, "combo box") => AomRole::ComboBox,
-        (30, _) | (_, "list" | "list box") => AomRole::List,
-        (31, _) | (_, "list item") => AomRole::ListItem,
-        (32, _) | (_, "menu") => AomRole::MenuBar,
-        (33, _) | (_, "menu bar") => AomRole::MenuBar,
-        (34, _) | (_, "menu item") => AomRole::MenuItem,
-        (54, _) | (_, "table") => AomRole::Table,
-        (55, _) | (_, "table cell") => AomRole::TableCell,
-        (56, _) | (_, "table column header" | "column header") => AomRole::TableCell,
-        (57, _) | (_, "table row header" | "row header") => AomRole::TableCell,
-        (88, _) | (_, "table row") => AomRole::TableRow,
-        (65, _) | (_, "tree" | "tree table") => AomRole::Tree,
-        (89, _) | (_, "tree item") => AomRole::TreeItem,
-        (81, _) | (_, "heading") => AomRole::Heading { level: 2 },
-        (86, _) | (_, "link") => AomRole::Link { href: None },
-        (82 | 80 | 83, _) | (_, "document web" | "document frame") => AomRole::Document,
-        (15 | 2, _) | (_, "dialog" | "alert") => AomRole::Dialog,
-        (49, _) | (_, "slider") => AomRole::Slider,
-        (42, _) | (_, "progress bar") => AomRole::ProgressBar,
-        (37, _) | (_, "page tab") => AomRole::Tab,
-        (38, _) | (_, "page tab list") => AomRole::TabList,
-        (63, _) | (_, "toggle button") => AomRole::Button,
-        (29, _) | (_, "label" | "static") => AomRole::Text,
+fn map_atspi_role_to_aom(role_name: &str) -> AomRole {
+    match role_name.trim().to_ascii_lowercase().as_str() {
+        "password text" | "entry" | "text" | "editbar" => AomRole::Edit,
+        "push button" | "button" | "push button menu" | "toggle button" => AomRole::Button,
+        "check box" | "check menu item" | "switch" => AomRole::CheckBox,
+        "radio button" | "radio menu item" => AomRole::RadioButton,
+        "combo box" | "spin button" => AomRole::ComboBox,
+        "list" | "list box" => AomRole::List,
+        "list item" => AomRole::ListItem,
+        "menu" | "menu bar" => AomRole::MenuBar,
+        "menu item" => AomRole::MenuItem,
+        "table" => AomRole::Table,
+        "table cell"
+        | "table column header"
+        | "column header"
+        | "table row header"
+        | "row header" => AomRole::TableCell,
+        "table row" => AomRole::TableRow,
+        "tree" | "tree table" => AomRole::Tree,
+        "tree item" => AomRole::TreeItem,
+        "heading" => AomRole::Heading { level: 2 },
+        "link" => AomRole::Link { href: None },
+        "document web" | "document frame" | "document text" | "document email" => AomRole::Document,
+        "dialog" | "alert" => AomRole::Dialog,
+        "slider" => AomRole::Slider,
+        "progress bar" => AomRole::ProgressBar,
+        "page tab" => AomRole::Tab,
+        "page tab list" => AomRole::TabList,
+        "label" | "static" | "paragraph" => AomRole::Text,
         _ => AomRole::Generic,
     }
 }
@@ -369,16 +369,21 @@ impl AtspiBusClient {
         reply.body().deserialize::<u32>().ok()
     }
 
-    fn get_role_name(&self, bus: &str, path: &str) -> Option<String> {
-        let proxy = self.proxy(bus, path, "org.a11y.atspi.Accessible").ok()?;
-        let reply = proxy.call_method("GetRoleName", &()).ok()?;
-        reply.body().deserialize::<String>().ok()
+    fn get_role_name(&self, bus: &str, path: &str, role: Option<u32>) -> Option<String> {
+        resolve_role_name(role, || {
+            let proxy = self.proxy(bus, path, "org.a11y.atspi.Accessible").ok()?;
+            let reply = proxy.call_method("GetRoleName", &()).ok()?;
+            reply.body().deserialize::<String>().ok()
+        })
     }
 
     fn get_state_bits(&self, bus: &str, path: &str) -> Option<u64> {
         let proxy = self.proxy(bus, path, "org.a11y.atspi.Accessible").ok()?;
         let reply = proxy.call_method("GetState", &()).ok()?;
         let words: Vec<u32> = reply.body().deserialize().ok()?;
+        if words.is_empty() {
+            return None;
+        }
         Some(bits_from_words(&words))
     }
 
@@ -435,9 +440,11 @@ impl AtspiBusClient {
 
         // Phase 1: non-content metadata ONLY.
         let role_num = self.get_role(bus, path);
-        let role_name = self.get_role_name(bus, path).unwrap_or_default();
+        let role_name = self.get_role_name(bus, path, role_num).unwrap_or_default();
         let state_bits = self.get_state_bits(bus, path);
-        let attrs = if should_check_privacy_attributes(role_num, Some(&role_name)) {
+        let attrs = if should_check_privacy_attributes(role_num, Some(&role_name))
+            || state_bits.is_some_and(|bits| has_bit(bits, state::EDITABLE))
+        {
             self.get_attributes(bus, path)
         } else {
             None
@@ -445,7 +452,7 @@ impl AtspiBusClient {
         let sensitivity =
             classify_atspi_pre_read(role_num, Some(&role_name), state_bits, attrs.as_ref());
         let rn = role_num.unwrap_or(0);
-        let aom_role = map_atspi_role_to_aom(rn, &role_name);
+        let aom_role = map_atspi_role_to_aom(&role_name);
         let element_hash = object_fingerprint(bus, path);
 
         // HARD PRIVACY BOUNDARY: protected or unknown controls NEVER touch
@@ -571,12 +578,14 @@ impl AtspiBusClient {
             return false;
         }
         let role = self.get_role(bus, path);
-        let name = self.get_role_name(bus, path).unwrap_or_default();
+        let name = self.get_role_name(bus, path, role).unwrap_or_default();
         let bits = self.get_state_bits(bus, path);
         if !bits.is_some_and(|b| has_bit(b, state::FOCUSED)) {
             return false;
         }
-        let attrs = if should_check_privacy_attributes(role, Some(&name)) {
+        let attrs = if should_check_privacy_attributes(role, Some(&name))
+            || bits.is_some_and(|b| has_bit(b, state::EDITABLE))
+        {
             self.get_attributes(bus, path)
         } else {
             None
@@ -597,7 +606,7 @@ impl AtspiBusClient {
         let mut path = focus.object_path.clone();
         let mut document = None;
         for _ in 0..32 {
-            let role = self.get_role_name(&bus, &path)?;
+            let role = self.get_role_name(&bus, &path, self.get_role(&bus, &path))?;
             if matches!(
                 role.to_ascii_lowercase().as_str(),
                 "document web" | "document frame" | "document text"
@@ -655,12 +664,22 @@ impl AtspiBusClient {
                 break;
             }
             visited += 1;
-            if let Some(bits) = self.get_state_bits(&bus, &path) {
-                if has_bit(bits, state::FOCUSED) {
-                    return self
-                        .inspect_object_pre_read(&bus, &path, pid, launch_epoch_ms)
-                        .map(Some);
-                }
+            let bits = self.get_state_bits(&bus, &path);
+            if bits.is_some_and(|b| has_bit(b, state::FOCUSED)) {
+                return self
+                    .inspect_object_pre_read(&bus, &path, pid, launch_epoch_ms)
+                    .map(Some);
+            }
+            let role = self.get_role(&bus, &path);
+            let name = self.get_role_name(&bus, &path, role).unwrap_or_default();
+            let attrs = (should_check_privacy_attributes(role, Some(&name))
+                || bits.is_some_and(|b| has_bit(b, state::EDITABLE)))
+            .then(|| self.get_attributes(&bus, &path))
+            .flatten();
+            if classify_atspi_pre_read(role, Some(&name), bits, attrs.as_ref())
+                != AtspiSensitivity::Ordinary
+            {
+                continue;
             }
             for child in self.get_children(&bus, &path) {
                 queue.push_back(child);
@@ -755,9 +774,11 @@ impl AtspiBusClient {
         *visited += 1;
 
         let role_num = self.get_role(bus, path);
-        let role_name = self.get_role_name(bus, path).unwrap_or_default();
+        let role_name = self.get_role_name(bus, path, role_num).unwrap_or_default();
         let state_bits = self.get_state_bits(bus, path);
-        let attrs = if should_check_privacy_attributes(role_num, Some(&role_name)) {
+        let attrs = if should_check_privacy_attributes(role_num, Some(&role_name))
+            || state_bits.is_some_and(|bits| has_bit(bits, state::EDITABLE))
+        {
             self.get_attributes(bus, path)
         } else {
             None
@@ -911,6 +932,51 @@ impl AtspiBusClient {
 
     // ── Semantic platform actions (never substituting synthetic input) ─────
 
+    /// Verify an AT-SPI object is reachable from the exact live application's
+    /// registered root. WebKitGTK uses a child renderer bus different from the
+    /// UI process, so bus equality alone is not an ownership test. Traverse
+    /// metadata only; never descend into a positively protected/unknown node.
+    pub fn belongs_to_live_application(&self, bus: &str, path: &str, pid: u32, epoch: u64) -> bool {
+        if process_launch_epoch_ms(pid) != Some(epoch) {
+            return false;
+        }
+        let Ok(apps) = self.find_apps_by_pid(pid) else {
+            return false;
+        };
+        let mut queue = VecDeque::new();
+        for app in apps {
+            queue.push_back((app.bus_name, APP_ROOT_PATH.to_owned()));
+        }
+        let mut seen = std::collections::HashSet::new();
+        while let Some((name, object)) = queue.pop_front() {
+            if !seen.insert((name.clone(), object.clone())) {
+                continue;
+            }
+            if seen.len() > 2500 {
+                return false;
+            }
+            // Target ownership is established by the reachable reference;
+            // its own privacy classification is mandatory in the action gate.
+            if name == bus && object == path {
+                return true;
+            }
+            let role = self.get_role(&name, &object);
+            let role_name = self.get_role_name(&name, &object, role).unwrap_or_default();
+            let bits = self.get_state_bits(&name, &object);
+            let attrs = (should_check_privacy_attributes(role, Some(&role_name))
+                || bits.is_some_and(|b| has_bit(b, state::EDITABLE)))
+            .then(|| self.get_attributes(&name, &object))
+            .flatten();
+            if classify_atspi_pre_read(role, Some(&role_name), bits, attrs.as_ref())
+                != AtspiSensitivity::Ordinary
+            {
+                continue;
+            }
+            queue.extend(self.get_children(&name, &object));
+        }
+        false
+    }
+
     fn verify_action_target(
         &self,
         bus: &str,
@@ -921,13 +987,17 @@ impl AtspiBusClient {
         let Some(live_epoch) = process_launch_epoch_ms(pid) else {
             return Err(ActionOutcome::StaleTarget);
         };
-        if live_epoch != launch_epoch_ms {
+        if live_epoch != launch_epoch_ms
+            || !self.belongs_to_live_application(bus, path, pid, launch_epoch_ms)
+        {
             return Err(ActionOutcome::StaleTarget);
         }
         let role_num = self.get_role(bus, path);
-        let role_name = self.get_role_name(bus, path).unwrap_or_default();
+        let role_name = self.get_role_name(bus, path, role_num).unwrap_or_default();
         let state_bits = self.get_state_bits(bus, path);
-        let attrs = if should_check_privacy_attributes(role_num, Some(&role_name)) {
+        let attrs = if should_check_privacy_attributes(role_num, Some(&role_name))
+            || state_bits.is_some_and(|bits| has_bit(bits, state::EDITABLE))
+        {
             self.get_attributes(bus, path)
         } else {
             None

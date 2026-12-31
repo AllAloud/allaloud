@@ -44,3 +44,59 @@ VoiceOver/NVDA/JAWS/Orca coexistence, physical input/IME, and signing are not
 closed by hosted tests. Scoped Linux desktop integration is a supervised
 candidate only; unqualified Wayland and non-admitted laptop modifier behavior
 remain fail-open. No test results are asserted before execution.
+
+## First native browser gate: genuine failure and diagnosis
+
+Workflow 52901192781 (958692f7) completed 5/7: Linux x64 and ARM64
+failed actual browser table/heading/password/Find semantic checks, not host
+allocation. Windows x64/ARM64, portable macOS/Ubuntu and integrity passed.
+Real WebKitGTK registration, native GTK tool UI, SSIP, and other Linux
+fixtures had passed their earlier steps. The failing browser was
+the owned WebKitGTK fixture, not a substitute for actual Chrome.
+
+The independent source-only probe on Debian 13 x64 used WebKitGTK
+2.54.0, GTK3 3.24.49 and AT-SPI 2.56.2, in an isolated Xvfb/D-Bus
+session. It observed empty role-name responses and a renderer
+disconnect when querying the name of a column-header role.
+The numeric-only metadata path traversed the full actual WebKit tree:
+heading 83, document-web 95, table 55, column-header 10, table-cell 56,
+table-row 90, entry 79, password text 40. The real table had 3 rows,
+2 columns, each coordinate (0,0) through (2,1) and span 1.
+The ordinary text interface returned the expected English, Hebrew and
+Russian fixture lines. Password content getters were never called.
+These are actual native source observations, not a claim that application
+projection or the full owner/SSIP path is already qualified.
+
+The authoritative numeric enum is AT-SPI2's public
+[AtspiRole reference](https://gnome.pages.gitlab.gnome.org/at-spi2-core/libatspi/enum.Role.html)
+and atspi-constants.h. Known numeric roles avoid broken role-name
+requests; unknown, missing or defunct metadata still fail closed.
+Regression fixtures cover the numeric mappings and short-circuit
+role-name probes (5/5 local classifier tests). The admitted application
+root must prove reachability of a renderer object: WebKit's child
+accessibles legitimately use a different D-Bus owner than the UI
+application, so D-Bus name equality alone is insufficient.
+The next source/owner gates assert exact multilingual Find, four
+headings, all six coordinates, table navigation and redaction, rather
+than interpreting the root probe or synthetic classifier tests as
+application acceptance.
+
+### Production-adapter source proof (Debian x64, isolated Xvfb)
+
+The Rust `linux-lab --audit-browser-source` exercised the actual AT-SPI
+adapter with the owned WebKitGTK document and passed: 43 nodes visited,
+four expected headings, one 3×2 table, two headers, six cells with exact
+one-based positions, table navigation (1,1) Platform → (1,2) Status,
+one exact Find occurrence per English/Hebrew/Russian string, one
+redacted password, and no canary leak. WebKit's childless native
+paragraph Text interface previously lost its text in the Chrome-shaped
+projection; Linux leaf projection now preserves it once, without
+duplicating parent/child content or overriding legitimate names.
+This is source and cursor semantics proof, not yet the full owner,
+GTK tool UI, or SSIP integration gate. Hosted testing must still pass.
+
+Exact follow-up local verification: Linux model 99 passing/1 intentionally
+ignored; runtime all-features 96 unit, 10 native lab, 1 performance,
+1 sustained-stress tests; strict affected Clippy, formatting and
+OpenSpec validation pass. Cross-platform exact hosted gates and the
+full scoped owner/real SSIP/browser workflow remain required.

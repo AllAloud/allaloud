@@ -64,6 +64,12 @@ fn linux_main() -> i32 {
         };
         return run_audit_gtk_a11y(pid);
     }
+    if args.iter().any(|a| a == "--audit-browser-source") {
+        let Some(pid) = arg_value(&args, "--target-pid").and_then(|s| s.parse::<u32>().ok()) else {
+            return 2;
+        };
+        return run_audit_browser_source(pid);
+    }
     if args.iter().any(|a| a == "--audit-browser-privacy") {
         let Some(pid) = arg_value(&args, "--target-pid").and_then(|s| s.parse::<u32>().ok()) else {
             eprintln!("--audit-browser-privacy requires --target-pid <PID>");
@@ -1047,6 +1053,225 @@ impl Drop for OwnedToolUi {
     }
 }
 
+/// Actual production-mode speech sink on the private qualification null
+/// sink, not a physical speaker. Verify more than one telemetry window.
+#[cfg(target_os = "linux")]
+fn qualify_live_retention(pid: u32, epoch: u64) -> bool {
+    use allaloud_linux::runtime_adapter::{
+        LinuxForegroundDiscovery, LinuxInputSafety, LinuxPerAppSubscriptions,
+    };
+    use allaloud_linux::speech_ssip::{LinuxSpeechDispatcherSink, LinuxSpeechMode};
+    use allaloud_linux::x11_safety::X11InputAuthority;
+    use allaloud_runtime::lifecycle::{
+        AppIdentity, DailyLifecyclePolicy, EventDisposition, SessionOwnerRegistry,
+    };
+    use allaloud_runtime::native_reader::NativeReaderRuntime;
+    use allaloud_runtime::speech::multilingual::CallbackOutcome;
+    use allaloud_runtime::SessionGate;
+    use std::sync::{mpsc, Arc};
+    use std::time::{Duration, Instant};
+    // This explicit diagnostic must never emit to physical speakers.
+    if std::env::var_os("ALLALOUD_ISOLATED_XVFB").is_none() {
+        return false;
+    }
+    let Ok(output) = std::process::Command::new("pactl")
+        .arg("get-default-sink")
+        .output()
+    else {
+        return false;
+    };
+    let sink_name = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success()
+        || !matches!(
+            sink_name.trim(),
+            "allaloud_isolated_null" | "allaloud_isolated_null_b"
+        )
+    {
+        return false;
+    }
+    let Ok(sink) = LinuxSpeechDispatcherSink::new(LinuxSpeechMode::LiveAudible, true) else {
+        return false;
+    };
+    let mut discovery = LinuxForegroundDiscovery::scoped_to_fixtures(vec![pid]);
+    discovery.set_owned_fixture_target(Some(AppIdentity {
+        pid,
+        launch_epoch_ms: epoch,
+        app_id: "owned-live-retention-fixture".into(),
+    }));
+    let (tx, _rx) = mpsc::sync_channel(32);
+    let Ok((mut rt, _)) = NativeReaderRuntime::new(
+        DailyLifecyclePolicy {
+            opt_in_enabled: true,
+            ..DailyLifecyclePolicy::default()
+        },
+        SessionOwnerRegistry::new(),
+        SessionGate::new(920),
+        discovery,
+        LinuxPerAppSubscriptions::new(tx),
+        LinuxInputSafety::new(Arc::new(X11InputAuthority::new())),
+        sink,
+        allaloud_core::settings::VoiceSettings::default(),
+    ) else {
+        return false;
+    };
+    if rt.start().is_err() {
+        return false;
+    }
+    rt.poll_environment();
+    let Some(app_epoch) = rt.active_attachment().map(|att| att.app_epoch) else {
+        let _ = rt.stop_normal();
+        return false;
+    };
+    let before = rt.speech().sink().submitted_streams();
+    let started = Instant::now();
+    let lines = (0..80).map(|_| "a".to_owned()).collect();
+    let mut completed = 0u64;
+    if rt.start_say_all(app_epoch, Some(lines)) == EventDisposition::ProcessedSpoken {
+        let deadline = started + Duration::from_secs(100);
+        while Instant::now() < deadline && rt.say_all().is_active() {
+            if let Some(cb) = rt.speech_mut().sink_mut().pop_callback() {
+                if rt.on_speech_callback(cb) == CallbackOutcome::UtteranceCompleted {
+                    completed += 1;
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+    let sink = rt.speech().sink();
+    let submitted = sink.submitted_streams().saturating_sub(before);
+    let retained = sink.samples.len();
+    let raw_retained = sink.recorded.len();
+    let passed = completed == 80
+        && submitted == 80
+        && !rt.say_all().is_active()
+        && retained == 64
+        && raw_retained == 0;
+    let stopped = rt.stop_normal().is_ok();
+    println!(
+        "{}",
+        serde_json::json!({"live_null_sink_retention_passed":passed && stopped,"completed":completed,"submitted":submitted,"retained_telemetry":retained,"raw_live_text_records":raw_retained,"elapsed_ms":started.elapsed().as_millis(),"human_audible_verified":false})
+    );
+    passed && stopped
+}
+
+/// Same exact semantic source qualification, independently runnable without
+/// any audio or GTK helper. Only synthetic browser fixtures are admitted here.
+#[cfg(target_os = "linux")]
+fn run_audit_browser_source(pid: u32) -> i32 {
+    use allaloud_linux::atspi_bus::{process_launch_epoch_ms, AtspiBusClient, APP_ROOT_PATH};
+    let Some(epoch) = process_launch_epoch_ms(pid) else {
+        return 1;
+    };
+    let Ok(bus) = AtspiBusClient::connect() else {
+        return 1;
+    };
+    let Ok(apps) = bus.find_apps_by_pid(pid) else {
+        return 1;
+    };
+    let Some(app) = apps.first() else {
+        return 1;
+    };
+    let Ok((aom, visited, withheld)) =
+        bus.read_bounded_aom_tree(&app.bus_name, APP_ROOT_PATH, pid, epoch, 2500)
+    else {
+        return 1;
+    };
+    use allaloud_core::aom::{AomNode, Role};
+    fn walk(
+        node: &AomNode,
+        out: &mut (usize, usize, usize, usize, usize),
+        positions: &mut Vec<(usize, usize)>,
+    ) {
+        match node.role {
+            Role::Heading { .. } => {
+                if node.name.as_deref().is_some_and(|name| {
+                    [
+                        "AllAloud Web Qualification Fixture",
+                        "Mixed Language Reading",
+                        "Platform Matrix",
+                        "Synthetic Controls",
+                    ]
+                    .contains(&name)
+                }) {
+                    out.0 += 1;
+                }
+            }
+            Role::Table
+                if node
+                    .attributes
+                    .get("aria_rowcount")
+                    .is_some_and(|v| v == "3")
+                    && node
+                        .attributes
+                        .get("aria_colcount")
+                        .is_some_and(|v| v == "2") =>
+            {
+                out.1 += 1
+            }
+            Role::TableCell => {
+                out.2 += 1;
+                if let (Some(row), Some(col)) = (
+                    node.attributes
+                        .get("aria_rowindex")
+                        .and_then(|v| v.parse().ok()),
+                    node.attributes
+                        .get("aria_colindex")
+                        .and_then(|v| v.parse().ok()),
+                ) {
+                    positions.push((row, col));
+                }
+                if node.attributes.get("tag").is_some_and(|v| v == "th") {
+                    out.3 += 1;
+                }
+            }
+            _ => {}
+        }
+        if node.attributes.get("password").is_some_and(|v| v == "true")
+            && node.name.is_none()
+            && node.text.is_none()
+            && node.value.is_none()
+        {
+            out.4 += 1;
+        }
+        for child in &node.children {
+            walk(child, out, positions);
+        }
+    }
+    let mut counts = (0, 0, 0, 0, 0);
+    let mut positions = Vec::new();
+    walk(&aom, &mut counts, &mut positions);
+    positions.sort_unstable();
+    let leaked = format!("{aom:?}").contains("synthetic-not-a-real-password");
+    let mut cursor =
+        allaloud_core::VirtualCursor::new(allaloud_core::VirtualBuffer::from_aom(&aom));
+    let matches = ["Alpha beta gamma", "שלום עולם", "Привет мир!"]
+        .map(|q| cursor.find_matching_offsets(q, true).len());
+    let first = cursor.move_next_table();
+    let first_coords = (cursor.current_table_row(), cursor.current_table_col());
+    let next = cursor.move_table_cell_right();
+    let next_coords = (cursor.current_table_row(), cursor.current_table_col());
+    let navigation_ok = first_coords == (Some(1), Some(1))
+        && first.as_ref().is_some_and(|s| s.contains("Platform"))
+        && next_coords == (Some(1), Some(2))
+        && next.as_ref().is_some_and(|s| s.contains("Status"));
+    let passed = counts == (4, 1, 6, 2, 1)
+        && positions == [(1, 1), (1, 2), (2, 1), (2, 2), (3, 1), (3, 2)]
+        && matches == [1, 1, 1]
+        && navigation_ok
+        && withheld >= 1
+        && !leaked;
+    println!(
+        "{}",
+        serde_json::json!({"passed":passed,"visited":visited,"withheld":withheld,"verified_headings":counts.0,"verified_tables":counts.1,"cells":counts.2,"headers":counts.3,"verified_password_redactions":counts.4,"multilingual_matches":matches,"cell_positions":positions,"table_navigation_ok":navigation_ok,"table_first_coords":first_coords,"table_next_coords":next_coords,"secret_canary_leaked":leaked})
+    );
+    if passed {
+        0
+    } else {
+        1
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn run_audit_browser_privacy(target_pid: u32, ui_helper: Option<&str>) -> i32 {
     use allaloud_linux::atspi_bus::{
@@ -1108,7 +1333,7 @@ fn run_audit_browser_privacy(target_pid: u32, ui_helper: Option<&str>) -> i32 {
 
     // Verify shared productivity parity (Elements List, Virtual Find, Say All
     // cursor advancement & pause/resume, Pause/Resume reading, privacy-safe
-    // clipboard cues, and LinuxClock) directly on the AT-SPI2-extracted Chrome AOM.
+    // clipboard cues, and LinuxClock) directly on the AT-SPI2-extracted browser AOM.
     let mut elements_list_ok = false;
     let mut virtual_find_ok = false;
     let mut say_all_cursor_ok = false;
@@ -1139,7 +1364,7 @@ fn run_audit_browser_privacy(target_pid: u32, ui_helper: Option<&str>) -> i32 {
         let app_id = AppIdentity {
             pid: target_pid,
             launch_epoch_ms: epoch,
-            app_id: "chrome-linux-fixture".into(),
+            app_id: "webkit-linux-fixture".into(),
         };
         let mut discovery = LinuxForegroundDiscovery::scoped_to_fixtures(vec![target_pid]);
         discovery.set_owned_fixture_target(Some(app_id.clone()));
@@ -1169,7 +1394,7 @@ fn run_audit_browser_privacy(target_pid: u32, ui_helper: Option<&str>) -> i32 {
             if rt.start().is_ok() {
                 rt.poll_environment();
                 if let Some(att) = rt.active_attachment().cloned() {
-                    let doc_id = DocumentIdentity::from_root(&att.app, "chrome-linux", None, &aom);
+                    let doc_id = DocumentIdentity::from_root(&att.app, "webkit-linux", None, &aom);
                     let _ = rt.handle_document_tree_sync(
                         &att.app,
                         att.app_epoch,
@@ -1185,7 +1410,7 @@ fn run_audit_browser_privacy(target_pid: u32, ui_helper: Option<&str>) -> i32 {
                     elements_list_ok = ui_msgs.iter().any(|msg| matches!(msg,
                         ToUi::DialogShow { dialog } if dialog.controls.iter().any(|control|
                             control.id == CTRL_ELEM_LIST && matches!(&control.kind,
-                                ControlKind::ListBox { items, .. } if items.iter().any(|item| item.contains("Mixed Language Reading")) &&
+                                ControlKind::ListBox { items, .. } if items.len() == 4 && items.iter().any(|item| item.contains("AllAloud Web Qualification Fixture")) && items.iter().any(|item| item.contains("Mixed Language Reading")) &&
                                    items.iter().any(|item| item.contains("Platform Matrix")) &&
                                    items.iter().any(|item| item.contains("Synthetic Controls"))))));
                     if let Some(dialog_id) = rt.web_tools().active_dialog_id() {
@@ -1335,7 +1560,7 @@ fn run_audit_browser_privacy(target_pid: u32, ui_helper: Option<&str>) -> i32 {
         "clock_ok": clock_ok
     });
     println!("{out}");
-    if passed {
+    if passed && qualify_live_retention(target_pid, epoch) {
         0
     } else {
         1

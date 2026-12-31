@@ -753,7 +753,7 @@ impl RuntimeSessionControlPort for LinuxLiveRuntimeControl {
                                                 (f.pid == att.app.pid && f.epoch == att.app.launch_epoch_ms).then(|| format!("atspi|{}|{}", f.bus, f.path)));
                                             let requested = if action == WebToolAction::RestorePriorFocus { restore_id.as_deref() } else { target };
                                             if let Some((name, path)) = requested.and_then(|id| id.strip_prefix("atspi|")).and_then(|id| id.split_once('|')) {
-                                                let same_app = client.find_apps_by_pid(att.app.pid).is_ok_and(|apps| apps.iter().any(|a| a.bus_name == name));
+                                                let same_app = client.belongs_to_live_application(name, path, att.app.pid, att.app.launch_epoch_ms);
                                                 if same_app {
                                                     let result = if matches!(action, WebToolAction::ActivateNative { .. }) {
                                                         client.inspect_object_pre_read(name, path, att.app.pid, att.app.launch_epoch_ms).ok()
@@ -1696,7 +1696,7 @@ mod productivity_tests {
                     .map_err(|e| format!("production owner did not open Elements List: {e}"))?;
                 if let LinuxUiLoopEvent::WorkerToUi(ToUi::DialogShow { dialog }) = msg {
                     let exact = dialog.controls.iter().any(|c| c.id == allaloud_runtime::web_dialogs::CTRL_ELEM_LIST
-                        && matches!(&c.kind, ControlKind::ListBox { items, .. } if items.iter().any(|i| i.contains("Mixed Language Reading")) && items.iter().any(|i| i.contains("Platform Matrix"))));
+                        && matches!(&c.kind, ControlKind::ListBox { items, .. } if items.len() == 4 && ["AllAloud Web Qualification Fixture", "Mixed Language Reading", "Platform Matrix", "Synthetic Controls"].iter().all(|name| items.iter().any(|i| i.contains(name)))));
                     if !exact {
                         return Err("production key opened an incorrect or empty list".into());
                     }

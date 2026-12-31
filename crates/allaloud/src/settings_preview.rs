@@ -1022,6 +1022,9 @@ impl RuntimeSessionControlPort for WindowsLiveRuntimeControl {
                                 && ev.modifiers.shift
                                 && ev.key == Key::Alpha('P')
                             {
+                                if rt.toggle_active_say_all_pause() {
+                                    continue;
+                                }
                                 let paused = rt.toggle_pause_reading();
                                 if paused {
                                     let _ =

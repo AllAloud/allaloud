@@ -125,6 +125,16 @@ fn web_roles(node: &AtspiNode) -> (WebRole, Option<WebMark>) {
         "document web" | "document frame" | "article" | "internal frame" => {
             (WebRole::Document, None)
         }
+        // WebKitGTK exposes a paragraph as a childless native Text interface
+        // (unlike Chromium's separate static-text descendants). Project the
+        // existing text exactly once, only for a positively admitted leaf.
+        "paragraph" | "caption" | "label" | "text"
+            if node.children.is_empty()
+                && !node.has(state::EDITABLE)
+                && node.text.as_deref().is_some_and(|t| !t.trim().is_empty()) =>
+        {
+            (WebRole::StaticText, None)
+        }
         "landmark" | "form" | "paragraph" | "caption" | "label" | "grouping" => grouping(None),
         // A group (a fieldset, role="group") and a log are panels to Chrome's AT-SPI, a generic
         // container a section: a grouping of its own, as IA2's grouping without its section role
@@ -468,7 +478,26 @@ fn numbered(node: &AtspiNode, next: &mut i32, ids: &HashMap<&str, i32>) -> WebNo
     WebNode {
         role,
         mark,
-        name: Some(node.name.clone()).filter(|n| !n.is_empty()),
+        name: Some(node.name.clone())
+            .filter(|n| !n.is_empty())
+            .or_else(|| {
+                // Some providers put leaf cell/label reading text only in the
+                // Text interface. Never replace a real name, aggregate a
+                // parent with descendants, or read a protected/unknown object.
+                (!matches!(node.role.as_str(), "password text" | "unknown")
+                    && node.children.is_empty()
+                    && !node.has(state::EDITABLE)
+                    && matches!(
+                        role,
+                        WebRole::StaticText
+                            | WebRole::Cell
+                            | WebRole::ColumnHeader
+                            | WebRole::RowHeader
+                            | WebRole::Link
+                    ))
+                .then(|| node.text.clone().filter(|t| !t.trim().is_empty()))
+                .flatten()
+            }),
         value,
         states: web_states(node),
         attributes: node.attributes.clone(),
@@ -568,6 +597,33 @@ mod tests {
 
     /// A page's menu's items have their places and the menu's name, as IA2's group position and
     /// focus chain give them on Windows: "Actions menu | Action 1 | 1 of 4" [obs, 2622/s1].
+    #[test]
+    fn childless_native_paragraph_preserves_text_without_duplicate_children() {
+        let text = "Alpha beta gamma\nשלום עולם\nПривет мир!";
+        let leaf = AtspiNode {
+            role: "paragraph".into(),
+            text: Some(text.into()),
+            ..AtspiNode::default()
+        };
+        let web = atspi_to_web(&leaf);
+        assert_eq!(web.role, WebRole::StaticText);
+        assert_eq!(web.name.as_deref(), Some(text));
+        let parent = AtspiNode {
+            children: vec![leaf.clone()],
+            ..leaf
+        };
+        let web = atspi_to_web(&parent);
+        assert_ne!(web.role, WebRole::StaticText);
+        assert_eq!(web.name, None);
+        assert_eq!(web.children[0].name.as_deref(), Some(text));
+        let protected = AtspiNode {
+            role: "password text".into(),
+            text: Some(text.into()),
+            ..AtspiNode::default()
+        };
+        assert_eq!(atspi_to_web(&protected).name, None);
+    }
+
     #[test]
     fn a_menus_items_have_their_places_and_its_name() {
         let item = |name: &str, at: &str| {

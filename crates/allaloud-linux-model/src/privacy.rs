@@ -48,15 +48,167 @@ pub fn is_password_role(role_num: Option<u32>, role_name: Option<&str>) -> bool 
         .is_some_and(|name| name.eq_ignore_ascii_case("password text"))
 }
 
+/// Stable public AT-SPI2 2.56.2 role enumeration (atspi-constants.h,
+/// https://gnome.pages.gitlab.gnome.org/at-spi2-core/libatspi/enum.Role.html). Use numeric
+/// metadata for recognized roles; WebKitGTK can return empty role names and
+/// its GetRoleName call can disconnect the renderer on a table header.
+pub fn canonical_role_name(code: u32) -> Option<&'static str> {
+    Some(match code {
+        0 => "invalid",
+        1 => "accelerator label",
+        2 => "alert",
+        3 => "animation",
+        4 => "arrow",
+        5 => "calendar",
+        6 => "canvas",
+        7 => "check box",
+        8 => "check menu item",
+        9 => "color chooser",
+        10 => "column header",
+        11 => "combo box",
+        12 => "date editor",
+        13 => "desktop icon",
+        14 => "desktop frame",
+        15 => "dial",
+        16 => "dialog",
+        17 => "directory pane",
+        18 => "drawing area",
+        19 => "file chooser",
+        20 => "filler",
+        21 => "focus traversable",
+        22 => "font chooser",
+        23 => "frame",
+        24 => "glass pane",
+        25 => "html container",
+        26 => "icon",
+        27 => "image",
+        28 => "internal frame",
+        29 => "label",
+        30 => "layered pane",
+        31 => "list",
+        32 => "list item",
+        33 => "menu",
+        34 => "menu bar",
+        35 => "menu item",
+        36 => "option pane",
+        37 => "page tab",
+        38 => "page tab list",
+        39 => "panel",
+        40 => "password text",
+        41 => "popup menu",
+        42 => "progress bar",
+        43 => "push button",
+        44 => "radio button",
+        45 => "radio menu item",
+        46 => "root pane",
+        47 => "row header",
+        48 => "scroll bar",
+        49 => "scroll pane",
+        50 => "separator",
+        51 => "slider",
+        52 => "spin button",
+        53 => "split pane",
+        54 => "status bar",
+        55 => "table",
+        56 => "table cell",
+        57 => "table column header",
+        58 => "table row header",
+        59 => "tearoff menu item",
+        60 => "terminal",
+        61 => "text",
+        62 => "toggle button",
+        63 => "tool bar",
+        64 => "tool tip",
+        65 => "tree",
+        66 => "tree table",
+        67 => "unknown",
+        68 => "viewport",
+        69 => "window",
+        70 => "extended",
+        71 => "header",
+        72 => "footer",
+        73 => "paragraph",
+        74 => "ruler",
+        75 => "application",
+        76 => "autocomplete",
+        77 => "editbar",
+        78 => "embedded",
+        79 => "entry",
+        80 => "chart",
+        81 => "caption",
+        82 => "document frame",
+        83 => "heading",
+        84 => "page",
+        85 => "section",
+        86 => "redundant object",
+        87 => "form",
+        88 => "link",
+        89 => "input method window",
+        90 => "table row",
+        91 => "tree item",
+        92 => "document spreadsheet",
+        93 => "document presentation",
+        94 => "document text",
+        95 => "document web",
+        96 => "document email",
+        97 => "comment",
+        98 => "list box",
+        99 => "grouping",
+        100 => "image map",
+        101 => "notification",
+        102 => "info bar",
+        103 => "level bar",
+        104 => "title bar",
+        105 => "block quote",
+        106 => "audio",
+        107 => "video",
+        108 => "definition",
+        109 => "article",
+        110 => "landmark",
+        111 => "log",
+        112 => "marquee",
+        113 => "math",
+        114 => "rating",
+        115 => "timer",
+        116 => "static",
+        117 => "math fraction",
+        118 => "math root",
+        119 => "subscript",
+        120 => "superscript",
+        121 => "description list",
+        122 => "description term",
+        123 => "description value",
+        124 => "footnote",
+        125 => "content deletion",
+        126 => "content insertion",
+        127 => "mark",
+        128 => "suggestion",
+        129 => "push button menu",
+        130 => "switch",
+        _ => return None,
+    })
+}
+
+/// A known numeric role must never invoke the provider's potentially failing
+/// role-name getter. Fall back only for a genuinely unrecognized numeric code.
+pub fn resolve_role_name(
+    role: Option<u32>,
+    fallback: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    role.and_then(canonical_role_name)
+        .map(str::to_owned)
+        .or_else(fallback)
+}
+
 /// Whether an object role could represent an editable/text input whose object
 /// attributes (`text-input-type`, `input-type`, `protected`) should be checked
 /// in Phase 1 before reading any text/value.
 pub fn should_check_privacy_attributes(role_num: Option<u32>, role_name: Option<&str>) -> bool {
-    // 11 = ComboBox, 17 = Entry, 40 = PasswordText, 50 = SpinButton, 61 = Text,
-    // 62 = Terminal, 82 = DocumentWeb, 96 = Form, 0 = Invalid/Unknown.
+    // Authoritative public enum: 79 = Entry, 52 = SpinButton, 60 = Terminal,
+    // 94/95/96 = document text/web/email, 87 = Form. Unknown roles fail closed.
     if matches!(
         role_num,
-        Some(0 | 11 | 17 | 40 | 50 | 61 | 62 | 82 | 96) | None
+        Some(0 | 11 | 40 | 52 | 60 | 61 | 67 | 70 | 76 | 77 | 79 | 82 | 87 | 94 | 95 | 96) | None
     ) {
         return true;
     }
@@ -127,9 +279,23 @@ pub fn classify_atspi_pre_read(
     if (bits & defunct_mask) != 0 {
         return AtspiSensitivity::Unknown;
     }
-    let has_valid_num = role_num.is_some_and(|n| n != 0);
-    let has_valid_name = role_name.is_some_and(|s| !s.trim().is_empty());
+    let has_valid_num = role_num
+        .and_then(canonical_role_name)
+        .is_some_and(|n| !matches!(n, "invalid" | "unknown" | "extended"));
+    let has_valid_name = role_name.is_some_and(|s| {
+        !s.trim().is_empty()
+            && !matches!(
+                s.trim().to_ascii_lowercase().as_str(),
+                "invalid" | "unknown" | "extended"
+            )
+    });
     if !has_valid_num && !has_valid_name {
+        return AtspiSensitivity::Unknown;
+    }
+    if (should_check_privacy_attributes(role_num, role_name)
+        || bits & (1u64 << state::EDITABLE) != 0)
+        && attributes.is_none()
+    {
         return AtspiSensitivity::Unknown;
     }
     AtspiSensitivity::Ordinary
@@ -140,6 +306,65 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
+
+    #[test]
+    fn official_role_numbers_and_empty_provider_names_are_unambiguous() {
+        assert_eq!(canonical_role_name(83), Some("heading"));
+        assert_eq!(canonical_role_name(95), Some("document web"));
+        assert_eq!(canonical_role_name(55), Some("table"));
+        assert_eq!(canonical_role_name(10), Some("column header"));
+        assert_eq!(canonical_role_name(79), Some("entry"));
+        assert_eq!(canonical_role_name(91), Some("tree item"));
+        assert!(should_check_privacy_attributes(Some(79), Some("")));
+        assert_eq!(
+            classify_atspi_pre_read(Some(40), None, Some(0), None),
+            AtspiSensitivity::Protected
+        );
+        assert_eq!(
+            classify_atspi_pre_read(Some(79), Some("entry"), Some(0), None),
+            AtspiSensitivity::Unknown
+        );
+        assert_eq!(
+            classify_atspi_pre_read(Some(67), Some("unknown"), Some(0), None),
+            AtspiSensitivity::Unknown
+        );
+        assert_eq!(
+            classify_atspi_pre_read(Some(83), Some("heading"), Some(0), None),
+            AtspiSensitivity::Ordinary
+        );
+    }
+
+    #[test]
+    fn known_numeric_role_bypasses_empty_or_disconnected_name_getter() {
+        let calls = std::cell::Cell::new(0);
+        for (code, name) in [
+            (10, "column header"),
+            (83, "heading"),
+            (95, "document web"),
+            (55, "table"),
+            (79, "entry"),
+            (40, "password text"),
+        ] {
+            let actual = resolve_role_name(Some(code), || {
+                calls.set(calls.get() + 1);
+                None
+            });
+            assert_eq!(actual.as_deref(), Some(name));
+        }
+        assert_eq!(
+            calls.get(),
+            0,
+            "WebKitGTK's failing getter must never be called for known numeric roles"
+        );
+        assert_eq!(
+            resolve_role_name(Some(999), || {
+                calls.set(calls.get() + 1);
+                None
+            }),
+            None
+        );
+        assert_eq!(calls.get(), 1);
+    }
 
     #[test]
     fn password_role_and_attributes_fail_closed() {
@@ -154,13 +379,13 @@ mod tests {
         let mut attrs = BTreeMap::new();
         attrs.insert("text-input-type".into(), "password".into());
         assert_eq!(
-            classify_atspi_pre_read(Some(17), Some("entry"), Some(1 << 12), Some(&attrs)),
+            classify_atspi_pre_read(Some(79), Some("entry"), Some(1 << 12), Some(&attrs)),
             AtspiSensitivity::Protected
         );
         let mut pin_attrs = BTreeMap::new();
         pin_attrs.insert("purpose".into(), "pin".into());
         assert_eq!(
-            classify_atspi_pre_read(Some(17), Some("entry"), Some(1 << 12), Some(&pin_attrs)),
+            classify_atspi_pre_read(Some(79), Some("entry"), Some(1 << 12), Some(&pin_attrs)),
             AtspiSensitivity::Protected
         );
     }
@@ -168,7 +393,7 @@ mod tests {
     #[test]
     fn unreadable_role_state_or_defunct_never_degrade_to_ordinary() {
         assert_eq!(
-            classify_atspi_pre_read(Some(17), Some("entry"), None, None),
+            classify_atspi_pre_read(Some(79), Some("entry"), None, None),
             AtspiSensitivity::Unknown
         );
         assert_eq!(
@@ -181,7 +406,7 @@ mod tests {
         );
         let defunct = 1u64 << state::DEFUNCT;
         assert_eq!(
-            classify_atspi_pre_read(Some(17), Some("entry"), Some(defunct), None),
+            classify_atspi_pre_read(Some(79), Some("entry"), Some(defunct), None),
             AtspiSensitivity::Unknown
         );
     }
@@ -249,7 +474,7 @@ mod tests {
         assert_eq!(pw.total_sensitive_calls(), 0);
 
         let unknown = InstrumentedAtspiNode {
-            role_num: Some(17),
+            role_num: Some(79),
             role_name: Some("entry"),
             state_bits: None,
             attrs: BTreeMap::new(),
@@ -265,7 +490,7 @@ mod tests {
         assert_eq!(unknown.total_sensitive_calls(), 0);
 
         let ordinary = InstrumentedAtspiNode {
-            role_num: Some(17),
+            role_num: Some(79),
             role_name: Some("entry"),
             state_bits: Some((1 << state::FOCUSED) | (1 << state::ENABLED)),
             attrs: BTreeMap::new(),
