@@ -45,6 +45,10 @@ function WindowFor([int]$ProcessId) {
     $cond = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty,$ProcessId)
     [System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children,$cond)
 }
+function WindowsFor([int]$ProcessId) {
+    $cond = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty,$ProcessId)
+    @([System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children,$cond))
+}
 function Controls($Window) {
     @($Window.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition))
 }
@@ -87,8 +91,45 @@ function Silent([string]$Exe,[bool]$Success) {
     if (($p.ExitCode -eq 0) -ne $Success) { throw "Unexpected setup code $($p.ExitCode) for $Exe" }
 }
 function OpenCenter([string]$Shortcut) {
-    Start-Process -FilePath $Shortcut
-    $window = WaitFor { $p = OwnedProcesses | Where-Object ProcessName -eq 'AllAloudUI' | Select-Object -First 1; if ($p) { $w = WindowFor $p.Id; if ($w -and $w.Current.Name -eq 'AllAloud Control Center') { $w } } } 'Native Control Center did not open' 60
+    $launched = Start-Process -FilePath $Shortcut -PassThru
+    if ($launched) { Write-Host "NATIVE_CONTROL_CENTER shortcut launch pid=$($launched.Id)" }
+    else { Write-Host 'NATIVE_CONTROL_CENTER shortcut launch returned no process handle' }
+    try {
+        $window = WaitFor {
+            $owned = @(OwnedProcesses)
+            foreach ($p in $owned | Where-Object ProcessName -eq 'AllAloudLauncher') {
+                foreach ($w in @(WindowsFor $p.Id)) {
+                    if (!$w.Current.IsOffscreen -and $w.Current.Name -eq 'AllAloud Private Beta') {
+                        $text = @(Controls $w | Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Text } | ForEach-Object { $_.Current.Name })
+                        throw "Native launcher refused startup safely: $($text -join '; ')"
+                    }
+                }
+            }
+            foreach ($p in $owned | Where-Object ProcessName -eq 'AllAloudUI') {
+                foreach ($w in @(WindowsFor $p.Id)) {
+                    if (!$w.Current.IsOffscreen -and $w.Current.Name -eq 'AllAloud Control Center') { return $w }
+                }
+            }
+            return $null
+        } 'Native Control Center did not open' 60
+    } catch {
+        $candidateProcesses = @(Get-Process AllAloud,AllAloudUI,AllAloudLauncher -ErrorAction SilentlyContinue)
+        foreach ($p in $candidateProcesses) {
+            $owned = $p.Path -and $p.Path.StartsWith("$install\",[StringComparison]::OrdinalIgnoreCase)
+            Write-Host "NATIVE_CONTROL_CENTER diagnostic pid=$($p.Id) name=$($p.ProcessName) owned=$owned"
+            if ($owned) {
+                foreach ($w in @(WindowsFor $p.Id)) {
+                    Write-Host "NATIVE_CONTROL_CENTER diagnostic window=$($w.Current.Name) offscreen=$($w.Current.IsOffscreen)"
+                }
+            }
+        }
+        if ($launched) {
+            $launched.Refresh()
+            if ($launched.HasExited) { Write-Host "NATIVE_CONTROL_CENTER shortcut process exit=$($launched.ExitCode)" }
+        }
+        Write-Host "NATIVE_CONTROL_CENTER diagnostic isolated_parent=$(Test-Path $testRoot) profile_marker=$(Test-Path "$profile\.allaloud-isolated-preview")"
+        throw
+    }
     $start = Button $window '^Start AllAloud Session$' $false
     $stop = Button $window '^Stop Session$' $false
     $emergency = Button $window '^Emergency Stop \(Fail-Open\)$'
