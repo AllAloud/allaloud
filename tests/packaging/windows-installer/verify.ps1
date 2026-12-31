@@ -161,7 +161,16 @@ function OpenCenter([string]$Shortcut) {
     return $window
 }
 function CloseCenter($Window) {
-    InvokeButton (Button $Window '^Done$')
+    # The hosted desktop can place Done below the settings viewport. Close
+    # through the accessible native window action if it is not visible.
+    $done = Button $Window '^Done$'
+    if ($done) {
+        InvokeButton $done
+        Write-Host 'NATIVE_CONTROL_CENTER Done'
+    } else {
+        $Window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        Write-Host 'NATIVE_CONTROL_CENTER native window Close'
+    }
     $null = WaitFor { (OwnedProcesses).Count -eq 0 } 'Control Center or launcher failed to retire' 30
     AssertIdle 'Control Center close'
 }
