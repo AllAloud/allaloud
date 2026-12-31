@@ -964,13 +964,174 @@ fn run_audit_browser_privacy(target_pid: u32) -> i32 {
     };
     let debug = format!("{aom:?}");
     let secret_leaked = debug.contains("synthetic-not-a-real-password");
-    let passed = probe.target_app_found && visited >= 5 && !secret_leaked;
+
+    // Verify shared productivity parity (Elements List, Virtual Find, Say All
+    // cursor advancement & pause/resume, Pause/Resume reading, privacy-safe
+    // clipboard cues, and LinuxClock) directly on the AT-SPI2-extracted Chrome AOM.
+    let mut elements_list_ok = false;
+    let mut virtual_find_ok = false;
+    let mut say_all_cursor_ok = false;
+    let mut pause_and_clipboard_ok = false;
+    let mut clock_ok = false;
+    let mut speech_secret_leaked = false;
+    {
+        use allaloud_linux::clock::LinuxClock;
+        use allaloud_linux::runtime_adapter::{
+            LinuxForegroundDiscovery, LinuxInputSafety, LinuxPerAppSubscriptions,
+        };
+        use allaloud_linux::x11_safety::X11InputAuthority;
+        use allaloud_runtime::document_sync::DocumentIdentity;
+        use allaloud_runtime::l10n::ClipboardAction;
+        use allaloud_runtime::lifecycle::{
+            AppIdentity, DailyLifecyclePolicy, EventDisposition, SessionOwnerRegistry,
+        };
+        use allaloud_runtime::native_reader::NativeReaderRuntime;
+        use allaloud_runtime::speech::multilingual::{
+            Admission, Availability, FakeNativeSynthesizer, NativeCallback, NativeCallbackKind,
+            OwnedCatalogVoice,
+        };
+        use allaloud_runtime::web_dialogs::ElementCategory;
+        use allaloud_runtime::SessionGate;
+        use std::sync::{mpsc, Arc};
+
+        let app_id = AppIdentity {
+            pid: target_pid,
+            launch_epoch_ms: epoch,
+            app_id: "chrome-linux-fixture".into(),
+        };
+        let mut discovery = LinuxForegroundDiscovery::scoped_to_fixtures(vec![target_pid]);
+        discovery.set_owned_fixture_target(Some(app_id.clone()));
+        let (ev_tx, _ev_rx) = mpsc::sync_channel(32);
+        let synth = FakeNativeSynthesizer::new(
+            allaloud_core::settings::multilingual::Provider::LinuxSpeechDispatcher,
+            vec![OwnedCatalogVoice {
+                provider: allaloud_core::settings::multilingual::Provider::LinuxSpeechDispatcher,
+                opaque_id: "en-espeak".into(),
+                display_name: "English".into(),
+                language_tag: Some("en-US".into()),
+                availability: Availability::VerifiedInstalledLocal,
+                is_novelty: false,
+            }],
+        );
+        if let Ok((mut rt, _)) = NativeReaderRuntime::new(
+            DailyLifecyclePolicy {
+                opt_in_enabled: true,
+                ..DailyLifecyclePolicy::default()
+            },
+            SessionOwnerRegistry::new(),
+            SessionGate::new(919),
+            discovery,
+            LinuxPerAppSubscriptions::new(ev_tx),
+            LinuxInputSafety::new(Arc::new(X11InputAuthority::new())),
+            synth,
+            allaloud_core::settings::VoiceSettings::default(),
+        ) {
+            rt.set_clock(Box::new(LinuxClock));
+            if rt.start().is_ok() {
+                rt.poll_environment();
+                if let Some(att) = rt.active_attachment().cloned() {
+                    let doc_id = DocumentIdentity::from_root(&att.app, "chrome-linux", None, &aom);
+                    let _ = rt.handle_document_tree_sync(
+                        &att.app,
+                        att.app_epoch,
+                        doc_id,
+                        919_001,
+                        10,
+                        &aom,
+                        true,
+                        true,
+                    );
+                    let (_disp, ui_msgs) =
+                        rt.open_elements_list(att.app_epoch, ElementCategory::Headings);
+                    elements_list_ok = !ui_msgs.is_empty();
+                    if let Some(dialog_id) = rt.web_tools().active_dialog_id() {
+                        let _ = rt.handle_web_tool_ui_event(
+                            &allaloud_runtime::web_dialogs::FromUi::DialogClosed { id: dialog_id },
+                        );
+                    }
+
+                    let _ = rt.find_in_page(att.app_epoch, Some("beta"), None, true);
+                    let find_pw_disp = rt.find_in_page(
+                        att.app_epoch,
+                        Some("synthetic-not-a-real-password"),
+                        None,
+                        true,
+                    );
+                    virtual_find_ok = find_pw_disp != EventDisposition::DroppedProtected;
+
+                    let start_off = rt.engine().cursor.offset;
+                    let sa_disp = rt.start_say_all(att.app_epoch, None);
+                    if sa_disp == EventDisposition::ProcessedSpoken {
+                        if let Some((sid, ep)) = rt.speech().sink().last_stream() {
+                            let _ = rt.on_speech_callback(NativeCallback {
+                                stream_id: sid,
+                                output_epoch: ep,
+                                kind: NativeCallbackKind::Started,
+                            });
+                            let _ = rt.on_speech_callback(NativeCallback {
+                                stream_id: sid,
+                                output_epoch: ep,
+                                kind: NativeCallbackKind::Finished,
+                            });
+                            let _ = rt.on_speech_callback(NativeCallback {
+                                stream_id: sid,
+                                output_epoch: ep,
+                                kind: NativeCallbackKind::BackingReleased,
+                            });
+                        }
+                        let paused = rt.pause_say_all();
+                        let _ = rt.resume_say_all();
+                        say_all_cursor_ok = rt.engine().cursor.offset >= start_off
+                            && (paused || rt.say_all().lines_spoken() >= 1);
+                    }
+
+                    let clip_ok = rt
+                        .announce_clipboard_action(ClipboardAction::Copy, Admission::Ordinary)
+                        == EventDisposition::ProcessedSpoken
+                        && rt.announce_clipboard_action(
+                            ClipboardAction::Paste,
+                            Admission::Protected,
+                        ) == EventDisposition::DroppedProtected;
+                    let p_ok = rt.toggle_pause_reading()
+                        && rt.announce_clipboard_action(ClipboardAction::Cut, Admission::Ordinary)
+                            == EventDisposition::DroppedInactiveState
+                        && !rt.toggle_pause_reading();
+                    pause_and_clipboard_ok = clip_ok && p_ok;
+
+                    clock_ok = rt.announce_time_or_date(500) == EventDisposition::ProcessedSpoken;
+                    speech_secret_leaked = rt
+                        .speech()
+                        .sink()
+                        .recorded
+                        .iter()
+                        .any(|r| r.text.contains("synthetic-not-a-real-password"));
+                }
+                let _ = rt.stop_normal();
+            }
+        }
+    }
+
+    let passed = probe.target_app_found
+        && visited >= 5
+        && !secret_leaked
+        && !speech_secret_leaked
+        && elements_list_ok
+        && virtual_find_ok
+        && say_all_cursor_ok
+        && pause_and_clipboard_ok
+        && clock_ok;
     let out = serde_json::json!({
         "passed": passed,
         "xa11y_0172_probe": probe,
         "visited": visited,
         "protected_nodes_withheld": protected_withheld,
-        "secret_canary_leaked": secret_leaked
+        "secret_canary_leaked": secret_leaked,
+        "speech_secret_leaked": speech_secret_leaked,
+        "elements_list_ok": elements_list_ok,
+        "virtual_find_ok": virtual_find_ok,
+        "say_all_cursor_ok": say_all_cursor_ok,
+        "pause_and_clipboard_ok": pause_and_clipboard_ok,
+        "clock_ok": clock_ok
     });
     println!("{out}");
     if passed {

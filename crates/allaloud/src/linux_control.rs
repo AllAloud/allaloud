@@ -128,7 +128,16 @@ fn build_linux_readiness(
 
 enum WorkerCommand {
     ReloadSettings(Box<Settings>),
+    ToolUiEvent(FromUi),
     StopNormal,
+}
+
+enum LinuxUiLoopEvent {
+    UiFromChild(FromUi),
+    WorkerToUi(ToUi),
+    #[allow(dead_code)]
+    LiveVoiceRate(allaloud_core::settings::VoiceSettings),
+    UiClosed,
 }
 
 struct ActiveWorker {
@@ -149,6 +158,7 @@ pub(crate) struct LinuxLiveRuntimeControl {
     speech_mode: LinuxSpeechMode,
     scope_pid: Option<u32>,
     registry: Arc<SessionOwnerRegistry>,
+    ui_tx: Option<mpsc::Sender<LinuxUiLoopEvent>>,
     state: RuntimeSessionControlState,
     active: Option<ActiveWorker>,
     next_session_id: u64,
@@ -171,6 +181,7 @@ impl LinuxLiveRuntimeControl {
             speech_mode,
             scope_pid,
             registry,
+            ui_tx: None,
             state: RuntimeSessionControlState::Inactive,
             active: None,
             next_session_id: 1,
@@ -178,6 +189,10 @@ impl LinuxLiveRuntimeControl {
         };
         let _ = ctrl.recheck_readiness();
         ctrl
+    }
+
+    pub(crate) fn set_ui_event_sender(&mut self, tx: mpsc::Sender<LinuxUiLoopEvent>) {
+        self.ui_tx = Some(tx);
     }
 
     pub(crate) fn set_wedge_teardown_ms(&mut self, ms: u64) {
@@ -353,6 +368,7 @@ impl RuntimeSessionControlPort for LinuxLiveRuntimeControl {
         let initial_settings = settings.clone();
         let wedge_ms = self.wedge_teardown_ms;
 
+        let ui_tx_clone = self.ui_tx.clone();
         let handle = match thread::Builder::new()
             .name("allaloud-linux-runtime".into())
             .spawn(move || {
@@ -404,6 +420,7 @@ impl RuntimeSessionControlPort for LinuxLiveRuntimeControl {
                         return;
                     }
                 };
+                rt.set_clock(Box::new(allaloud_linux::clock::LinuxClock));
                 rt.set_typing_echo(initial_settings.typing_echo);
                 if rt.start().is_err() {
                     let _ = ready_tx.send(Err("NativeReaderRuntime failed to start.".into()));
@@ -437,6 +454,22 @@ impl RuntimeSessionControlPort for LinuxLiveRuntimeControl {
                             WorkerCommand::ReloadSettings(new_settings) => {
                                 let _ = rt.reload_full_settings(&new_settings);
                             }
+                            WorkerCommand::ToolUiEvent(ui_ev) => {
+                                if let Some((_disp, ui_msgs, _action)) =
+                                    rt.handle_web_tool_ui_event(&ui_ev)
+                                {
+                                    if let Some(ref tx) = ui_tx_clone {
+                                        for msg in ui_msgs {
+                                            let _ = tx.send(LinuxUiLoopEvent::WorkerToUi(msg));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for pending_msg in rt.drain_tool_ui_messages() {
+                        if let Some(ref tx) = ui_tx_clone {
+                            let _ = tx.send(LinuxUiLoopEvent::WorkerToUi(pending_msg));
                         }
                     }
                     rt.poll_environment();
@@ -599,6 +632,16 @@ impl RuntimeSessionControlPort for LinuxLiveRuntimeControl {
         }
     }
 
+    fn route_tool_ui_event(&mut self, event: &FromUi) -> bool {
+        if let Some(ref worker) = self.active {
+            return worker
+                .tx
+                .try_send(WorkerCommand::ToolUiEvent(event.clone()))
+                .is_ok();
+        }
+        false
+    }
+
     fn emergency_stop(&mut self) -> String {
         if let Some(mut worker) = self.active.take() {
             // Immediate lock-free recovery BEFORE waiting on any wedged worker:
@@ -667,6 +710,7 @@ pub(crate) fn run_interactive(
     let assessment = assess_wayland_and_session();
     let catalog = enumerate_ssip_catalog(true).unwrap_or_default();
     let owner_reg = SessionOwnerRegistry::new();
+    let (ui_loop_tx, ui_loop_rx) = mpsc::channel::<LinuxUiLoopEvent>();
     let (readiness, rt_ctrl): (RuntimeReadinessSummary, Box<dyn RuntimeSessionControlPort>) =
         if live_beta {
             let speech_mode = if diagnostic_mode {
@@ -686,6 +730,7 @@ pub(crate) fn run_interactive(
                 None,
                 owner_reg,
             );
+            live.set_ui_event_sender(ui_loop_tx.clone());
             let r = live.recheck_readiness().unwrap_or_else(|| {
                 build_linux_readiness(
                     &assessment,
@@ -752,31 +797,67 @@ pub(crate) fn run_interactive(
         return 1;
     }
 
-    let reader = BufReader::new(stdout);
-    for line in reader.lines() {
-        let Ok(line) = line else {
-            break;
-        };
-        let Ok(ev) = decode::<FromUi>(&line) else {
-            continue;
-        };
-        if matches!(&ev, FromUi::DialogClosed { .. }) {
-            let _ = ctrl.event(&ev);
-            break;
-        }
-        let responses = ctrl.event(&ev);
-        let mut closed = false;
-        for resp in responses {
-            if matches!(resp, ToUi::DialogClose { .. }) {
-                closed = true;
-            }
-            if !send_msg(&mut stdin, &resp) {
-                closed = true;
+    let reader_tx = ui_loop_tx;
+    let _reader_thread = thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines() {
+            let Ok(line) = line else {
+                break;
+            };
+            let Ok(ev) = decode::<FromUi>(&line) else {
+                continue;
+            };
+            if reader_tx.send(LinuxUiLoopEvent::UiFromChild(ev)).is_err() {
                 break;
             }
         }
-        if closed {
-            break;
+        let _ = reader_tx.send(LinuxUiLoopEvent::UiClosed);
+    });
+
+    while let Ok(loop_ev) = ui_loop_rx.recv() {
+        match loop_ev {
+            LinuxUiLoopEvent::UiClosed => break,
+            LinuxUiLoopEvent::WorkerToUi(msg) => {
+                if !send_msg(&mut stdin, &msg) {
+                    break;
+                }
+            }
+            LinuxUiLoopEvent::LiveVoiceRate(voice) => {
+                for resp in ctrl.sync_live_voice_rate(&voice) {
+                    if !send_msg(&mut stdin, &resp) {
+                        break;
+                    }
+                }
+            }
+            LinuxUiLoopEvent::UiFromChild(ev) => {
+                let is_main_close = matches!(
+                    &ev,
+                    FromUi::DialogClosed { id }
+                        if *id < allaloud_runtime::web_dialogs::TOOL_DIALOG_ID_BASE
+                );
+                if is_main_close {
+                    let _ = ctrl.event(&ev);
+                    break;
+                }
+                let responses = ctrl.event(&ev);
+                let mut closed = false;
+                for resp in responses {
+                    if matches!(
+                        resp,
+                        ToUi::DialogClose { id }
+                            if id < allaloud_runtime::web_dialogs::TOOL_DIALOG_ID_BASE
+                    ) {
+                        closed = true;
+                    }
+                    if !send_msg(&mut stdin, &resp) {
+                        closed = true;
+                        break;
+                    }
+                }
+                if closed {
+                    break;
+                }
+            }
         }
     }
 

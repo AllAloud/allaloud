@@ -728,9 +728,59 @@ impl AtspiBusClient {
             .as_ref()
             .and_then(|p| p.get_property::<String>("Description").ok())
             .filter(|s| !s.is_empty());
-        let attributes =
+        let mut attributes =
             attrs.unwrap_or_else(|| self.get_attributes(bus, path).unwrap_or_default());
         let ifaces = self.get_interfaces(bus, path);
+        // Pre-read-safe AT-SPI2 semantic table metadata (queried ONLY on admitted
+        // Ordinary nodes; never queried on Protected/Unknown controls).
+        if ifaces.iter().any(|i| i == "org.a11y.atspi.Table") {
+            if let Ok(tp) = self.proxy(bus, path, "org.a11y.atspi.Table") {
+                if let Ok(rows) = tp.get_property::<i32>("NRows") {
+                    if rows > 0 {
+                        attributes
+                            .entry("rowcount".to_owned())
+                            .or_insert_with(|| rows.to_string());
+                    }
+                }
+                if let Ok(cols) = tp.get_property::<i32>("NColumns") {
+                    if cols > 0 {
+                        attributes
+                            .entry("colcount".to_owned())
+                            .or_insert_with(|| cols.to_string());
+                    }
+                }
+            }
+        }
+        if ifaces.iter().any(|i| i == "org.a11y.atspi.TableCell") {
+            if let Ok(cp) = self.proxy(bus, path, "org.a11y.atspi.TableCell") {
+                if let Ok((r, c)) = cp.get_property::<(i32, i32)>("Position") {
+                    if r >= 0 {
+                        attributes
+                            .entry("rowindex".to_owned())
+                            .or_insert_with(|| (r + 1).to_string());
+                    }
+                    if c >= 0 {
+                        attributes
+                            .entry("colindex".to_owned())
+                            .or_insert_with(|| (c + 1).to_string());
+                    }
+                }
+                if let Ok(rs) = cp.get_property::<i32>("RowSpan") {
+                    if rs > 1 {
+                        attributes
+                            .entry("rowspan".to_owned())
+                            .or_insert_with(|| rs.to_string());
+                    }
+                }
+                if let Ok(cs) = cp.get_property::<i32>("ColumnSpan") {
+                    if cs > 1 {
+                        attributes
+                            .entry("colspan".to_owned())
+                            .or_insert_with(|| cs.to_string());
+                    }
+                }
+            }
+        }
         let text = if ifaces.iter().any(|i| i == "org.a11y.atspi.Text") {
             self.proxy(bus, path, "org.a11y.atspi.Text")
                 .ok()

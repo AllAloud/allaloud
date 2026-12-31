@@ -32,6 +32,16 @@ all times.
      "Start AllAloud Session" (15s/30s/60s bounded or Continuous) only when ready.
    - Press "Stop Session" or "Emergency Stop (Fail-Open)" at any time to restore
      ordinary keyboard input and retire speech/subscriptions immediately.
+   - Core Linux X11 Shortcuts (SR = Insert or CapsLock):
+       Control                        Stop speech & Say All immediately
+       SR + Shift + P                 Pause / Resume reading (fail-open)
+       SR + T / Tab / Up / Down       Title / Focus / Line / Say All
+       SR + F7 / F6 / F5              Elements List (Links / Headings / Forms)
+       SR + Ctrl + F (F3 / Shift+F3)  Virtual Find in Page (Next / Previous)
+       SR + F12 / SR + Ctrl + I       Local Time/Date (2x) / Page Summary
+       Ctrl + Alt + PageUp / PageDown Faster / Slower speech rate
+       Ctrl + Alt + Arrows            Semantic Table cell navigation
+     Browser Ctrl+F and clipboard shortcuts (Ctrl+C/X/V/A/Z) pass through.
 
 4. Rollback & Complete Uninstall
    Stop any active session, quit AllAloud Control Center, verify no `AllAloud` or

@@ -595,7 +595,7 @@ impl UiLocale {
                     .into()
             }
             (Self::En, Provider::LinuxSpeechDispatcher) => {
-                "Linux X11 Commands (SR = Insert or CapsLock): Control stops speech. SR + T Title, Tab Focus, Up Line, Down Say All, Shift+Down Selection. Emergency Stop restores ordinary X11 input immediately."
+                "Linux X11 Commands (SR = Insert or CapsLock): Control stops speech & Say All. SR + Shift+P Pause/Resume, T Title, Tab Focus, Up Line, Down Say All, Shift+Down Selection, F12 Time/Date (2x), Ctrl+I Page Summary, F7 Elements List (F6 Headings, F5 Form Controls), Ctrl+F Virtual Find, F3/Shift+F3 Find Next/Prev, Ctrl+Alt+PageUp/PageDown Faster/Slower rate, Ctrl+Alt+Arrows Table cells. Browser Ctrl+F and clipboard shortcuts pass through. Emergency Stop restores ordinary X11 input immediately."
                     .into()
             }
             (Self::He, Provider::MacAvSpeech) => {
@@ -607,7 +607,7 @@ impl UiLocale {
                     .into()
             }
             (Self::He, Provider::LinuxSpeechDispatcher) => {
-                "פקודות Linux X11: Control עוצר דיבור. SR + T כותרת, Tab מוקד, Up שורה, Down קריאה רציפה."
+                "פקודות Linux X11 (SR = Insert או CapsLock): Control עוצר דיבור. SR + Shift+P השהיה/המשך, T כותרת, Tab מוקד, Up שורה, Down קריאה רציפה, Shift+Down בחירה, F12 שעה/תאריך, Ctrl+I סיכום עמוד, F7 רשימת רכיבים, Ctrl+F חיפוש וירטואלי, F3/Shift+F3 הבא/קודם, Ctrl+Alt+PageUp/PageDown מהירות, Ctrl+Alt+חצים תאי טבלה."
                     .into()
             }
             (Self::Ru, Provider::MacAvSpeech) => {
@@ -619,7 +619,7 @@ impl UiLocale {
                     .into()
             }
             (Self::Ru, Provider::LinuxSpeechDispatcher) => {
-                "Команды Linux X11: Control останавливает речь. SR + T заголовок, Tab фокус, Up строка, Down читать всё."
+                "Команды Linux X11 (SR = Insert или CapsLock): Control останавливает речь. SR + Shift+P пауза/продолжить, T заголовок, Tab фокус, Up строка, Down читать всё, Shift+Down выделение, F12 время/дата, Ctrl+I сводка страницы, F7 список элементов, Ctrl+F виртуальный поиск, F3/Shift+F3 далее/ранее, Ctrl+Alt+PageUp/PageDown скорость, Ctrl+Alt+стрелки ячейки таблицы."
                     .into()
             }
         }

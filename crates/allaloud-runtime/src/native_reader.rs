@@ -136,16 +136,39 @@ impl SpeechOutput for EnginePipelineBridge {
     }
 }
 
+/// Maximum lines queued in a single Say All session to keep memory bounded
+/// even on very large documents.
+const MAX_SAY_ALL_LINES: usize = 512;
+
+/// Maximum completed Say All lines retained for instant backward skipping.
+const MAX_SAY_ALL_HISTORY: usize = 64;
+
+/// One bounded Say All unit with optional virtual-buffer source coordinates so
+/// `VirtualCursor` tracks spoken progress and interrupting/pausing leaves the
+/// user on the exact line that was speaking.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SayAllEntry {
+    pub text: String,
+    pub buffer_offset: Option<usize>,
+    pub line_index: Option<usize>,
+}
+
 /// Bounded, interruptible Say All continuation state bound to exact app,
-/// document, and speech output epochs. Any mismatch immediately cancels
-/// remaining lines so stale multilingual segments can never resume.
+/// document, and speech output epochs. Supports pause/resume, forward/backward
+/// line skipping, and source cursor synchronization; any epoch mismatch
+/// immediately cancels remaining lines so stale multilingual segments can
+/// never resume.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SayAllCursor {
     active: bool,
+    paused: bool,
+    truncated: bool,
     app_epoch: u64,
     document_epoch: u64,
     output_epoch: u64,
-    lines: VecDeque<String>,
+    current: Option<SayAllEntry>,
+    history: VecDeque<SayAllEntry>,
+    lines: VecDeque<SayAllEntry>,
     lines_spoken: u64,
     lines_cancelled: u64,
 }
@@ -153,6 +176,18 @@ pub struct SayAllCursor {
 impl SayAllCursor {
     pub fn is_active(&self) -> bool {
         self.active
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    pub fn was_truncated(&self) -> bool {
+        self.truncated
+    }
+
+    pub fn current_entry(&self) -> Option<&SayAllEntry> {
+        self.current.as_ref()
     }
 
     pub fn remaining(&self) -> usize {
@@ -172,23 +207,37 @@ impl SayAllCursor {
         app_epoch: u64,
         document_epoch: u64,
         output_epoch: u64,
-        lines: Vec<String>,
+        entries: Vec<SayAllEntry>,
     ) {
         self.cancel();
-        self.lines = lines.into_iter().filter(|l| !l.trim().is_empty()).collect();
+        let mut filtered: VecDeque<SayAllEntry> = VecDeque::new();
+        let mut truncated = false;
+        for entry in entries {
+            if entry.text.trim().is_empty() {
+                continue;
+            }
+            if filtered.len() >= MAX_SAY_ALL_LINES {
+                truncated = true;
+                break;
+            }
+            filtered.push_back(entry);
+        }
+        self.lines = filtered;
+        self.truncated = truncated;
         self.active = !self.lines.is_empty();
+        self.paused = false;
         self.app_epoch = app_epoch;
         self.document_epoch = document_epoch;
         self.output_epoch = output_epoch;
     }
 
-    fn next_line_if_current(
+    fn next_entry_if_current(
         &mut self,
         app_epoch: u64,
         document_epoch: u64,
         output_epoch: u64,
-    ) -> Option<String> {
-        if !self.active {
+    ) -> Option<SayAllEntry> {
+        if !self.active || self.paused {
             return None;
         }
         if self.app_epoch != app_epoch
@@ -198,14 +247,89 @@ impl SayAllCursor {
             self.cancel();
             return None;
         }
-        let next = self.lines.pop_front();
-        if next.is_some() {
-            self.lines_spoken = self.lines_spoken.saturating_add(1);
+        if let Some(prev) = self.current.take() {
+            if self.history.len() >= MAX_SAY_ALL_HISTORY {
+                self.history.pop_front();
+            }
+            self.history.push_back(prev);
         }
-        if self.lines.is_empty() {
+        let next = self.lines.pop_front();
+        if let Some(ref entry) = next {
+            self.lines_spoken = self.lines_spoken.saturating_add(1);
+            self.current = Some(entry.clone());
+        } else {
             self.active = false;
         }
         next
+    }
+
+    fn pause(&mut self) -> bool {
+        if !self.active || self.paused {
+            return false;
+        }
+        self.paused = true;
+        true
+    }
+
+    fn resume_if_current(&mut self, app_epoch: u64, document_epoch: u64) -> Option<SayAllEntry> {
+        if !self.active || !self.paused {
+            return None;
+        }
+        if self.app_epoch != app_epoch || self.document_epoch != document_epoch {
+            self.cancel();
+            return None;
+        }
+        self.paused = false;
+        if let Some(cur) = self.current.clone() {
+            return Some(cur);
+        }
+        let next = self.lines.pop_front();
+        if let Some(ref entry) = next {
+            self.lines_spoken = self.lines_spoken.saturating_add(1);
+            self.current = Some(entry.clone());
+        } else {
+            self.active = false;
+        }
+        next
+    }
+
+    fn skip_if_current(
+        &mut self,
+        app_epoch: u64,
+        document_epoch: u64,
+        forward: bool,
+    ) -> Option<SayAllEntry> {
+        if !self.active {
+            return None;
+        }
+        if self.app_epoch != app_epoch || self.document_epoch != document_epoch {
+            self.cancel();
+            return None;
+        }
+        self.paused = false;
+        if forward {
+            if let Some(prev) = self.current.take() {
+                if self.history.len() >= MAX_SAY_ALL_HISTORY {
+                    self.history.pop_front();
+                }
+                self.history.push_back(prev);
+            }
+            let next = self.lines.pop_front();
+            if let Some(ref entry) = next {
+                self.lines_spoken = self.lines_spoken.saturating_add(1);
+                self.current = Some(entry.clone());
+            } else {
+                self.active = false;
+            }
+            next
+        } else {
+            let prev = self.history.pop_back()?;
+            if let Some(cur) = self.current.take() {
+                self.lines.push_front(cur);
+            }
+            self.current = Some(prev.clone());
+            Some(prev)
+        }
     }
 
     fn cancel(&mut self) {
@@ -213,7 +337,11 @@ impl SayAllCursor {
             self.lines_cancelled = self.lines_cancelled.saturating_add(self.lines.len() as u64);
             self.lines.clear();
         }
+        self.current = None;
+        self.history.clear();
         self.active = false;
+        self.paused = false;
+        self.truncated = false;
     }
 }
 
@@ -2277,10 +2405,18 @@ where
         if app_epoch != att.app_epoch {
             return EventDisposition::DroppedStaleEpoch;
         }
-        let lines: Vec<String> = match explicit_lines {
-            Some(l) => l,
+        let entries: Vec<SayAllEntry> = match explicit_lines {
+            Some(l) => l
+                .into_iter()
+                .enumerate()
+                .map(|(idx, text)| SayAllEntry {
+                    text,
+                    buffer_offset: None,
+                    line_index: Some(idx),
+                })
+                .collect(),
             None => {
-                let mut buf_lines =
+                let mut buf_entries =
                     if self.engine.app_mode == allaloud_core::engine::AppMode::VirtualBuffer {
                         let offset = self.engine.cursor.offset;
                         let start_idx = self
@@ -2291,55 +2427,82 @@ where
                             .partition_point(|l| l.end_offset < offset);
                         let total = self.engine.cursor.buffer.lines.len();
                         (start_idx..total)
-                            .filter_map(|i| self.engine.cursor.line_text(i))
-                            .filter(|t| !t.trim().is_empty())
+                            .filter_map(|i| {
+                                let text = self.engine.cursor.line_text(i)?;
+                                if text.trim().is_empty() {
+                                    return None;
+                                }
+                                let start_off = self
+                                    .engine
+                                    .cursor
+                                    .buffer
+                                    .lines
+                                    .get(i)
+                                    .map(|l| l.start_offset);
+                                Some(SayAllEntry {
+                                    text,
+                                    buffer_offset: start_off,
+                                    line_index: Some(i),
+                                })
+                            })
                             .collect()
                     } else {
                         Vec::new()
                     };
-                if buf_lines.is_empty() {
+                if buf_entries.is_empty() {
                     if let Some(ref tc) = self.last_native_text {
-                        buf_lines = native_text_lines_from_caret(tc);
+                        buf_entries = native_text_lines_from_caret(tc)
+                            .into_iter()
+                            .enumerate()
+                            .map(|(idx, text)| SayAllEntry {
+                                text,
+                                buffer_offset: None,
+                                line_index: Some(idx),
+                            })
+                            .collect();
                     }
                 }
-                buf_lines
+                buf_entries
             }
         };
-        if lines.is_empty() {
+        if entries.is_empty() {
             let msg = self.ui_locale().no_text_to_read();
             return self.announce_unsupported_guidance(msg);
         }
         let _ = self.lifecycle.speech_mut().cancel_all();
         let doc_epoch = self.lifecycle.gate().document_epoch();
         let out_epoch = self.lifecycle.gate().output_epoch();
-        self.say_all.start(app_epoch, doc_epoch, out_epoch, lines);
+        self.say_all.start(app_epoch, doc_epoch, out_epoch, entries);
         self.advance_say_all_next(true)
     }
 
-    fn advance_say_all_next(&mut self, interrupt: bool) -> EventDisposition {
-        let Some(att) = self.active_attachment().cloned() else {
-            self.say_all.cancel();
-            return EventDisposition::DroppedInactiveState;
-        };
-        let doc_epoch = self.lifecycle.gate().document_epoch();
-        let out_epoch = self.lifecycle.gate().output_epoch();
-        let Some(line) = self
-            .say_all
-            .next_line_if_current(att.app_epoch, doc_epoch, out_epoch)
-        else {
-            return EventDisposition::ProcessedMetadataOnly;
-        };
+    fn sync_cursor_to_say_all_entry(&mut self, entry: &SayAllEntry) {
+        if self.engine.app_mode == allaloud_core::engine::AppMode::VirtualBuffer {
+            if let Some(off) = entry.buffer_offset {
+                if off <= self.engine.cursor.buffer.text.len() {
+                    self.engine.cursor.offset = off;
+                    if let Some(idx) = entry.line_index {
+                        if let Some(line) = self.engine.cursor.buffer.lines.get(idx) {
+                            self.engine.cursor.current_node_id = Some(line.node_id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn enqueue_say_all_entry(&mut self, entry: &SayAllEntry, interrupt: bool) -> EventDisposition {
+        self.sync_cursor_to_say_all_entry(entry);
         match self.lifecycle.speech_mut().enqueue(
             SpeechKind::SayAll,
             Admission::Ordinary,
-            &line,
+            &entry.text,
             &[],
             &[],
             None,
             interrupt,
         ) {
             Ok(receipt) => {
-                // Keep SayAllCursor aligned with the output epoch created by interrupt.
                 self.say_all.output_epoch = receipt.output_epoch;
                 EventDisposition::ProcessedSpoken
             }
@@ -2350,12 +2513,75 @@ where
         }
     }
 
+    fn advance_say_all_next(&mut self, interrupt: bool) -> EventDisposition {
+        let Some(att) = self.active_attachment().cloned() else {
+            self.say_all.cancel();
+            return EventDisposition::DroppedInactiveState;
+        };
+        let doc_epoch = self.lifecycle.gate().document_epoch();
+        let out_epoch = self.lifecycle.gate().output_epoch();
+        let Some(entry) = self
+            .say_all
+            .next_entry_if_current(att.app_epoch, doc_epoch, out_epoch)
+        else {
+            return EventDisposition::ProcessedMetadataOnly;
+        };
+        self.enqueue_say_all_entry(&entry, interrupt)
+    }
+
+    /// Pause continuous Say All cleanly without losing the current line or
+    /// virtual-buffer cursor position.
+    pub fn pause_say_all(&mut self) -> bool {
+        if self.say_all.pause() {
+            let _ = self.lifecycle.speech_mut().cancel_all();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Resume a paused Say All session from the exact paused line if the app
+    /// and document epochs are still current; cancels cleanly if stale.
+    pub fn resume_say_all(&mut self) -> EventDisposition {
+        self.sync_app_epoch();
+        let Some(att) = self.active_attachment().cloned() else {
+            self.say_all.cancel();
+            return EventDisposition::DroppedInactiveState;
+        };
+        let doc_epoch = self.lifecycle.gate().document_epoch();
+        let Some(entry) = self.say_all.resume_if_current(att.app_epoch, doc_epoch) else {
+            return EventDisposition::ProcessedMetadataOnly;
+        };
+        self.enqueue_say_all_entry(&entry, true)
+    }
+
+    /// Skip forward or backward one line during active Say All, synchronizing
+    /// the virtual cursor and invalidating in-flight audio from the skipped line.
+    pub fn skip_say_all(&mut self, forward: bool) -> EventDisposition {
+        self.sync_app_epoch();
+        let Some(att) = self.active_attachment().cloned() else {
+            self.say_all.cancel();
+            return EventDisposition::DroppedInactiveState;
+        };
+        let doc_epoch = self.lifecycle.gate().document_epoch();
+        let Some(entry) = self
+            .say_all
+            .skip_if_current(att.app_epoch, doc_epoch, forward)
+        else {
+            return EventDisposition::ProcessedMetadataOnly;
+        };
+        self.enqueue_say_all_entry(&entry, true)
+    }
+
     /// Deliver a native speech callback through the single speech owner and,
-    /// ONLY if the completed utterance matches the live Say All cursor epochs,
-    /// enqueue the next bounded Say All line.
+    /// ONLY if the completed utterance matches the live Say All cursor epochs
+    /// and Say All is not paused, enqueue the next bounded Say All line.
     pub fn on_speech_callback(&mut self, cb: NativeCallback) -> CallbackOutcome {
         let outcome = self.lifecycle.on_speech_callback(cb);
-        if outcome == CallbackOutcome::UtteranceCompleted && self.say_all.is_active() {
+        if outcome == CallbackOutcome::UtteranceCompleted
+            && self.say_all.is_active()
+            && !self.say_all.is_paused()
+        {
             let _ = self.advance_say_all_next(false);
         } else if outcome == CallbackOutcome::UtteranceFaulted && self.say_all.is_active() {
             self.say_all.cancel();
@@ -2746,6 +2972,7 @@ mod tests {
         recoveries: u64,
         dev_epoch: u64,
         next_utt: u64,
+        last_stream: Option<(u64, u64)>,
     }
 
     impl RecordingSink {
@@ -2760,6 +2987,7 @@ mod tests {
                 recoveries: 0,
                 dev_epoch: 1,
                 next_utt: 0,
+                last_stream: None,
             }
         }
     }
@@ -2827,6 +3055,7 @@ mod tests {
             self.submitted_rates.push(rate);
             self.interrupts.push(interrupt);
             self.next_utt = self.next_utt.saturating_add(1);
+            self.last_stream = Some((self.next_utt, _output_epoch));
             Ok(self.next_utt)
         }
         fn cancel_active(&mut self) -> Result<(), SinkError> {
@@ -4221,6 +4450,175 @@ mod tests {
             .spoken
             .iter()
             .any(|s| s.contains("resumed")));
+        Ok(())
+    }
+
+    #[test]
+    fn say_all_tracks_virtual_cursor_supports_pause_resume_skip_and_bounds_huge_docs(
+    ) -> Result<(), String> {
+        let mut rt = make_runtime(Some(AppIdentity {
+            pid: 22,
+            launch_epoch_ms: 1,
+            app_id: "Browser".into(),
+        }))
+        .map_err(|e| format!("{e:?}"))?;
+        let att = rt.active_attachment().cloned().ok_or("missing att")?;
+
+        // Build a multilingual EN/HE/RU document with numbers, punctuation, bidi & combining marks.
+        let mut doc = AomNode::new(0, Role::Document);
+        doc.name = Some("Multilingual Report".into());
+        let make_p = |pid: usize, s: &str| {
+            let mut p = AomNode::new(pid, Role::Heading { level: 2 });
+            p.name = Some(s.into());
+            p
+        };
+        doc.children = vec![
+            make_p(1, "Line 1: English 42.5% summary."),
+            make_p(2, "שורה 2: שלום עולם 2026!"),
+            make_p(3, "Строка 3: Привет мир, A😀e\u{0301}."),
+        ];
+
+        let doc_id = DocumentIdentity::from_root(&att.app, "win1", None, &doc);
+        let _ = rt.handle_document_tree_sync(
+            &att.app,
+            att.app_epoch,
+            doc_id,
+            101,
+            10,
+            &doc,
+            false,
+            false,
+        );
+        rt.speech_mut().sink_mut().spoken.clear();
+
+        // Start Say All from offset 0 -> speaks Line 1 and syncs cursor.
+        assert_eq!(
+            rt.start_say_all(att.app_epoch, None),
+            EventDisposition::ProcessedSpoken
+        );
+        assert!(rt.say_all().is_active());
+        assert_eq!(rt.say_all().lines_spoken(), 1);
+        let line1_off = rt.engine().cursor.offset;
+
+        // Complete Line 1 -> advances to Line 2 and moves VirtualCursor.offset forward!
+        use crate::speech::multilingual::NativeCallbackKind;
+        let (sid1, ep1) = rt.speech().sink().last_stream.ok_or("missing stream 1")?;
+        let _ = rt.on_speech_callback(NativeCallback {
+            stream_id: sid1,
+            output_epoch: ep1,
+            kind: NativeCallbackKind::Started,
+        });
+        let _ = rt.on_speech_callback(NativeCallback {
+            stream_id: sid1,
+            output_epoch: ep1,
+            kind: NativeCallbackKind::Finished,
+        });
+        let _ = rt.on_speech_callback(NativeCallback {
+            stream_id: sid1,
+            output_epoch: ep1,
+            kind: NativeCallbackKind::BackingReleased,
+        });
+        assert_eq!(rt.say_all().lines_spoken(), 2);
+        let line2_off = rt.engine().cursor.offset;
+        assert!(
+            line2_off > line1_off,
+            "VirtualCursor.offset must advance with Say All progress ({line1_off} -> {line2_off})"
+        );
+
+        // Pause Say All -> stale completion MUST NOT advance to Line 3!
+        let (sid2, ep2) = rt.speech().sink().last_stream.ok_or("missing stream 2")?;
+        assert!(rt.pause_say_all());
+        assert!(rt.say_all().is_paused());
+        let _ = rt.on_speech_callback(NativeCallback {
+            stream_id: sid2,
+            output_epoch: ep2,
+            kind: NativeCallbackKind::Finished,
+        });
+        assert_eq!(rt.say_all().lines_spoken(), 2);
+        assert_eq!(rt.engine().cursor.offset, line2_off);
+
+        // Resume Say All -> re-speaks paused Line 2 cleanly.
+        assert_eq!(rt.resume_say_all(), EventDisposition::ProcessedSpoken);
+        assert!(!rt.say_all().is_paused());
+
+        // Skip forward to Line 3, then skip backward to Line 2!
+        assert_eq!(rt.skip_say_all(true), EventDisposition::ProcessedSpoken);
+        let line3_off = rt.engine().cursor.offset;
+        assert!(line3_off > line2_off);
+        assert_eq!(rt.skip_say_all(false), EventDisposition::ProcessedSpoken);
+        assert_eq!(rt.engine().cursor.offset, line2_off);
+
+        // Bounded queue cap: 600 lines truncates cleanly at MAX_SAY_ALL_LINES (512).
+        let huge: Vec<String> = (0..600).map(|i| format!("Paragraph {i}")).collect();
+        assert_eq!(
+            rt.start_say_all(att.app_epoch, Some(huge)),
+            EventDisposition::ProcessedSpoken
+        );
+        assert!(rt.say_all().was_truncated());
+        assert_eq!(rt.say_all().remaining(), MAX_SAY_ALL_LINES - 1);
+        Ok(())
+    }
+
+    #[test]
+    fn double_press_word_spell_and_unicode_combining_marks_never_dedup_falsely(
+    ) -> Result<(), String> {
+        let mut rt = make_runtime(Some(AppIdentity {
+            pid: 23,
+            launch_epoch_ms: 1,
+            app_id: "Editor".into(),
+        }))
+        .map_err(|e| format!("{e:?}"))?;
+        let att = rt.active_attachment().cloned().ok_or("missing att")?;
+
+        let mut edit = FocusEvent::new(Role::Edit);
+        edit.name = Some("Notes".into());
+        edit.text = Some(TextContext {
+            text: "Hello שלום Привет A😀e\u{0301}".into(),
+            caret: 0,
+            selection: None,
+            font: None,
+            word: None,
+            misspelled: Vec::new(),
+            structure: None,
+            line: Some((0, 22)),
+        });
+        let _ = rt.handle_native_focus(
+            &att.app,
+            att.app_epoch,
+            att.subscription_id,
+            801,
+            1,
+            100,
+            Admission::Ordinary,
+            edit,
+        );
+        rt.speech_mut().sink_mut().spoken.clear();
+
+        // Press Insert+Numpad5 twice within double-press threshold (say word, then spell word).
+        let mut k1 = KeyEvent::new(
+            Key::Numpad5,
+            Modifiers {
+                insert: true,
+                ..Modifiers::none()
+            },
+            true,
+        );
+        k1.time_ms = 200;
+        let out1 =
+            rt.handle_key_command_with_decision(att.app_epoch, att.target_generation, 801, 2, &k1);
+        assert_eq!(out1.disposition, EventDisposition::ProcessedSpoken);
+        let first_count = rt.speech().sink().spoken.len();
+
+        let mut k2 = k1.clone();
+        k2.time_ms = 350;
+        let out2 =
+            rt.handle_key_command_with_decision(att.app_epoch, att.target_generation, 801, 3, &k2);
+        assert_eq!(out2.disposition, EventDisposition::ProcessedSpoken);
+        assert!(
+            rt.speech().sink().spoken.len() > first_count,
+            "second press (spell word) must speak and not be falsely deduplicated: {:?}",
+            rt.speech().sink().spoken
+        );
         Ok(())
     }
 }
