@@ -26,6 +26,23 @@ bool ordinaryFile(const std::wstring& p) {
     DWORD a = GetFileAttributesW(p.c_str());
     return a != INVALID_FILE_ATTRIBUTES && !(a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
 }
+// Rust fs::canonicalize on Windows returns the extended DOS path. The
+// admitted runtime intentionally requires that exact canonical parent.
+std::wstring canonicalDirectory(const std::wstring& path) {
+    Handle directory(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (directory.value == INVALID_HANDLE_VALUE ||
+        !GetFileInformationByHandle(directory.value, &info) ||
+        !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) return {};
+    std::vector<wchar_t> finalPath(32768);
+    const DWORD length = GetFinalPathNameByHandleW(directory.value, finalPath.data(),
+        static_cast<DWORD>(finalPath.size()), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (!length || length >= finalPath.size()) return {};
+    return std::wstring(finalPath.data(), length);
+}
 std::wstring quote(const std::wstring& path) { return L"\"" + path + L"\""; }
 }
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
@@ -51,7 +68,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (!CreateDirectoryW(parent.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)
         return error(L"Cannot create the isolated beta settings folder.");
     if (!ordinaryDirectory(parent)) return error(L"Refused an unexpected beta settings folder.");
-    std::wstring profile = parent + L"\\profile";
+    const std::wstring canonicalParent = canonicalDirectory(parent);
+    if (canonicalParent.empty()) return error(L"Cannot resolve the isolated settings folder.");
+    std::wstring profile = canonicalParent + L"\\profile";
     const DWORD attrs = GetFileAttributesW(profile.c_str());
     std::wstring flag;
     if (attrs == INVALID_FILE_ATTRIBUTES) {
