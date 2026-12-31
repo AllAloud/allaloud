@@ -90,6 +90,21 @@ function Silent([string]$Exe,[bool]$Success) {
     $p = Start-Process -FilePath $Exe -ArgumentList '/S' -PassThru -Wait
     if (($p.ExitCode -eq 0) -ne $Success) { throw "Unexpected setup code $($p.ExitCode) for $Exe" }
 }
+function GuardedUninstall {
+    # NSIS uninstallers normally copy themselves and return the parent's
+    # exit status before the temp child exits. Reproduce the documented copy
+    # to obtain the guarded child's actual exit code.
+    $tempDir = Join-Path $env:RUNNER_TEMP ("guarded-uninstall-" + [guid]::NewGuid().ToString('N'))
+    $null = New-Item -ItemType Directory -Path $tempDir
+    $copy = Join-Path $tempDir 'Uninstall.exe'
+    Copy-Item -LiteralPath "$install\Uninstall.exe" -Destination $copy
+    try {
+        $p = Start-Process -FilePath $copy -ArgumentList "/S _?=$install" -PassThru -Wait
+        if ($p.ExitCode -ne 2) { throw "Running-instance uninstaller guard returned $($p.ExitCode), expected 2" }
+    } finally {
+        Remove-Item -LiteralPath $tempDir -Recurse -Force
+    }
+}
 function OpenCenter([string]$Shortcut) {
     $launched = Start-Process -FilePath $Shortcut -PassThru
     if ($launched) { Write-Host "NATIVE_CONTROL_CENTER shortcut launch pid=$($launched.Id)" }
@@ -213,22 +228,28 @@ try {
     $window = OpenCenter $lnk
     if (!(Test-Path "$profile\.allaloud-isolated-preview")) { throw 'Isolated profile marker absent' }
     Silent $setup $false
-    Silent "$install\Uninstall.exe" $false
-    if (!(Test-Path "$install\AllAloud.exe")) { throw 'Running-instance guard damaged installation' }
+    GuardedUninstall
+    $null = VerifyInstalled
+    if (!(Test-Path "$profile\.allaloud-isolated-preview")) { throw 'Running-instance guard damaged profile' }
+    Write-Host 'RUNNING_GUARDS install and uninstall refused without touching installed files'
     CloseCenter $window
-    Set-Content -LiteralPath "$profile\installer-preservation-test.txt" -Value 'preserve me' -Encoding ascii
+    # The exact admitted reader allows only settings.toml and its own marker
+    # and lock. Use a known-valid settings fixture, not a foreign file.
+    $profileSettings = Join-Path $profile 'settings.toml'
+    Set-Content -LiteralPath $profileSettings -Value "# Installer preservation test$([char]10)[voice]$([char]10)rate = 2$([char]10)volume = 85" -Encoding ascii
+    $settingsHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $profileSettings).Hash
     Silent $setup $true
     AssertIdle 'Upgrade'
     $lnk = VerifyInstalled
     if ((Get-ItemProperty $key).DisplayVersion -ne '0.1.0-beta-setup-1') { throw 'Upgrade did not change setup revision' }
-    if ((Get-Content "$profile\installer-preservation-test.txt" -Raw).Trim() -ne 'preserve me') { throw 'Upgrade did not preserve beta profile' }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $profileSettings).Hash -ne $settingsHash) { throw 'Upgrade did not preserve beta settings bytes' }
     $window = OpenCenter $lnk
     CloseCenter $window
     # Verify restart and per-user uninstall; preserve marked profile deliberately.
     Silent "$install\Uninstall.exe" $true
     $null = WaitFor { !(Test-Path $key) -and !(Test-Path $install) -and !(Test-Path $menu) } 'Install files/shortcuts/uninstall entry not removed' 30
     AssertIdle 'Uninstall'
-    if (!(Test-Path "$profile\.allaloud-isolated-preview") -or !(Test-Path "$profile\installer-preservation-test.txt")) { throw 'Uninstall erased isolated profile unexpectedly' }
+    if (!(Test-Path "$profile\.allaloud-isolated-preview") -or !(Test-Path $profileSettings) -or (Get-FileHash -Algorithm SHA256 -LiteralPath $profileSettings).Hash -ne $settingsHash) { throw 'Uninstall did not preserve isolated profile and settings bytes' }
     $receipt = [ordered]@{ native_setup_ui=$true; exact_installed_files=$true; startup_off=$true; emergency_stop_while_off=$true; running_install_uninstall_refused=$true; setup_revision_upgrade=$true; restart_profile_preserved=$true; per_user_uninstall=$true; no_spi_autostart_machine_registration_change=$true; actual_reading_activated=$false; physical_screenreader_smart_screen_qualified=$false; setup_sha256=(Get-FileHash -Algorithm SHA256 $setup).Hash.ToLowerInvariant() }
     $receipt | ConvertTo-Json | Set-Content -LiteralPath "$Output\INSTALLER-QUALIFICATION.json" -Encoding utf8
     $receipt | ConvertTo-Json
