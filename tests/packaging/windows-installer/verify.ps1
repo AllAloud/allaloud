@@ -1,0 +1,142 @@
+param([Parameter(Mandatory)][string]$Output)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type @'
+using System.Runtime.InteropServices;
+public static class AllAloudInstallerSafety {
+ [DllImport("user32.dll", SetLastError=true)] public static extern bool SystemParametersInfo(uint action, uint param, out bool value, uint flags);
+}
+'@
+$install = Join-Path $env:LOCALAPPDATA 'Programs\AllAloud Private Beta'
+$profile = Join-Path $env:LOCALAPPDATA 'AllAloud-Private-Beta\profile'
+$menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'AllAloud Private Beta'
+$key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\AllAloudPrivateBeta'
+$setup = Join-Path $Output 'AllAloud-private-beta-x64-Setup.exe'
+$fixture = Join-Path $Output 'installer-revision-0-test-fixture.exe'
+$testRoot = Join-Path $env:LOCALAPPDATA 'AllAloud-Private-Beta'
+foreach ($p in @($install,$testRoot,$menu,$key)) { if (Test-Path $p) { throw "Expected a fresh disposable host: $p exists" } }
+function SafetySnapshot {
+    $spi = $false
+    if (![AllAloudInstallerSafety]::SystemParametersInfo(0x46,0,[ref]$spi,0)) { throw 'SPI read failed' }
+    $values = [ordered]@{ spi_screenreader=$spi }
+    foreach ($hive in @('HKCU:','HKLM:')) {
+        $run = "$hive\Software\Microsoft\Windows\CurrentVersion\Run"
+        foreach ($name in @('AllAloud','AllAloudPrivateBeta')) {
+            $values["$hive-$name"] = (Get-ItemProperty -LiteralPath $run -Name $name -ErrorAction SilentlyContinue).$name
+        }
+    }
+    $values['machine_registration'] = Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Accessibility\ATs\AllAloud'
+    $values['machine_uninstall'] = Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\AllAloudPrivateBeta'
+    $values['startup_links'] = @(Get-ChildItem ([Environment]::GetFolderPath('Startup')) -ErrorAction SilentlyContinue | Where-Object Name -Match 'AllAloud' | Select-Object -ExpandProperty Name)
+    return ($values | ConvertTo-Json -Compress)
+}
+$baseline = SafetySnapshot
+function OwnedProcesses {
+    return @(Get-Process AllAloud,AllAloudUI,AllAloudLauncher -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith("$install\",[StringComparison]::OrdinalIgnoreCase) })
+}
+function WaitFor([scriptblock]$Test,[string]$Message,[int]$Seconds=30) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
+    do { $v = & $Test; if ($v) { return $v }; Start-Sleep -Milliseconds 200 } while ([DateTime]::UtcNow -lt $deadline)
+    throw $Message
+}
+function WindowFor([int]$ProcessId) {
+    $cond = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty,$ProcessId)
+    [System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children,$cond)
+}
+function Controls($Window) {
+    @($Window.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition))
+}
+function Button($Window,[string]$Pattern,[bool]$Enabled=$true) {
+    @(Controls $Window | Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $_.Current.Name -match $Pattern -and (!$Enabled -or $_.Current.IsEnabled) }) | Select-Object -First 1
+}
+function InvokeButton($Button) {
+    if (!$Button) { throw 'Required accessible button missing' }
+    $Button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+function AssertIdle([string]$Stage) {
+    if ((OwnedProcesses).Count -ne 0) { throw "$Stage unexpectedly running AllAloud" }
+    if ((SafetySnapshot) -cne $baseline) { throw "$Stage changed autostart, machine registration or SPI" }
+}
+function VerifyInstalled {
+    $m = Get-Content -Raw "$install\INSTALLER-MANIFEST.json" | ConvertFrom-Json
+    if ($m.reader_source_commit -ne '867decb0163aa516212d1e97485c0db0b04fbdd2' -or $m.architecture -ne 'x64') { throw 'Wrong source receipt' }
+    foreach ($f in $m.files.PSObject.Properties) {
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $install $f.Name)).Hash.ToLowerInvariant() -ne $f.Value) { throw "Installed file mismatch: $($f.Name)" }
+    }
+    $lnk = Join-Path $menu 'AllAloud Private Beta.lnk'
+    $shell = New-Object -ComObject WScript.Shell
+    $shortcut = $shell.CreateShortcut($lnk)
+    if ($shortcut.TargetPath -ne "$install\AllAloudLauncher.exe" -or $shortcut.Arguments) { throw 'Shortcut is not the native no-console launcher' }
+    if ((Get-ItemProperty $key).InstallLocation -ne $install) { throw 'Wrong per-user uninstall entry' }
+    return $lnk
+}
+function Silent([string]$Exe,[bool]$Success) {
+    $p = Start-Process -FilePath $Exe -ArgumentList '/S' -PassThru -Wait
+    if (($p.ExitCode -eq 0) -ne $Success) { throw "Unexpected setup code $($p.ExitCode) for $Exe" }
+}
+function OpenCenter([string]$Shortcut) {
+    Start-Process -FilePath $Shortcut
+    $window = WaitFor { $p = OwnedProcesses | Where-Object ProcessName -eq 'AllAloudUI' | Select-Object -First 1; if ($p) { $w = WindowFor $p.Id; if ($w -and $w.Current.Name -eq 'AllAloud Control Center') { $w } } } 'Native Control Center did not open' 60
+    $start = Button $window '^Start AllAloud Session$' $false
+    $stop = Button $window '^Stop Session$' $false
+    $emergency = Button $window '^Emergency Stop \(Fail-Open\)$'
+    if (!$start -or !$stop -or $stop.Current.IsEnabled -or !$emergency) { throw 'OFF-state controls are not correct' }
+    $labels = @(Controls $window | ForEach-Object { $_.Current.Name })
+    if (!($labels -match 'Off by default|No live reader|Starts Off')) { throw 'No accessible OFF-state status' }
+    if ((SafetySnapshot) -cne $baseline) { throw 'Ordinary launcher changed protected system state' }
+    # Emergency Stop while still OFF; never activate actual reading on a hosted runner.
+    InvokeButton $emergency
+    Start-Sleep -Milliseconds 350
+    $newStop = Button $window '^Stop Session$' $false
+    if (!$newStop -or $newStop.Current.IsEnabled -or (SafetySnapshot) -cne $baseline) { throw 'Emergency stop did not remain fail-open' }
+    Write-Host 'NATIVE_CONTROL_CENTER off_status start stop_disabled emergency_stop_off'
+    return $window
+}
+function CloseCenter($Window) {
+    InvokeButton (Button $Window '^Done$')
+    $null = WaitFor { (OwnedProcesses).Count -eq 0 } 'Control Center or launcher failed to retire' 30
+    AssertIdle 'Control Center close'
+}
+# Actual native wizard via accessible Win32 controls, not silent-only qualification.
+$p = Start-Process -FilePath $fixture -PassThru
+try {
+    $window = WaitFor { WindowFor $p.Id } 'Setup window did not open' 30
+    $next = WaitFor { Button $window '^(&?Next|&?Install)' } 'Welcome Next unavailable' 30
+    InvokeButton $next
+    $agree = WaitFor { Button $window '^(&?I Agree|&?Next|&?Install)' } 'License page action unavailable' 30
+    InvokeButton $agree
+    # Modern UI license action starts installation directly. If a separate Install
+    # action is present, invoke it, then explicitly click accessible Finish.
+    $finish = WaitFor { Button $window '^(&?Finish|&?Close)$' } 'Setup Finish unavailable' 45
+    InvokeButton $finish
+    if (!$p.WaitForExit(20000) -or $p.ExitCode -ne 0) { throw 'Interactive native Setup failed' }
+    Write-Host 'NATIVE_SETUP welcome license finish via UI Automation'
+    AssertIdle 'Initial installation'
+    $lnk = VerifyInstalled
+    if ((Get-ItemProperty $key).DisplayVersion -ne '0.1.0-beta-setup-0') { throw 'Previous setup revision fixture mismatch' }
+    $window = OpenCenter $lnk
+    if (!(Test-Path "$profile\.allaloud-isolated-preview")) { throw 'Isolated profile marker absent' }
+    Silent $setup $false
+    Silent "$install\Uninstall.exe" $false
+    if (!(Test-Path "$install\AllAloud.exe")) { throw 'Running-instance guard damaged installation' }
+    CloseCenter $window
+    Set-Content -LiteralPath "$profile\installer-preservation-test.txt" -Value 'preserve me' -Encoding ascii
+    Silent $setup $true
+    AssertIdle 'Upgrade'
+    $lnk = VerifyInstalled
+    if ((Get-ItemProperty $key).DisplayVersion -ne '0.1.0-beta-setup-1') { throw 'Upgrade did not change setup revision' }
+    if ((Get-Content "$profile\installer-preservation-test.txt" -Raw).Trim() -ne 'preserve me') { throw 'Upgrade did not preserve beta profile' }
+    $window = OpenCenter $lnk
+    CloseCenter $window
+    # Verify restart and per-user uninstall; preserve marked profile deliberately.
+    Silent "$install\Uninstall.exe" $true
+    $null = WaitFor { !(Test-Path $key) -and !(Test-Path $install) -and !(Test-Path $menu) } 'Install files/shortcuts/uninstall entry not removed' 30
+    AssertIdle 'Uninstall'
+    if (!(Test-Path "$profile\.allaloud-isolated-preview") -or !(Test-Path "$profile\installer-preservation-test.txt")) { throw 'Uninstall erased isolated profile unexpectedly' }
+    $receipt = [ordered]@{ native_setup_ui=$true; exact_installed_files=$true; startup_off=$true; emergency_stop_while_off=$true; running_install_uninstall_refused=$true; setup_revision_upgrade=$true; restart_profile_preserved=$true; per_user_uninstall=$true; no_spi_autostart_machine_registration_change=$true; actual_reading_activated=$false; physical_screenreader_smart_screen_qualified=$false; setup_sha256=(Get-FileHash -Algorithm SHA256 $setup).Hash.ToLowerInvariant() }
+    $receipt | ConvertTo-Json | Set-Content -LiteralPath "$Output\INSTALLER-QUALIFICATION.json" -Encoding utf8
+    $receipt | ConvertTo-Json
+} finally {
+    # Only exact candidate processes, all on disposable runner; never activate them.
+    OwnedProcesses | Stop-Process -Force -ErrorAction SilentlyContinue
+}

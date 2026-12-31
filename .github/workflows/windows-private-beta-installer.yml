@@ -1,0 +1,57 @@
+name: Windows x64 private-beta installer qualification
+on:
+  push:
+    branches: [review/windows-private-beta-installer-867dec]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  integrity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npx --yes @fission-ai/openspec@1.13.0 validate --all --strict
+      - run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/packaging -v
+  windows-installer:
+    needs: integrity
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Retrieve the exact previously admitted x64 portable artifact
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '52916432433'
+          name: private-beta-candidate-windows-release-windows-2025-867decb0163aa516212d1e97485c0db0b04fbdd2
+          path: ${{ runner.temp }}/qualified-portable
+      - name: Build exact native installer and launcher (no signing or publishing)
+        shell: pwsh
+        run: |
+          $archive = "$env:RUNNER_TEMP/qualified-portable/AllAloud-windows-private-beta-x64-release.zip"
+          ./tests/packaging/windows-installer/build.ps1 -Archive $archive -Output "$env:RUNNER_TEMP/installer-qualification"
+      - name: Actual x64 setup wizard, Start Menu, Off-state UI, upgrade and uninstall
+        shell: pwsh
+        run: ./tests/packaging/windows-installer/verify.ps1 -Output "$env:RUNNER_TEMP/installer-qualification"
+      - name: Seal tested, unsigned installer artifact and receipts
+        shell: pwsh
+        run: |
+          $out = "$env:RUNNER_TEMP/installer-qualification"
+          $delivery = "$env:RUNNER_TEMP/installer-delivery"
+          New-Item -ItemType Directory $delivery | Out-Null
+          Copy-Item "$out/AllAloud-private-beta-x64-Setup.exe", "$out/INSTALLER-QUALIFICATION.json", "$out/payload/INSTALLER-MANIFEST.json", "$out/payload/READ-ME-FIRST.txt", "$out/payload/READ-ME-RU.txt", "$out/payload/NSIS-LICENSE.txt" $delivery
+          Get-ChildItem $delivery -File | Sort-Object Name | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($_.Path))" } | Set-Content -Encoding ascii "$delivery/SHA256SUMS.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: private-beta-installer-x64-${{ github.sha }}
+          path: ${{ runner.temp }}/installer-delivery/
+          if-no-files-found: error
+          retention-days: 30

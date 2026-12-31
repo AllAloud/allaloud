@@ -6,7 +6,7 @@ The first usable native slice is not sufficient for a blind user to rely on a sc
 
 - After accepted converge-xa11y-upstream-foundation, qualify Windows x64 and ARM64 on real keyboard, browser, text, file-manager, settings and accessibility-oriented app tasks.
 - Demonstrate correct English, Hebrew and Russian reading, offline language changes and native voice settings; preserve actual evidence.
-- Qualify permissions, independent recovery, no forced incumbent disable, accessible distribution and rollback. Use existing fixtures and review gaps instead of expanding test infrastructure.
+- Qualify permissions, independent recovery, no forced incumbent disable, accessible distribution and rollback, including an ordinary x64 per-user installer with a no-console shortcut and the same guarded portable reader. Use existing fixtures and review gaps instead of expanding test infrastructure.
 
 ## Capabilities
 

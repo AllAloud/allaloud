@@ -24,3 +24,15 @@ The candidate SHALL have exact native package, performance and independent revie
 #### Scenario: Candidate under review
 - **WHEN** a candidate is presented for beta
 - **THEN** recorded real app/native audio results, package integrity, recovery, dependency and comparable performance evidence distinguish passes from failures, mocks, skipped or unrun tests; no regression is silently waived and no release is published without separate owner approval.
+
+### Requirement: Ordinary x64 per-user beta installation
+
+The approved x64 beta installer SHALL provide an accessible native Setup, ordinary Start Menu launcher and per-user uninstall, without PowerShell, elevation, UIAccess, auto-start, legacy profile mutation, or automatic reader activation. The reader binaries SHALL match independently qualified portable input. Preserve explicit user choice and existing native emergency stop. No signing claim without actual signing and verification.
+
+#### Scenario: First launch and guarded upgrade
+- **WHEN** a user completes installation and opens AllAloud from Start
+- **THEN** the process launches Off in its dedicated marked settings, without altering SPI, autostart or incumbent-reader settings. Setup and uninstall SHALL refuse while its launcher/reader session is running.
+
+#### Scenario: Uninstall and recovery
+- **WHEN** the user stops, closes and uninstalls AllAloud Private Beta
+- **THEN** only owned application files, shortcuts and per-user registration are removed; the isolated profile remains until separately chosen for deletion and unrelated data is untouched.

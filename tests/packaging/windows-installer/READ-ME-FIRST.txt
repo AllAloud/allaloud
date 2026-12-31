@@ -1,0 +1,24 @@
+AllAloud Private Beta for Windows 11 x64 — supervised test only
+
+Keep Narrator, NVDA or JAWS available. This installer is unsigned, so Windows
+may warn or block installation. Only proceed if you know and trust the
+maintainer and verified checksum. Never disable security or use administrator
+mode to force setup. If blocked, stop and contact the maintainer.
+
+1. Run AllAloud-private-beta-x64-Setup.exe and follow the normal Setup steps.
+2. Open Start, search AllAloud Private Beta, and open it. No terminal is needed.
+3. AllAloud is Off. Choose a local speech voice and use Test Voice if desired.
+4. Only when your independent reader/recovery is available, press Start
+   AllAloud Session to try the reader. Stop Session ends it. Emergency Stop
+   (Fail-Open) or Ctrl+Alt+Shift+Esc (also SR+Shift+Esc) releases input/speech.
+5. Before installing an update or uninstalling, Stop Session and close the
+   Control Center. The installer refuses to proceed while it is open.
+6. Uninstall AllAloud Private Beta from Windows Settings > Apps > Installed
+   apps, or use its Start menu Uninstall shortcut. The dedicated beta profile
+   is preserved for reinstall. To remove your beta settings after quitting,
+   open %LOCALAPPDATA%\AllAloud-Private-Beta in File Explorer and delete only
+   the marked profile directory if you deliberately want to discard it.
+
+No administrator access, UIAccess, startup task, legacy profile change or
+screen-reader activation occurs at installation/ordinary launch. This is not
+an independently physically-qualified Windows x64 daily-use reader.
