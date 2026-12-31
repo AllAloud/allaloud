@@ -152,3 +152,22 @@ Final repeat after the conservative protected-container guard passed:
 same four headings and protected/stale refusal. Linux native library
 13/13, strict portable + affected exact CI lint, formatting and
 OpenSpec passed. No production input or audio devices were involved.
+
+### Actual hosted full Linux acceptance (0bc255bf)
+
+Run 52913798270: both Linux native jobs completed all seven stages
+(x64 163817283134, ARM64 163817283509), including exact WebKit source,
+native GTK tool interaction, real SSIP callbacks, protected/no-canary
+checks, 80 completed live null-sink utterances (80 submitted, raw live
+text 0, retained telemetry 64), and actual scoped production Insert+F6.
+Measured metadata validation x64 22.600 ms / ARM64 27.216 ms; cold
+command to dialog 1,128 / 1,162 ms. Receipt artifacts
+18309370740 and 18308198455; candidate package artifacts
+18309136304 and 18308003844. Ubuntu/macOS portable and integrity passed.
+Windows x64/ARM64 both stopped before compilation in the repository-wide
+anti-panic source gate because the newly added Linux unit assertion used
+unwrap. Replaced that test-only expression with a checked assertion,
+preserving behavior and runtime source. Equivalent local first-party
+anti-panic scan is zero, native 13/13 and exact affected CI lint pass.
+Full exact hosted seven-job acceptance and fresh same-commit package
+checksums remain mandatory.

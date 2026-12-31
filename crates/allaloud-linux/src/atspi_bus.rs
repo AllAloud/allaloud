@@ -1312,7 +1312,7 @@ mod tests {
             sensitivity: AtspiSensitivity::Protected,
         };
         let mut child = None;
-        merge_focused_branches(&mut child, Some(protected.clone())).unwrap();
+        assert!(merge_focused_branches(&mut child, Some(protected.clone())).is_ok());
         assert_eq!(child.clone().or(Some(ordinary.clone())), Some(protected));
         assert!(merge_focused_branches(&mut child, Some(ordinary)).is_err());
     }
