@@ -5,8 +5,8 @@ Add-Type @'
 using System.Runtime.InteropServices;
 public static class AllAloudInstallerSafety {
  [DllImport("user32.dll", SetLastError=true)] public static extern bool SystemParametersInfo(uint action, uint param, out bool value, uint flags);
- [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
- [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+ [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+ [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr window, out uint processId);
 }
 '@
 $install = Join-Path $env:LOCALAPPDATA 'Programs\AllAloud Private Beta'
